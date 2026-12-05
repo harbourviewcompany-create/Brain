@@ -160,7 +160,7 @@ class HeartbeatService:
                 claim=claim,
                 payload=payload,
             )
-        if hasattr(self.event_store, "append"):
+        if hasattr(self.event_store, "append") and not getattr(self.inbox, "records_enqueue_event", False):
             self.event_store.append(
                 BrainEvent(
                     "signal.enqueued",
