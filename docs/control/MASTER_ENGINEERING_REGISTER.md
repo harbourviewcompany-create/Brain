@@ -1,0 +1,42 @@
+# Brain Master Engineering Register
+
+Last updated: 2026-12-05. **GO for isolated development; HOLD for merge, production, schedule activation, credentials, spending, migration or deletion.**
+
+## Authority and preservation
+
+SOURCE: existing control layer, zero_cost_policy.json, main 0a76c0acaec92e2063ec75e239c72f40d836be3a, PR #204 head b489c1c77a04487622b8c602888c338299c3fd31, preserved recovery branch 672b4933c060e0912e25159312719f08d7496207. APPROVED: owner's instruction "execute the master directive above." Scope: isolated implementation, tests, commits, draft PRs only. Prior source remains intact; preserve missing nine archive payloads as unresolved, never fabricate. New architecture proposals remain conditional on evidence and build-readiness. Existing acceptance records remain authoritative historical evidence.
+
+## Recovery decision
+
+PR #204 diverged (36 ahead, 10 behind main); merge base b98e85bc3b9444a934f6caaa95ce06c176a12bc5. Do not merge old tree or retire historical hosting artifacts by wholesale replacement. Integrate verified slices onto exact current main; keep original PR intact. Vercel branch config disables automatic non-main/non-preview deployment; reviewed workflow triggers: production rescue/deploy/seed-remote audits manual or issue-label triggered, automatic test paths use disposable fixtures. External automation outside inspected repository not certified. No production execution requested.
+
+## Canonical work register
+
+| ID | Priority | State | Acceptance / next action |
+|---|---|---|---|
+| BR-W01 / BI-001 | P0 | Candidate Python authority; competing Sovereign state | Explicit runtime mode, preserve and reconcile historical state; no silent fallback |
+| BR-W02 | P0 | Partial: ported PR #204 lineage fixture with required reliability | Exact head tests; reconcile remaining obsolete hosting/documentation assertions and PR governance |
+| BR-W03 | P0 | HOLD | Fail-closed operator/cron auth, upstream allowlist, negative tests, no live probes that mutate |
+| BR-W04 / BI-002,004 | P0 | HOLD | Durable Turso inbox, journal, organism state; atomic transactions, restart/replay |
+| BR-W05 / BI-003 | P0 | Candidate: reserved internal source and internal metadata excluded from belief confidence/linkage; hydrate excludes internal fingerprints | Exact-head regression, audit historical confidence and replay; type full evidence protocol; separate contradictory/attribution paths |
+| BR-W06 / BI-005 | P0 | HOLD | DB leases/fencing, bounded idempotent ticks, recovery, correct telemetry |
+| BR-W07 | P0 | HOLD | Concurrency, persistence and replay integration; durable outcome retry |
+| BR-W08 / BI-006,007 | P0 | HOLD | Independent outcome verification and unified lifecycle; curiosity requires verified answers |
+| BR-W09 / BI-008 | P1 | PROPOSAL | Held-out benchmark baseline, compare simple alternatives with matched resources |
+| BR-W10 / BI-009,010 | P1 | PROPOSAL | Hybrid memory and bitemporal causal knowledge, evaluate alternatives |
+| BR-W11 / BI-011,012 | P1 | PROPOSAL | Cognitive compiler and adaptive reasoning orchestration |
+| BR-W12 / BI-013,014 | P1 | PROPOSAL | Causal simulation and authorized active research |
+| BR-W13 / BI-015,016,017 | P1 | PROPOSAL | Procedural/transfer learning and controlled developmental experiments |
+| BR-W14 | P1 | PROPOSAL | Persistent hierarchical planning and executive agency |
+| BR-W15 / BI-018 | P2 | HOLD | Council integration after core certification |
+| BR-W16 / BI-019 | P2 | HOLD | Commercial integration after core certification |
+| BR-W17 | P2 | HOLD | Accurate Observatory telemetry and operator integration |
+| BR-W18 / BI-020 | P0 release gate | HOLD | Exact SHA CI, integrated recovery, security, benchmark evidence, explicit approval |
+
+## Evidence and verification
+
+Historical PR #204 run 35999604896: 1081 passed, four failed (missing EvidenceItem.reliability; wiring documentation; obsolete worker policy and Dockerfile.worker). Governance run 35999621662: 12 missing PR sections. Main is different; those failures are not current-head results. Maintenance run 45926787492: core maintenance and artifact steps skipped; workflow disabled_inactivity. Vercel latest recorded deployment main 0a76c0acaec92e2063ec75e239c72f40d836be3a READY, not proof of cognition. Supabase Brain inactive, Railway connector no accessible projects; Turso live state unknown.
+
+Slice BR-W02/BR-W05: changed brain/beliefs.py, tests/test_belief_evidence_integrity.py, tests/test_evidence_lineage_contract.py, this register. Source trace: brain/endogenous.py reserved source, brain/runner.py internal stimuli, brain/cycle.py evidence update, existing belief integrity tests, PR #204 fixture. Test IDs: internal supports/opposition no confidence movement; metadata exclusion; hydrate exclusion retaining old linkage; cross-object provenance. Existing external evidence update behavior preserved. No historical data repaired or removed. Internal observations remain in ingestion audit path; other evidence consumers and legacy replay confidence need review. No production memory writes. Rollback via isolated commit revert. Required validation: pytest -q tests/test_belief_evidence_integrity.py tests/test_evidence_lineage_contract.py; full CI and control policy. Tests pending at commit creation; exact result must be appended after execution. Traceability checked for this bounded change, not full architecture. No new module or schema. Acceptance remains HOLD until actual CI.
+
+Next: inspect exact-head push CI, draft PR with required governance sections after verifying trigger isolation, repair failures, then independent security and durable inbox slices. Preserve $0 policy, no production modifications.

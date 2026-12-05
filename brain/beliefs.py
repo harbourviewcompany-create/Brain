@@ -25,6 +25,15 @@ def evidence_fingerprint(evidence: Evidence, supports: bool) -> str:
     return f"{stance}{source}|{claim}"
 
 
+def is_internal_evidence(evidence: Evidence) -> bool:
+    """Internal reflection is a hypothesis, not independent corroboration."""
+    return (
+        (evidence.source_id or "").strip().lower() == "endogenous"
+        or evidence.metadata.get("endogenous") is True
+        or evidence.metadata.get("source_type") == "endogenous_thought"
+    )
+
+
 def _count_side(fingerprints: Iterable[str], supports: bool) -> int:
     prefix = SUPPORTS_PREFIX if supports else CONTRADICTS_PREFIX
     return sum(1 for item in fingerprints if item.startswith(prefix))
@@ -44,11 +53,11 @@ def rebuild_fingerprints(
     fingerprints: set[str] = set()
     for evidence_id in belief.supporting_evidence:
         record = evidence_index.get(evidence_id)
-        if record is not None:
+        if record is not None and not is_internal_evidence(record):
             fingerprints.add(evidence_fingerprint(record, True))
     for evidence_id in belief.contradicting_evidence:
         record = evidence_index.get(evidence_id)
-        if record is not None:
+        if record is not None and not is_internal_evidence(record):
             fingerprints.add(evidence_fingerprint(record, False))
     belief.evidence_fingerprints = fingerprints
     return belief
@@ -65,6 +74,11 @@ class BeliefEngine:
         self.contested_ratio = contested_ratio
 
     def apply_evidence(self, belief: Belief, evidence: Evidence, supports: bool) -> Belief:
+        # Keep the observation/event at its owning ingestion boundary, but
+        # never treat generated thoughts as supporting or opposing evidence.
+        if is_internal_evidence(evidence):
+            return replace(belief, updated_at=utcnow(), version=belief.version + 1)
+
         supporting = set(belief.supporting_evidence)
         contradicting = set(belief.contradicting_evidence)
         fingerprints = set(belief.evidence_fingerprints)

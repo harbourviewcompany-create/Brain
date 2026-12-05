@@ -198,3 +198,35 @@ def test_approvable_state_matches_the_agency_state_the_backend_uses():
     assert f'"{AgencyState.APPROVAL_REQUIRED.value}"' in source
     assert "a.state" in source, "the filter must read the state field"
     assert "a.status" not in source, "AgencyAction has no status field"
+
+
+def test_endogenous_thought_cannot_corroborate_or_reject_a_belief():
+    engine = BeliefEngine()
+    belief = Belief(statement="External claim", confidence=0.5)
+    for stance in (True, False):
+        for index in range(12):
+            thought = Evidence(claim=f"generated hypothesis {index}", source_id="endogenous", reliability=1.0)
+            belief = engine.apply_evidence(belief, thought, stance)
+    assert belief.confidence == 0.5
+    assert not belief.supporting_evidence
+    assert not belief.contradicting_evidence
+    assert not belief.evidence_fingerprints
+    external = Evidence(claim="measured external result", source_id="fixture-lab", reliability=0.8)
+    assert engine.apply_evidence(belief, external, True).confidence > 0.5
+
+
+def test_internal_evidence_metadata_is_not_independent_corroboration():
+    engine = BeliefEngine()
+    belief = Belief(statement="Claim", confidence=0.5)
+    thought = Evidence(claim="generated", source_id="model", reliability=1.0, metadata={"endogenous": True})
+    assert engine.apply_evidence(belief, thought, True).confidence == 0.5
+
+
+def test_rehydration_excludes_historical_endogenous_fingerprints():
+    thought = Evidence(claim="generated", source_id="endogenous", reliability=1.0)
+    external = Evidence(claim="measured", source_id="fixture-lab", reliability=0.8)
+    belief = Belief(statement="Claim", confidence=0.5, supporting_evidence={thought.id, external.id})
+    rebuild_fingerprints(belief, {thought.id: thought, external.id: external})
+    assert belief.evidence_fingerprints == {evidence_fingerprint(external, True)}
+    # Historical linkage is not erased; confidence repair requires audited replay.
+    assert thought.id in belief.supporting_evidence
