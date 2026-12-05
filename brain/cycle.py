@@ -768,10 +768,18 @@ class CognitiveCycle:
         if stimulus.belief_id is not None:
             if stimulus.belief_id in self._belief_cache:
                 return self._belief_cache[stimulus.belief_id]
-            if not self._belief_cache:
-                self.hydrate_beliefs()
-            if stimulus.belief_id in self._belief_cache:
-                return self._belief_cache[stimulus.belief_id]
+            # A nonempty cache (including bootstrap beliefs) is not proof that
+            # the requested identity is new. Recover the specific missing ID
+            # from the canonical event history without overwriting unrelated
+            # live cache entries or trusting a potentially stale checkpoint.
+            recovered: dict[UUID, Belief] = {}
+            hydrate_belief_cache(
+                recovered, self.event_store, self.checkpoint_store,
+                from_checkpoint=False,
+            )
+            if stimulus.belief_id in recovered:
+                self._belief_cache[stimulus.belief_id] = recovered[stimulus.belief_id]
+                return recovered[stimulus.belief_id]
             belief = Belief(
                 statement=stimulus.belief_statement or stimulus.claim,
                 confidence=stimulus.belief_confidence,

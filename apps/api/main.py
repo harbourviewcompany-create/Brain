@@ -499,6 +499,8 @@ class RecordRevenueOutcomeRequest(BaseModel):
 class PerceiveRequest(BaseModel):
     content: str
     claim: str
+    # Explicit identity, never infer equivalence from similar text.
+    belief_id: UUID | None = None
     source_key: str = "operator"
     source_reliability: float = Field(default=0.7, ge=0, le=1)
     supports: bool = True
@@ -700,6 +702,7 @@ def enqueue_signal(body: PerceiveRequest):
     item = heartbeat.perceive(
         content=body.content,
         claim=body.claim,
+        belief_id=body.belief_id,
         source_key=body.source_key,
         source_reliability=body.source_reliability,
         supports=body.supports,

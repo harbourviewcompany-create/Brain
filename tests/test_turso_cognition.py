@@ -1,6 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 
@@ -140,3 +140,75 @@ def test_durable_endogenous_tick_uses_claim_and_journal(tmp_path):
     assert inbox.stats()["completed"] == 1
     assert db.fetchone("SELECT count(*) AS n FROM brain_cognitive_cycle_journal")["n"] == 1
     db.close()
+
+
+def test_sequential_observations_revise_one_belief_across_cold_starts(tmp_path, monkeypatch):
+    monkeypatch.setenv("TURSO_DATABASE_URL", str(tmp_path / "learning.sqlite"))
+    monkeypatch.delenv("BRAIN_TENANT_MODE", raising=False)
+    first = SimpleNamespace()
+    a = configure_api_module(first)
+    first.heartbeat.auto_predict = False
+    first.heartbeat._runner.auto_predict = False
+    first.heartbeat.perceive(
+        content="Original register lists the licence", claim="Licence is active",
+        source_key="register", source_reliability=0.8,
+        metadata={"evidence_origin_id": "register-v1"},
+    )
+    tick = first.heartbeat.tick()
+    target = UUID(tick["cycles"][0]["belief_id"])
+    confidence = first.heartbeat._cycle._belief_cache[target].confidence
+    assert confidence == pytest.approx(0.7)
+    a.db.close()
+
+    # Bootstrap creates other cached beliefs; it must not obscure this target.
+    second = SimpleNamespace()
+    b = configure_api_module(second)
+    second.heartbeat.auto_predict = False
+    second.heartbeat._runner.auto_predict = False
+    copied = second.heartbeat.perceive(
+        content="A publisher repeats the register", claim="Licence remains active",
+        source_key="publisher", source_reliability=0.8, belief_id=target,
+        metadata={"evidence_origin_id": "register-v1"},
+    )
+    tick = second.heartbeat.tick()
+    assert tick["cycles"][0]["belief_id"] == str(target)
+    assert second.heartbeat._cycle._belief_cache[target].confidence == confidence
+    assert second.heartbeat.inbox.get_cycle(copied.id)["result"]["belief_id"] == str(target)
+    second.heartbeat.perceive(
+        content="A separate inspection finds the licence inactive", claim="Licence is not active",
+        source_key="inspection", source_reliability=0.8, belief_id=target,
+        supports=False, metadata={"evidence_origin_id": "inspection-v2"},
+    )
+    tick = second.heartbeat.tick()
+    assert tick["cycles"][0]["belief_id"] == str(target)
+    assert second.heartbeat._cycle._belief_cache[target].confidence == pytest.approx(0.5)
+    b.db.close()
+
+    third = SimpleNamespace()
+    c = configure_api_module(third)
+    third.heartbeat.auto_predict = False
+    third.heartbeat._runner.auto_predict = False
+    third.heartbeat.perceive(
+        content="A third publisher repeats the inspection", claim="Licence inactive",
+        source_key="publisher-2", source_reliability=0.8, belief_id=target,
+        supports=False, metadata={"evidence_origin_id": "inspection-v2"},
+    )
+    tick = third.heartbeat.tick()
+    assert tick["cycles"][0]["belief_id"] == str(target)
+    assert third.heartbeat._cycle._belief_cache[target].confidence == pytest.approx(0.5)
+    assert sum(e.event_type == "belief.created" and e.aggregate_id == target
+               for e in c.event_store.read_all()) == 1
+    assert third.heartbeat.inbox.stats()["completed"] == 4
+    c.db.close()
+
+
+def test_perceive_request_validates_explicit_belief_identity():
+    from pydantic import ValidationError
+    from apps.api.main import PerceiveRequest
+
+    target = uuid4()
+    request = PerceiveRequest(content="observed", claim="claim", belief_id=str(target))
+    assert request.belief_id == target
+    assert PerceiveRequest(content="observed", claim="claim").belief_id is None
+    with pytest.raises(ValidationError):
+        PerceiveRequest(content="observed", claim="claim", belief_id="not-a-uuid")

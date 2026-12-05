@@ -5,7 +5,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Any, Callable
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from .cycle import CognitiveCycle, CognitiveStimulus
 from .domain import Outcome
@@ -55,6 +55,7 @@ class ContinuousCognitionRunner:
                     claim=item["claim"],
                     source_reliability=float(payload.get("source_reliability", 0.5)),
                     supports=bool(payload.get("supports", True)),
+                    belief_id=UUID(str(payload["belief_id"])) if payload.get("belief_id") else None,
                     belief_statement=payload.get("belief_statement"),
                     belief_confidence=float(payload.get("belief_confidence", 0.5)),
                     commercial_upside=float(payload.get("commercial_upside", 0.0)),
