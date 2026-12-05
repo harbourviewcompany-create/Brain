@@ -85,31 +85,27 @@ for (const prefix of ['"evidence"', '"working-memory"', '"learning-events"']) {
 if (upstream.includes("LIVE_RAILWAY_BASE")) {
   throw new Error("Observatory BFF must not retain a Railway production fallback");
 }
-// Missing upstream URL: either fail-closed OR sovereign in-process kernel
-const sovereign =
-  fs.existsSync("src/lib/sovereign-brain.ts") &&
-  upstream.includes("sovereignMode") &&
-  upstream.includes("handleSovereign");
-if (!sovereign && !upstream.includes("brain_runtime_upstream_not_configured")) {
-  throw new Error(
-    "Observatory BFF must fail closed when the zero-cost runtime URL is missing, or provide sovereignMode",
-  );
+const authority = fs.readFileSync("src/lib/runtime-authority.ts", "utf8");
+if (!upstream.includes("resolveRuntimeAuthority") || !upstream.includes("brain_runtime_unavailable")
+    || !authority.includes("explicit_runtime_mode_required") || !authority.includes("fixture_production_forbidden")) {
+  throw new Error("runtime authority must be explicit and fail closed");
 }
-if (sovereign) {
-  const sov = fs.readFileSync("src/lib/sovereign-brain.ts", "utf8");
-  if (!sov.includes("ensureSeeded") || !sov.includes("competeForWorkspace")) {
-    throw new Error("sovereign kernel must seed beliefs and run attention competition");
-  }
+if (!authority.includes("BRAIN_API_ALLOWED_HOSTS") || !authority.includes("parsed.username")
+    || !authority.includes("parsed.port") || !authority.includes("allowedUpstreamHosts")) {
+  throw new Error("runtime authority must reject untrusted upstreams");
 }
-if (!upstream.includes("BRAIN_API_ALLOWED_HOSTS")) {
-  throw new Error("Observatory BFF must require an explicit upstream hostname allowlist");
+if (!fs.existsSync("src/lib/sovereign-brain.ts")) throw new Error("historical Sovereign kernel missing");
+const sov = fs.readFileSync("src/lib/sovereign-brain.ts", "utf8");
+if (!sov.includes("ensureSeeded") || !sov.includes("competeForWorkspace")) {
+  throw new Error("Sovereign fixture kernel must remain preserved");
 }
-if (!upstream.includes("parsed.username") || !upstream.includes("parsed.port")) {
-  throw new Error("Observatory BFF must reject credential-bearing or explicit-port upstream URLs");
+const sovereignHttp = fs.readFileSync("src/lib/sovereign-http.ts", "utf8");
+if (sovereignHttp.includes('persistSoon("endogenous.poll")') || sovereignHttp.includes('persistSoon("bootstrap.first_lap")')) {
+  throw new Error("read routes must not advance or persist cognition");
 }
-// Allowlist exact-match still required when an upstream host is configured
-if (!upstream.includes("hostname") || !upstream.includes("allowedUpstreamHosts")) {
-  throw new Error("Observatory BFF must exact-match the configured upstream hostname against the allowlist");
+const diagnostic = fs.readFileSync("src/app/api/brain-status/route.ts", "utf8");
+if (!diagnostic.includes("proxyToBrain") || diagnostic.includes("tick(") || diagnostic.includes("await fetch(")) {
+  throw new Error("diagnostics must use the governed BFF without cognition");
 }
 
 const page = fs.readFileSync("src/app/page.tsx", "utf8");
@@ -135,7 +131,7 @@ const cron = fs.readFileSync("src/app/api/cron/think/route.ts", "utf8");
 if (!cron.includes("cronAuthorizationStatus(process.env.CRON_SECRET") || !cron.includes("if (access !== 200)")) {
   throw new Error("cron must enforce its dedicated authorization before cognition");
 }
-if (!upstream.includes('if (!allowed.has(parsed.hostname.toLowerCase()))') || !upstream.includes('redirect: "error"')) {
+if (!authority.includes("if (!allowed.has(hostname))") || !upstream.includes('redirect: "error"')) {
   throw new Error("upstream must require an exact allowlist match and reject redirects");
 }
 

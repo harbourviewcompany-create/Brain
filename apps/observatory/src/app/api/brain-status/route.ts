@@ -1,90 +1,41 @@
-import { sovereignMode, upstreamBase, upstreamKeyConfigured } from "@/lib/brain-upstream";
-import { health, listBeliefs, status, tick } from "@/lib/sovereign-brain";
+import { proxyToBrain, runtimeAuthority, upstreamKeyConfigured } from "@/lib/brain-upstream";
 
 export const dynamic = "force-dynamic";
 
-/**
- * Non-secret diagnostics for operators.
- * Sovereign mode: advances 2 endogenous cycles per poll so the cockpit stays alive.
- */
+/** Diagnostic reads use the same authenticated, non-redirecting BFF boundary. */
 export async function GET() {
-  if (sovereignMode()) {
-    tick(2);
-    const st = status();
-    const beliefs = listBeliefs();
-    return Response.json(
-      {
-        bff: "ok",
-        mode: "sovereign",
-        upstream_base: "",
-        brain_api_key_configured: upstreamKeyConfigured(),
-        upstream_health_ok: true,
-        upstream_health: health(),
-        sample_authed_beliefs: { status: 200, detail: `${beliefs.length} beliefs` },
-        sovereign: st,
-        fix: null,
-      },
-      { headers: { "cache-control": "no-store" } },
-    );
-  }
-
-  const base = upstreamBase();
+  const authority = runtimeAuthority();
   const keyConfigured = upstreamKeyConfigured();
-
+  const hdr = { "cache-control": "no-store" };
+  if (authority.kind === "unavailable") {
+    return Response.json({
+      bff: "unavailable", mode: "unavailable", upstream_base: "",
+      brain_api_key_configured: keyConfigured, upstream_health_ok: false,
+      upstream_health: null, sample_authed_beliefs: null, fix: authority.reason,
+    }, { status: 503, headers: hdr });
+  }
   let upstreamHealth: unknown = null;
   let upstreamHealthOk = false;
-  try {
-    const res = await fetch(`${base}/health`, { cache: "no-store" });
-    upstreamHealthOk = res.ok;
-    upstreamHealth = await res.json().catch(() => null);
-  } catch (e) {
-    upstreamHealth = { error: e instanceof Error ? e.message : String(e) };
-  }
-
   let sampleAuthed: { status: number; detail?: string } | null = null;
-  if (keyConfigured) {
-    try {
-      const res = await fetch(`${base}/beliefs`, {
-        headers: {
-          accept: "application/json",
-          "X-Brain-Api-Key": process.env.BRAIN_API_KEY || "",
-        },
-        cache: "no-store",
-      });
-      const body = await res.text();
-      let detail: string | undefined;
-      try {
-        detail = JSON.parse(body)?.detail;
-      } catch {
-        detail = body.slice(0, 120);
-      }
-      sampleAuthed = { status: res.status, detail };
-    } catch (e) {
-      sampleAuthed = {
-        status: 0,
-        detail: e instanceof Error ? e.message : String(e),
-      };
-    }
+  try {
+    const response = await proxyToBrain(["health"], { method: "GET" });
+    upstreamHealthOk = response.ok;
+    upstreamHealth = await response.json().catch(() => null);
+    const sample = await proxyToBrain(["beliefs"], { method: "GET" });
+    sampleAuthed = { status: sample.status };
+  } catch {
+    // Do not disclose credentials, URLs from exceptions, or response bodies.
+    upstreamHealthOk = false;
   }
-
-  return Response.json(
-    {
-      bff: "ok",
-      mode: "upstream",
-      upstream_base: base,
-      brain_api_key_configured: keyConfigured,
-      upstream_health_ok: upstreamHealthOk,
-      upstream_health: upstreamHealth,
-      sample_authed_beliefs: sampleAuthed,
-      fix:
-        !keyConfigured
-          ? "Set BRAIN_API_KEY, or clear BRAIN_API_URL to use sovereign in-process mode."
-          : sampleAuthed && sampleAuthed.status === 401
-            ? "Key is set but upstream rejected it."
-            : sampleAuthed && sampleAuthed.status === 200
-              ? "Auth path OK."
-              : null,
-    },
-    { headers: { "cache-control": "no-store" } },
-  );
+  return Response.json({
+    bff: upstreamHealthOk ? "ok" : "degraded",
+    mode: authority.kind === "python" ? "upstream" : "sovereign",
+    runtime_authority: authority.kind,
+    upstream_base: authority.kind === "python" ? authority.base : "",
+    brain_api_key_configured: keyConfigured,
+    upstream_health_ok: upstreamHealthOk,
+    upstream_health: upstreamHealth,
+    sample_authed_beliefs: sampleAuthed,
+    fix: upstreamHealthOk ? null : "Verify the explicitly selected runtime and identity.",
+  }, { headers: hdr });
 }

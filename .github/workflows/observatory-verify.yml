@@ -53,6 +53,7 @@ jobs:
         working-directory: apps/observatory
         env:
           # No production upstream: local visual fixture, not a live certification.
+          BRAIN_RUNTIME_MODE: sovereign_fixture
           BRAIN_API_URL: ""
           BRAIN_API_ALLOWED_HOSTS: ""
           BRAIN_API_KEY: ci-visual-evidence-proxy
@@ -90,7 +91,13 @@ jobs:
           cookie=$(node -e "console.log(JSON.parse(require('fs').readFileSync('/tmp/brain-operator-state.json','utf8')).cookies[0].value)")
 
           code=$(curl -s -o /dev/null -w '%{http_code}' -b "brain_operator=$cookie" http://127.0.0.1:3000/api/brain/health)
-          test "$code" != "401" || { echo "authenticated BFF still returned 401"; exit 1; }
+          test "$code" = "200" || { echo "authenticated fixture health returned $code"; exit 1; }
+          before=$(curl -fsS -b "brain_operator=$cookie" http://127.0.0.1:3000/api/brain/health | node -pe 'JSON.parse(require("fs").readFileSync(0,"utf8")).heartbeat.ticks')
+          curl -fsS -b "brain_operator=$cookie" http://127.0.0.1:3000/api/brain-status >/dev/null
+          after=$(curl -fsS -b "brain_operator=$cookie" http://127.0.0.1:3000/api/brain/health | node -pe 'JSON.parse(require("fs").readFileSync(0,"utf8")).heartbeat.ticks')
+          test "$before" = "$after" || { echo "read-only diagnostic advanced cognition"; exit 1; }
+          code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/api/cron/think)
+          test "$code" = "503" || { echo "unconfigured scheduler returned $code"; exit 1; }
 
           body=$(curl -s -b "brain_operator=$cookie" http://127.0.0.1:3000/api/brain/not-an-allowed-path)
           echo "$body" | grep -q 'path_not_allowed' || { echo "allowlist did not reject an unlisted path: $body"; exit 1; }

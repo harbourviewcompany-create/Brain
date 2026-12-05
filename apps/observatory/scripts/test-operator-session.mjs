@@ -24,6 +24,7 @@ execFileSync(
   [
     path.join("node_modules", "typescript", "bin", "tsc"),
     "src/lib/operator-session.ts",
+    "src/lib/runtime-authority.ts",
     "--outDir", outDir,
     "--module", "esnext",
     "--target", "es2022",
@@ -113,3 +114,28 @@ assert.equal(cronAuthorizationStatus("scheduler-fixture", null), 401);
 assert.equal(cronAuthorizationStatus("scheduler-fixture", "Bearer wrong"), 401);
 assert.equal(cronAuthorizationStatus("scheduler-fixture", "Bearer scheduler-fixture"), 200);
 console.log("Protected operator and scheduler authorization: PASS");
+
+const authorityFile = path.join(outDir, "runtime-authority.mjs");
+await rename(path.join(outDir, "runtime-authority.js"), authorityFile);
+const { resolveRuntimeAuthority } = await import(pathToFileURL(authorityFile).href);
+const valid = {
+  BRAIN_RUNTIME_MODE: "python", BRAIN_API_URL: "https://fixture.example/api",
+  BRAIN_API_ALLOWED_HOSTS: "fixture.example",
+};
+assert.deepEqual(resolveRuntimeAuthority(valid), { kind: "python", base: "https://fixture.example/api" });
+for (const env of [
+  {}, { ...valid, BRAIN_RUNTIME_MODE: "" }, { ...valid, BRAIN_API_URL: "" },
+  { ...valid, BRAIN_API_ALLOWED_HOSTS: "" }, { ...valid, BRAIN_API_ALLOWED_HOSTS: "other.example" },
+  { ...valid, BRAIN_API_URL: "https://evil.example/api" },
+  { ...valid, BRAIN_API_URL: "http://fixture.example/api" },
+  { ...valid, BRAIN_API_URL: "https://user@fixture.example/api" },
+  { ...valid, BRAIN_API_URL: "https://fixture.example:8443/api" },
+  { ...valid, BRAIN_API_URL: "https://fixture.example/api?x=1" },
+  { ...valid, BRAIN_API_URL: "https://fixture.example/api#fragment" },
+  { BRAIN_RUNTIME_MODE: "sovereign_fixture", DATABASE_URL: "fixture-secret" },
+  { BRAIN_RUNTIME_MODE: "sovereign_fixture", BLOB_READ_WRITE_TOKEN: "fixture-secret" },
+  { BRAIN_RUNTIME_MODE: "sovereign_fixture", VERCEL_ENV: "production" },
+  { ...valid, BRAIN_RUNTIME_MODE: "sovereign_fixture" },
+]) assert.equal(resolveRuntimeAuthority(env).kind, "unavailable");
+assert.deepEqual(resolveRuntimeAuthority({ BRAIN_RUNTIME_MODE: "sovereign_fixture" }), { kind: "sovereign_fixture" });
+console.log("Explicit runtime authority: PASS");
