@@ -44,6 +44,8 @@ const {
   accessKeyMatches,
   issueSession,
   operatorSessionConfig,
+  operatorAuthorizationStatus,
+  cronAuthorizationStatus,
   verifySession,
 } = await import(pathToFileURL(loadable).href);
 
@@ -98,3 +100,16 @@ assert.equal(await verifySession(config, other.value, now), false, "sessions mus
 assert.equal(OPERATOR_COOKIE, "brain_operator");
 
 console.log("Operator session verification: PASS");
+
+assert.equal(await operatorAuthorizationStatus(null, undefined), 503);
+assert.equal(await operatorAuthorizationStatus(null, "forged"), 503);
+assert.equal(await operatorAuthorizationStatus(config, undefined), 401);
+assert.equal(await operatorAuthorizationStatus(config, "forged"), 401);
+const current = await issueSession(config);
+assert.equal(await operatorAuthorizationStatus(config, current.value), 200);
+assert.equal(cronAuthorizationStatus(undefined, null), 503);
+assert.equal(cronAuthorizationStatus("", "Bearer anything"), 503);
+assert.equal(cronAuthorizationStatus("scheduler-fixture", null), 401);
+assert.equal(cronAuthorizationStatus("scheduler-fixture", "Bearer wrong"), 401);
+assert.equal(cronAuthorizationStatus("scheduler-fixture", "Bearer scheduler-fixture"), 200);
+console.log("Protected operator and scheduler authorization: PASS");

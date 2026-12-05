@@ -1,11 +1,7 @@
 /**
  * Operator session signing for the Observatory.
  *
- * Optional gate: when OBSERVATORY_ACCESS_KEY and OBSERVATORY_SESSION_SECRET are
- * both set, middleware requires a short-lived signed cookie before UI/BFF use.
- * When either is missing, middleware leaves the app open; the server-side Brain
- * API key still never reaches the browser, and Railway remains the upstream auth
- * boundary.
+ * Missing or incomplete operator credentials deny protected requests.
  *
  * Uses Web Crypto only, so the same code runs in the Edge middleware runtime and
  * in Node route handlers.
@@ -26,8 +22,7 @@ export type SessionConfig = {
 
 /**
  * Read the operator-auth configuration. Returns null when either half is
- * missing. Callers must treat null as "operator gate disabled / open access",
- * not as "refuse every request".
+ * missing. Protected callers must fail closed.
  */
 export function operatorSessionConfig(): SessionConfig | null {
   const accessKey = (process.env.OBSERVATORY_ACCESS_KEY || "").trim();
@@ -119,4 +114,21 @@ export function sessionCookieOptions(maxAge: number) {
     path: "/",
     maxAge,
   };
+}
+
+/** HTTP status for protected operator access, including configuration failures. */
+export async function operatorAuthorizationStatus(
+  config: SessionConfig | null, cookie: string | undefined,
+): Promise<200 | 401 | 503> {
+  if (!config) return 503;
+  return await verifySession(config, cookie) ? 200 : 401;
+}
+
+/** A scheduler must present its configured bearer secret; absence is not permission. */
+export function cronAuthorizationStatus(
+  secret: string | undefined, authorization: string | null,
+): 200 | 401 | 503 {
+  const configured = (secret || "").trim();
+  if (!configured) return 503;
+  return timingSafeEqual(authorization || "", `Bearer ${configured}`) ? 200 : 401;
 }

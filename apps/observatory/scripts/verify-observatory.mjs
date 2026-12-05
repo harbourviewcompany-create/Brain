@@ -119,17 +119,24 @@ if (!fs.existsSync("src/middleware.ts")) {
   throw new Error("src/middleware.ts is missing");
 }
 const middleware = fs.readFileSync("src/middleware.ts", "utf8");
-if (!middleware.includes("verifySession")) {
-  throw new Error("middleware must be able to verify an operator session when configured");
+if (!middleware.includes("operatorAuthorizationStatus")) {
+  throw new Error("middleware must enforce operator authorization");
 }
 if (!/matcher/.test(middleware) || !middleware.includes("_next/static")) {
   throw new Error("middleware matcher must cover app routes except static build output");
 }
 if (!middleware.includes("operatorSessionConfig")) {
-  throw new Error("middleware must read operatorSessionConfig to decide open vs gated");
+  throw new Error("middleware must read operatorSessionConfig");
 }
-if (middleware.includes("operator_auth_not_configured") && middleware.includes("return unauthorized(request, \"operator_auth_not_configured\"")) {
-  throw new Error("middleware must not fail closed when operator auth is unconfigured");
+if (!middleware.includes('return unauthorized(request, "operator_auth_not_configured", 503)')) {
+  throw new Error("missing operator configuration must fail closed");
+}
+const cron = fs.readFileSync("src/app/api/cron/think/route.ts", "utf8");
+if (!cron.includes("cronAuthorizationStatus(process.env.CRON_SECRET") || !cron.includes("if (access !== 200)")) {
+  throw new Error("cron must enforce its dedicated authorization before cognition");
+}
+if (!upstream.includes('if (!allowed.has(parsed.hostname.toLowerCase()))') || !upstream.includes('redirect: "error"')) {
+  throw new Error("upstream must require an exact allowlist match and reject redirects");
 }
 
 for (const route of [

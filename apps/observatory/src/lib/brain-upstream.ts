@@ -20,7 +20,7 @@ function resolveBase(): string {
   // Railway origins are unsupported upstreams — reject and fall through to sovereign.
   if (parsed.hostname.toLowerCase().endsWith(".railway.app")) return "";
   const allowed = allowedUpstreamHosts();
-  if (allowed.size > 0 && !allowed.has(parsed.hostname.toLowerCase())) return "";
+  if (!allowed.has(parsed.hostname.toLowerCase())) return "";
   return parsed.origin + parsed.pathname.replace(/\/$/, "");
 }
 
@@ -80,7 +80,7 @@ export async function proxyToBrain(
   if (contentType) headers["content-type"] = contentType;
   if (oidcToken) headers.authorization = `Bearer ${oidcToken}`;
   if (key) headers["X-Brain-Api-Key"] = key;
-  const upstream = await fetch(url, { method: init.method, headers, body: init.method === "GET" || init.method === "HEAD" ? undefined : init.body, cache: "no-store" });
+  const upstream = await fetch(url, { method: init.method, headers, body: init.method === "GET" || init.method === "HEAD" ? undefined : init.body, cache: "no-store", redirect: "error" });
   const text = await upstream.text();
   const outHeaders = new Headers();
   const ct = upstream.headers.get("content-type");
