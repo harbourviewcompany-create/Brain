@@ -230,3 +230,59 @@ def test_rehydration_excludes_historical_endogenous_fingerprints():
     assert belief.evidence_fingerprints == {evidence_fingerprint(external, True)}
     # Historical linkage is not erased; confidence repair requires audited replay.
     assert thought.id in belief.supporting_evidence
+
+
+def test_shared_origin_is_not_independent_corroboration():
+    engine = BeliefEngine()
+    belief = Belief(statement="Licence active")
+    first = Evidence("Original notice", "regulator", 0.8, metadata={"evidence_origin_id": "record-A"})
+    belief = engine.apply_evidence(belief, first, True)
+    confidence = belief.confidence
+    reports = [first]
+    for index in range(12):
+        copied = Evidence(f"Rephrased article {index}", f"publisher-{index}", 0.8,
+                          metadata={"evidence_origin_id": "record-A"})
+        reports.append(copied)
+        belief = engine.apply_evidence(belief, copied, True)
+    assert belief.confidence == confidence
+    assert len(belief.supporting_evidence) == 13
+    assert len(belief.evidence_fingerprints) == 1
+    rebuild_fingerprints(belief, {e.id: e for e in reports})
+    assert len(belief.evidence_fingerprints) == 1
+    distinct = Evidence("Independent inspection", "inspector", 0.8, metadata={"evidence_origin_id": "record-B"})
+    assert engine.apply_evidence(belief, distinct, True).confidence > confidence
+
+
+def test_origin_labels_do_not_authenticate_source_or_override_internal_guard():
+    engine = BeliefEngine()
+    belief = Belief(statement="Licence active")
+    thought = Evidence("Speculation", "endogenous", 1.0, metadata={"evidence_origin_id": "claimed-original"})
+    assert engine.apply_evidence(belief, thought, True).confidence == 0.5
+    report = Evidence("Claim", "unknown", 0.0, metadata={"evidence_origin_id": "claimed-original"})
+    assert engine.apply_evidence(belief, report, True).confidence == 0.5
+    invalid = Evidence("Claim", "unknown", 0.8, metadata={"evidence_origin_id": {"bad": "value"}})
+    plain = Evidence("Claim", "unknown", 0.8)
+    assert evidence_fingerprint(invalid, True) == evidence_fingerprint(plain, True)
+
+
+def test_shared_origin_survives_cognitive_event_replay():
+    from brain.cycle import CognitiveCycle, CognitiveStimulus
+    from brain.memory import InMemoryBrainStore
+
+    store = InMemoryBrainStore()
+    cycle = CognitiveCycle(store, attention_threshold=-100)
+    first = cycle.process(CognitiveStimulus(
+        content="First report", source_id="publisher-A", claim="Licence active",
+        source_reliability=0.8, metadata={"evidence_origin_id": "notice-001"},
+    ))
+    confidence = cycle._belief_cache[first.belief_id].confidence
+    restarted = CognitiveCycle(store, attention_threshold=-100)
+    restarted.hydrate_beliefs(from_checkpoint=False)
+    second = restarted.process(CognitiveStimulus(
+        content="Copied report", source_id="publisher-B", claim="Licence still active",
+        belief_id=first.belief_id, source_reliability=0.8,
+        metadata={"evidence_origin_id": "notice-001"},
+    ))
+    assert restarted._belief_cache[first.belief_id].confidence == confidence
+    event = next(e for e in store.events if e.event_type == "evidence.created" and e.aggregate_id == second.evidence_id)
+    assert event.payload["evidence_origin_id"] == "notice-001"

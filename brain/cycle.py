@@ -5,7 +5,7 @@ from typing import Any, Protocol
 from uuid import UUID, uuid4
 
 from .attention import AttentionMarket, AttentionSignal
-from .beliefs import BeliefEngine, is_internal_evidence
+from .beliefs import BeliefEngine, evidence_origin_id, is_internal_evidence
 from .cognitive_state import HomeostaticState, NeuromodulatorState
 from .contradiction import ContradictionEngine
 from .domain import Belief, Evidence, Observation, utcnow
@@ -367,6 +367,7 @@ class CognitiveCycle:
                 "cycle_id": str(cycle_id),
                 "endogenous": stimulus.metadata.get("endogenous") is True,
                 "source_type": stimulus.metadata.get("source_type"),
+                "evidence_origin_id": stimulus.metadata.get("evidence_origin_id"),
             },
         )
         internal_evidence = is_internal_evidence(evidence)
@@ -381,6 +382,7 @@ class CognitiveCycle:
                     "reliability": evidence.reliability,
                     "observation_id": str(observation.id),
                     "supports": stimulus.supports,
+                    "evidence_origin_id": evidence_origin_id(evidence),
                     "epistemic_kind": "internal_hypothesis" if internal_evidence else "observation_candidate",
                     "independent_evidence_eligible": not internal_evidence,
                 },

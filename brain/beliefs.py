@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from hashlib import sha256
 from typing import Iterable, Mapping
 from uuid import UUID
 
@@ -10,16 +11,36 @@ SUPPORTS_PREFIX = "supports:"
 CONTRADICTS_PREFIX = "contradicts:"
 
 
+def evidence_origin_id(evidence: Evidence) -> str | None:
+    """Declared common upstream record, not a claim of verified provenance.
+
+    An opaque ID applies to one underlying observation/assertion. It may
+    suppress corroboration but never authenticates a source or raises its
+    reliability. Connectors must establish origin identity before tagging.
+    """
+    value = evidence.metadata.get("evidence_origin_id")
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    return value if 0 < len(value) <= 512 else None
+
+
 def evidence_fingerprint(evidence: Evidence, supports: bool) -> str:
     """Identify what an item of evidence actually asserts.
 
     Two records that carry the same claim from the same source on the same side
     are the same assertion no matter how many times they are submitted, so they
-    share a fingerprint. Confidence may move for the first one and must not move
-    again for the repeats.
+    share a fingerprint. Reports explicitly tagged with a common upstream record
+    also share a fingerprint within a belief and stance. Confidence may move
+    for the first one and must not move again for the repeats.
     """
 
     stance = SUPPORTS_PREFIX if supports else CONTRADICTS_PREFIX
+    origin = evidence_origin_id(evidence)
+    if origin is not None:
+        # Scope is already the target belief and stance. Opaque hash cannot
+        # collide syntactically with the historical source|claim encoding.
+        return f"{stance}origin:{sha256(origin.encode('utf-8')).hexdigest()}"
     source = (evidence.source_id or "unknown").strip().lower()
     claim = " ".join((evidence.claim or "").split()).lower()
     return f"{stance}{source}|{claim}"
