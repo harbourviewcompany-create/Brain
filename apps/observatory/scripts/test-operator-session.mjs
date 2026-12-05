@@ -132,6 +132,8 @@ for (const env of [
   { ...valid, BRAIN_API_URL: "https://fixture.example:8443/api" },
   { ...valid, BRAIN_API_URL: "https://fixture.example/api?x=1" },
   { ...valid, BRAIN_API_URL: "https://fixture.example/api#fragment" },
+  { ...valid, BRAIN_API_URL: "https://legacy.railway.app/api", BRAIN_API_ALLOWED_HOSTS: "legacy.railway.app" },
+  { ...valid, BRAIN_API_URL: "https://legacy.fly.dev/api", BRAIN_API_ALLOWED_HOSTS: "legacy.fly.dev" },
   { BRAIN_RUNTIME_MODE: "sovereign_fixture", DATABASE_URL: "fixture-secret" },
   { BRAIN_RUNTIME_MODE: "sovereign_fixture", BLOB_READ_WRITE_TOKEN: "fixture-secret" },
   { BRAIN_RUNTIME_MODE: "sovereign_fixture", VERCEL_ENV: "production" },
