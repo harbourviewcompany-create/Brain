@@ -61,11 +61,16 @@ def check_branch_protection() -> list[str]:
     branch_url = f"https://api.github.com/repos/{REPOSITORY}/branches/{MAIN_BRANCH}"
     branch = request_json(branch_url)
 
-    if not branch.get("protected"):
+    protected = branch.get("protected")
+    if protected is False:
         gaps.append(f"{MAIN_BRANCH} branch protection is disabled")
         return gaps
+    if protected is not True:
+        return [f"{MAIN_BRANCH} branch protection status is unavailable"]
 
     protection = branch.get("protection", {}) or {}
+    if not protection:
+        return [f"{MAIN_BRANCH} branch protection details are unavailable"]
     required = protection.get("required_status_checks", {}) or {}
     checks = {item.get("context") or item.get("app_id") for item in required.get("checks", [])}
     contexts = set(required.get("contexts", []) or [])
@@ -123,7 +128,12 @@ def check_archive_assets() -> list[str]:
 
 def main() -> int:
     gaps = []
-    gaps.extend(check_branch_protection())
+    try:
+        gaps.extend(check_branch_protection())
+    except (SystemExit, OSError, ValueError) as exc:
+        # A permission or transport failure is not proof of protection, and
+        # must not prevent the independent local archive check.
+        gaps.append(f"branch protection verification unavailable ({type(exc).__name__})")
     gaps.extend(check_archive_assets())
 
     if gaps:

@@ -147,3 +147,29 @@ def test_gitignore_blocks_repository_contamination_paths():
     ignored = set((ROOT / ".gitignore").read_text().splitlines())
     required = {".venv/", "venv/", "env/", "*.egg-info/", "build/", "dist/"}
     assert required <= ignored
+
+
+def test_missing_protection_metadata_is_blocked_not_declared_disabled():
+    with patch("tools.check_repository_hardening.request_json", return_value={"protected": True}):
+        gaps = check_branch_protection()
+    assert gaps == ["main branch protection details are unavailable"]
+
+
+def test_branch_api_failure_does_not_skip_archive_audit(capsys):
+    from tools.check_repository_hardening import main
+
+    with (
+        patch("tools.check_repository_hardening.check_branch_protection", side_effect=SystemExit("403")),
+        patch("tools.check_repository_hardening.check_archive_assets", return_value=["missing archive bytes"]) as archive,
+    ):
+        assert main() == 1
+    archive.assert_called_once()
+    output = capsys.readouterr().out
+    assert "branch protection verification unavailable" in output
+    assert "missing archive bytes" in output
+    assert "BLOCKED" in output
+
+
+def test_repository_audit_does_not_request_unsupported_token_permission():
+    workflow = (ROOT / ".github" / "workflows" / "repository-hardening.yml").read_text()
+    assert not any(line.strip() == "administration: read" for line in workflow.splitlines())
