@@ -434,14 +434,33 @@ class FactualSourceLearning:
         return True
 
     def reliability(self, source_key: str, domain: str, *, default: float = 0.65,
-                    min_samples: int = 5) -> float:
-        if not isfinite(default) or not 0 <= default <= 1 or min_samples < 1:
+                    min_samples: int = 5, recent_window: int | None = None) -> float:
+        return self.reliability_profile(domain, default=default, min_samples=min_samples,
+                                        recent_window=recent_window).get(source_key, default)
+
+    def reliability_profile(self, domain: str, *, default: float = 0.65,
+                            min_samples: int = 5,
+                            recent_window: int | None = None) -> dict[str, float]:
+        """Replay-derived reliability, optionally using the most recent adjudications.
+
+        Windowing is an experimental policy; historical events are never deleted.
+        Use ledger replay order (resolution arrival), not claimed observation date.
+        Unknown domains retain the caller's explicit fallback.
+        """
+        if (not isfinite(default) or not 0 <= default <= 1 or min_samples < 1
+                or (recent_window is not None and recent_window < min_samples)):
             raise ValueError("invalid reliability policy")
-        rows = [row for row in self._history().values()
-                if row["source_key"] == source_key and row["domain"] == domain]
-        if len(rows) < min_samples:
-            return default
-        return (2 + sum(row["correct"] is True for row in rows)) / (4 + len(rows))
+        histories: dict[str, list[bool]] = {}
+        for row in self._history().values():
+            if row["domain"] == domain:
+                histories.setdefault(row["source_key"], []).append(row["correct"] is True)
+        profile = {}
+        for source, values in histories.items():
+            if recent_window is not None:
+                values = values[-recent_window:]
+            profile[source] = ((2 + sum(values)) / (4 + len(values))
+                               if len(values) >= min_samples else default)
+        return profile
 
 
 def binary_posterior(prior: float, observations: list[tuple[bool, float]]) -> float:

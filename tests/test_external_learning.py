@@ -1,0 +1,33 @@
+from brain.learning import FactualAssertion, FactualSourceLearning, IndependentResolution
+from brain.memory import InMemoryBrainStore
+from tools.evaluate_external_learning import bird_rows, cause_rows, run_case, score
+
+def test_recent_reliability_retains_history_and_restricts_domain():
+    store = InMemoryBrainStore()
+    learner = FactualSourceLearning(
+        store, resolver=lambda a: IndependentResolution(a.claim_id, True, "gold", "gold/" + a.claim_id, "reference/" + a.claim_id),
+        allowed_verifiers=frozenset({"gold"}),
+    )
+    for i in range(30):
+        item = str(i)
+        learner.record(FactualAssertion(item, "a", "worker", "vote/" + item, "raw/" + item, i < 20))
+    assert learner.reliability("worker", "a") > .5
+    assert learner.reliability("worker", "a", recent_window=10) < .2
+    assert learner.reliability("worker", "unfamiliar", default=.5) == .5
+    assert len(store.events) == 30
+
+def test_external_parsers_and_no_observation_abstention():
+    gold, votes = bird_rows("{1: true, 2: false}", "3: {1: true, 2: false}")
+    assert gold == {"1": True, "2": False}
+    assert votes["1"] == {"3": True}
+    gold, votes = cause_rows("task,true_label\n1,yes\n", "task,worker,label\n1,w1,no\n")
+    assert gold["1"] and not votes["1"]["w1"]
+    assert set(score([], "a", {}, {}, {}).values()) == {.5}
+
+def test_prequential_experiment_uses_disjoint_training_and_evaluation():
+    gold = {str(i): i % 2 == 0 for i in range(40)}
+    votes = {i: {"worker": value} for i, value in gold.items()}
+    report = run_case("fixture", gold, votes, "gold", "votes", "unfamiliar")
+    assert report["training_items"] == 0
+    assert report["evaluation_items"] > 0
+    assert report["metrics"]["frozen"]["brier"] == .25
