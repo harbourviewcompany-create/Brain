@@ -17,7 +17,8 @@ from random import Random
 from statistics import mean
 from urllib.request import urlopen
 
-from brain.learning import FactualAssertion, FactualSourceLearning, IndependentResolution, binary_posterior
+from brain.learning import (FactualAssertion, FactualSourceLearning, IndependentResolution,
+                            binary_posterior, conditional_binary_posterior)
 from brain.memory import InMemoryBrainStore
 
 BIRD = "https://raw.githubusercontent.com/welinder/cubam/fe5ba700f1adbb489c69af311558d64370d73d36/demo/bluebirds/"
@@ -171,6 +172,11 @@ def run_case(domain, gold, votes, gold_ref, vote_ref, scenario, seed=9481):
         recent = learner.reliability_profile(domain, default=.5, recent_window=12)
         assert item not in released
         predictions = score(reports, domain, frozen, current, recent)
+        pooled, conditional = learner.conditional_profile(domain)
+        likelihoods = [(label, *conditional.get(f"{domain}/{worker}", pooled))
+                       for worker, label in reports]
+        predictions["conditional"] = conditional_binary_posterior(.5, likelihoods)
+        predictions["conditional_tempered"] = conditional_binary_posterior(.5, likelihoods, effective_terms=4)
         if not reports:
             assert all(p == .5 for p in predictions.values())
         truth = gold[item]

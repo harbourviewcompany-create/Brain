@@ -463,6 +463,67 @@ class FactualSourceLearning:
         return profile
 
 
+    def conditional_profile(self, domain: str) -> tuple[tuple[float, float], dict[str, tuple[float, float]]]:
+        """Experimental sensitivity/specificity estimates with domain shrinkage.
+
+        Each class is calibrated separately against released reference truth.
+        The pooled Beta(2,2) rate is a neutral cold-start when no labels exist;
+        four pseudo-observations from other sources shrink sparse estimates.
+        This assumes comparable tasks within a domain, not source independence.
+        """
+        counts: dict[str, list[int]] = {}
+        for row in self._history().values():
+            if row["domain"] != domain:
+                continue
+            values = counts.setdefault(row["source_key"], [0, 0, 0, 0])
+            # [true positives, positive cases, true negatives, negative cases]
+            index = 0 if row["truth"] is True else 2
+            values[index] += int(row["correct"] is True)
+            values[index + 1] += 1
+        totals = [sum(values[i] for values in counts.values()) for i in range(4)]
+        pooled = ((2 + totals[0]) / (4 + totals[1]),
+                  (2 + totals[2]) / (4 + totals[3]))
+        profiles = {}
+        for source, values in counts.items():
+            rates = []
+            for i in (0, 2):
+                other_rate = (2 + totals[i] - values[i]) / (4 + totals[i+1] - values[i+1])
+                rates.append((values[i] + 4 * other_rate) / (values[i+1] + 4))
+            profiles[source] = (rates[0], rates[1])
+        return pooled, profiles
+
+
+def conditional_binary_posterior(
+    prior: float, observations: list[tuple[bool, float, float]], *,
+    effective_terms: int | None = None,
+) -> float:
+    """Candidate asymmetric likelihood; optional fixed tempering of total evidence.
+
+    Tuples are (reported positive, sensitivity, specificity). Distinct worker
+    identities do not establish independence; tempering is a conservative
+    comparison policy, not an estimate of correlation.
+    """
+    from math import exp, log
+
+    def bounded(value: float) -> float:
+        if not isfinite(value) or not 0 <= value <= 1:
+            raise ValueError("invalid probability")
+        return min(1 - 1e-9, max(1e-9, value))
+
+    if effective_terms is not None and effective_terms < 1:
+        raise ValueError("invalid effective term budget")
+    p = bounded(prior)
+    total = 0.0
+    for asserted, sensitivity, specificity in observations:
+        if type(asserted) is not bool:
+            raise ValueError("binary assertion required")
+        sens, spec = bounded(sensitivity), bounded(specificity)
+        total += log(sens / (1 - spec)) if asserted else log((1 - sens) / spec)
+    scale = min(1.0, effective_terms / len(observations)) if effective_terms and observations else 1.0
+    odds = log(p / (1 - p)) + total * scale
+    return 1 / (1 + exp(-max(-700, min(700, odds))))
+
+
 def binary_posterior(prior: float, observations: list[tuple[bool, float]]) -> float:
     """Candidate symmetric binary likelihood model for independent origins.
 

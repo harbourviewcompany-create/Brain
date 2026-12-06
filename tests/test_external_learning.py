@@ -1,4 +1,4 @@
-from brain.learning import FactualAssertion, FactualSourceLearning, IndependentResolution
+from brain.learning import FactualAssertion, FactualSourceLearning, IndependentResolution, conditional_binary_posterior
 from brain.memory import InMemoryBrainStore
 from tools.evaluate_external_learning import bird_rows, cause_rows, run_case, score
 
@@ -31,3 +31,34 @@ def test_prequential_experiment_uses_disjoint_training_and_evaluation():
     assert report["training_items"] == 0
     assert report["evaluation_items"] > 0
     assert report["metrics"]["frozen"]["brier"] == .25
+
+
+def test_asymmetric_likelihood_distinguishes_bias_from_accuracy():
+    import pytest
+    # Always-negative tendency: equally likely negative response under both
+    # truth states, hence no information even if marginal accuracy is high.
+    assert conditional_binary_posterior(.5, [(False, .1, .9)]) == pytest.approx(.5)
+    assert conditional_binary_posterior(.5, [(True, .8, .9)]) == pytest.approx(8/9)
+    assert conditional_binary_posterior(.5, [(False, .8, .9)]) == pytest.approx(2/11)
+    assert conditional_binary_posterior(.5, []) == .5
+    assert conditional_binary_posterior(.5, [(True, .8, .9)] * 10, effective_terms=4) < conditional_binary_posterior(.5, [(True, .8, .9)] * 10)
+
+
+def test_conditional_profiles_use_class_specific_released_outcomes():
+    store = InMemoryBrainStore()
+    learner = FactualSourceLearning(
+        store,
+        resolver=lambda a: IndependentResolution(a.claim_id, a.claim_id.startswith("positive"), "gold",
+                                                 "gold/" + a.claim_id, "reference/" + a.claim_id),
+        allowed_verifiers=frozenset({"gold"}),
+    )
+    for label in ("positive", "negative"):
+        for i in range(12):
+            item = f"{label}/{i}"
+            learner.record(FactualAssertion(item, "domain", "always_negative", "vote/" + item,
+                                            "raw/" + item, False))
+    pooled, profiles = learner.conditional_profile("domain")
+    sensitivity, specificity = profiles["always_negative"]
+    assert sensitivity < .2 and specificity > .8
+    assert learner.conditional_profile("unfamiliar") == ((.5, .5), {})
+    assert pooled[0] < .2 and pooled[1] > .8
