@@ -114,6 +114,7 @@ class HeartbeatService:
         *,
         content: str,
         claim: str,
+        belief_id: UUID | None = None,
         source_key: str = "operator",
         source_reliability: float = 0.7,
         supports: bool = True,
@@ -131,6 +132,7 @@ class HeartbeatService:
         payload = {
             "source_reliability": source_reliability,
             "supports": supports,
+            "belief_id": str(belief_id) if belief_id is not None else None,
             "belief_statement": belief_statement or claim,
             "belief_confidence": belief_confidence,
             "novelty": novelty,
@@ -160,7 +162,7 @@ class HeartbeatService:
                 claim=claim,
                 payload=payload,
             )
-        if hasattr(self.event_store, "append"):
+        if hasattr(self.event_store, "append") and not getattr(self.inbox, "records_enqueue_event", False):
             self.event_store.append(
                 BrainEvent(
                     "signal.enqueued",

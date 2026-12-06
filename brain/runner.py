@@ -5,7 +5,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Any, Callable
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from .cycle import CognitiveCycle, CognitiveStimulus
 from .domain import Outcome
@@ -41,8 +41,13 @@ class ContinuousCognitionRunner:
         return self._process_inbox_item(item)
 
     def _process_inbox_item(self, item: dict[str, Any]) -> bool:
+        durable_completion = getattr(self.inbox, "complete_cycle", None)
         try:
             payload = dict(item.get("payload") or {})
+            metadata = dict(payload.get("metadata") or {})
+            if callable(durable_completion):
+                metadata["inbox_id"] = str(item["id"])
+                metadata["claim_attempt"] = int(item["attempts"])
             result = self.cycle.process(
                 CognitiveStimulus(
                     content=item["content"],
@@ -50,6 +55,7 @@ class ContinuousCognitionRunner:
                     claim=item["claim"],
                     source_reliability=float(payload.get("source_reliability", 0.5)),
                     supports=bool(payload.get("supports", True)),
+                    belief_id=UUID(str(payload["belief_id"])) if payload.get("belief_id") else None,
                     belief_statement=payload.get("belief_statement"),
                     belief_confidence=float(payload.get("belief_confidence", 0.5)),
                     commercial_upside=float(payload.get("commercial_upside", 0.0)),
@@ -59,11 +65,15 @@ class ContinuousCognitionRunner:
                     uncertainty_reduction=float(payload.get("uncertainty_reduction", 0.5)),
                     noise_probability=float(payload.get("noise_probability", 0.2)),
                     operator_burden=float(payload.get("operator_burden", 0.0)),
-                    metadata=payload.get("metadata", {}) or {},
+                    metadata=metadata,
                 )
             )
-            self.cycle_runs.save(item["id"], result)
-            self.inbox.complete(item["id"])
+            if callable(durable_completion):
+                durable_completion(item, result)
+                self.cycle_runs.save(item["id"], result)
+            else:
+                self.cycle_runs.save(item["id"], result)
+                self.inbox.complete(item["id"])
             self._after_cycle(
                 result,
                 claim=item["claim"],
@@ -72,6 +82,12 @@ class ContinuousCognitionRunner:
             )
             return True
         except Exception as exc:
+            if callable(durable_completion):
+                # Preserve any partially committed cognitive effects for audit;
+                # never repeat an ambiguous claim. A completed row is immutable.
+                self.inbox.fail_claim(item, type(exc).__name__)
+                log.exception("durable cognitive claim failed", extra={"inbox_id": str(item["id"])})
+                return True
             attempts = int(item.get("attempts") or 0)
             if attempts + 1 >= self.max_attempts:
                 self.inbox.fail(item["id"], str(exc), retry=False)
@@ -96,6 +112,16 @@ class ContinuousCognitionRunner:
         )
         if thought is None:
             return False
+
+        if callable(getattr(self.inbox, "complete_cycle", None)):
+            # A generated thought must enter the same durable queue and acquire
+            # a database claim before processing, just like an observation.
+            self.inbox.enqueue(
+                source_key=thought.source_key, content=thought.content,
+                claim=thought.claim, payload=thought.as_inbox_payload(),
+            )
+            item = self.inbox.claim_next()
+            return self._process_inbox_item(item) if item is not None else False
 
         inbox_id = self._enqueue_thought(thought)
         try:

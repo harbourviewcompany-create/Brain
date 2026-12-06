@@ -5,7 +5,7 @@ import json
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
+from typing import Any, Callable
 from uuid import UUID, uuid4
 
 from ..events import BrainEvent
@@ -135,6 +135,8 @@ class IngestService:
         max_sources_per_tick: int = 10,
         max_enqueue_per_source: int = 25,
         default_source_reliability: float = 0.65,
+        factual_reliability: Callable[[str, str], float] | None = None,
+        source_domains: dict[str, str] | None = None,
         revenue: Any | None = None,
         entity_extractor: Any | None = None,
         max_extractions_per_batch: int = 20,
@@ -147,6 +149,9 @@ class IngestService:
         self.max_sources_per_tick = max(1, max_sources_per_tick)
         self.max_enqueue_per_source = max(1, max_enqueue_per_source)
         self.default_source_reliability = default_source_reliability
+        # Domains come from trusted operator configuration, not fetched text.
+        self.factual_reliability = factual_reliability
+        self.source_domains = dict(source_domains or {})
         self.revenue = revenue
         self.entity_extractor = entity_extractor
         self.max_extractions_per_batch = max(0, max_extractions_per_batch)
@@ -431,8 +436,14 @@ class IngestService:
                 observation_id=observation_id,
             )
 
+        domain = self.source_domains.get(source.source_key)
+        reliability = self.default_source_reliability
+        if domain and self.factual_reliability is not None:
+            reliability = self.factual_reliability(source.source_key, domain)
+            if not 0 <= reliability <= 1:
+                raise ValueError("invalid factual reliability")
         payload = {
-            "source_reliability": self.default_source_reliability,
+            "source_reliability": reliability,
             "supports": True,
             "belief_statement": item.claim,
             "belief_confidence": min(0.7, max(0.2, item.confidence)),
@@ -458,6 +469,7 @@ class IngestService:
                 "signal_hints": list(item.signal_hints),
                 "entities": list(item.entities),
                 "source_name": source.name,
+                "factual_domain": domain,
                 **{
                     k: v
                     for k, v in item.metadata.items()

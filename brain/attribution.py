@@ -24,6 +24,7 @@ class AttributionRecord:
     reward_score: float
     prediction_error: float
     edge_deltas: dict[str, float] = field(default_factory=dict)
+    # Legacy wire field name; deltas represent commercial usefulness only.
     source_deltas: dict[str, float] = field(default_factory=dict)
     id: UUID = field(default_factory=uuid4)
     created_at: Any = field(default_factory=utcnow)

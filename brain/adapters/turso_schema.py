@@ -147,6 +147,33 @@ CREATE TABLE IF NOT EXISTS sources (
     historical_utility REAL NOT NULL DEFAULT 0.5
 );
 
+-- BR-W04: canonical ingress queue and completed-cycle journal.
+-- A processing claim is never automatically reclaimed: cognitive writes are
+-- not yet a single transaction. Ambiguous work is retained for reconciliation.
+CREATE TABLE IF NOT EXISTS brain_sensory_inbox (
+    id TEXT PRIMARY KEY,
+    source_key TEXT NOT NULL,
+    content TEXT NOT NULL,
+    claim TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('pending','processing','completed','failed')),
+    attempts INTEGER NOT NULL DEFAULT 0 CHECK(attempts >= 0),
+    available_at TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    claimed_at TEXT,
+    completed_at TEXT,
+    last_error TEXT
+);
+CREATE INDEX IF NOT EXISTS brain_sensory_inbox_pending_idx
+    ON brain_sensory_inbox(status, available_at, created_at, id);
+CREATE TABLE IF NOT EXISTS brain_cognitive_cycle_journal (
+    inbox_id TEXT PRIMARY KEY REFERENCES brain_sensory_inbox(id),
+    cycle_id TEXT NOT NULL UNIQUE,
+    claim_attempt INTEGER NOT NULL,
+    result TEXT NOT NULL,
+    completed_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS money_lanes (
     lane_key TEXT PRIMARY KEY,
     title TEXT NOT NULL,

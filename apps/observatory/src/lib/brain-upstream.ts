@@ -1,34 +1,16 @@
 import { getVercelOidcToken } from "@vercel/oidc";
 import { handleSovereign } from "@/lib/sovereign-brain";
+import { resolveRuntimeAuthority } from "@/lib/runtime-authority";
 
-function allowedUpstreamHosts(): Set<string> {
-  return new Set(
-    (process.env.BRAIN_API_ALLOWED_HOSTS || "")
-      .split(",")
-      .map((host) => host.trim().toLowerCase())
-      .filter(Boolean),
-  );
+export function runtimeAuthority() { return resolveRuntimeAuthority(process.env); }
+export function upstreamBase(): string {
+  const mode = runtimeAuthority();
+  return mode.kind === "python" ? mode.base : "";
 }
-
-function resolveBase(): string {
-  const configured = (process.env.BRAIN_API_URL || "").trim().replace(/\/$/, "");
-  if (!configured) return "";
-  let parsed: URL;
-  try { parsed = new URL(configured); } catch { return ""; }
-  if (parsed.protocol !== "https:") return "";
-  if (parsed.username || parsed.password || parsed.port) return "";
-  // Railway origins are unsupported upstreams — reject and fall through to sovereign.
-  if (parsed.hostname.toLowerCase().endsWith(".railway.app")) return "";
-  const allowed = allowedUpstreamHosts();
-  if (allowed.size > 0 && !allowed.has(parsed.hostname.toLowerCase())) return "";
-  return parsed.origin + parsed.pathname.replace(/\/$/, "");
-}
-
-export function upstreamBase(): string { return resolveBase(); }
 export function upstreamApiKey(): string { return (process.env.BRAIN_API_KEY || "").trim(); }
 export function upstreamKeyConfigured(): boolean { return Boolean(upstreamApiKey()); }
-export function upstreamConfigured(): boolean { return Boolean(upstreamBase()); }
-export function sovereignMode(): boolean { return !upstreamBase(); }
+export function upstreamConfigured(): boolean { return runtimeAuthority().kind === "python"; }
+export function sovereignMode(): boolean { return runtimeAuthority().kind === "sovereign_fixture"; }
 
 function upstreamAcceptsOidc(): boolean {
   const configured = (process.env.BRAIN_UPSTREAM_ACCEPTS_OIDC || "").trim().toLowerCase();
@@ -62,16 +44,20 @@ export async function proxyToBrain(
   if (!isAllowedUpstreamPath(pathSegments)) {
     return Response.json({ detail: "path_not_allowed" }, { status: 404 });
   }
-  const base = upstreamBase();
-  if (!base) {
+  const authority = runtimeAuthority();
+  if (authority.kind === "unavailable") {
+    return Response.json({ detail: "brain_runtime_unavailable", reason: authority.reason }, { status: 503, headers: { "cache-control": "no-store" } });
+  }
+  if (authority.kind === "sovereign_fixture") {
     const local = await handleSovereign(pathSegments, init.method, init.body);
     if (local) return local;
     return Response.json({ detail: "sovereign_path_not_implemented", mode: "sovereign", path: pathSegments.join("/") }, { status: 404, headers: { "cache-control": "no-store" } });
   }
+  const base = authority.base;
   const [oidcToken, key] = await Promise.all([upstreamVercelOidcToken(), Promise.resolve(upstreamApiKey())]);
   const isPublic = PUBLIC_UPSTREAM_PATHS.has(pathSegments[0]);
   if (!oidcToken && !key && !isPublic) {
-    return Response.json({ detail: "brain_bff_upstream_identity_unavailable", hint: "Set BRAIN_API_KEY on this deployment, or clear BRAIN_API_URL for sovereign mode." }, { status: 503, headers: { "cache-control": "no-store" } });
+    return Response.json({ detail: "brain_bff_upstream_identity_unavailable", hint: "Configure the authorized Python API identity; no runtime fallback is permitted." }, { status: 503, headers: { "cache-control": "no-store" } });
   }
   const path = "/" + pathSegments.map(encodeURIComponent).join("/");
   const url = `${base}${path}${init.search || ""}`;
@@ -80,7 +66,7 @@ export async function proxyToBrain(
   if (contentType) headers["content-type"] = contentType;
   if (oidcToken) headers.authorization = `Bearer ${oidcToken}`;
   if (key) headers["X-Brain-Api-Key"] = key;
-  const upstream = await fetch(url, { method: init.method, headers, body: init.method === "GET" || init.method === "HEAD" ? undefined : init.body, cache: "no-store" });
+  const upstream = await fetch(url, { method: init.method, headers, body: init.method === "GET" || init.method === "HEAD" ? undefined : init.body, cache: "no-store", redirect: "error" });
   const text = await upstream.text();
   const outHeaders = new Headers();
   const ct = upstream.headers.get("content-type");

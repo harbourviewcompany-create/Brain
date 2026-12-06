@@ -11,10 +11,13 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      administration: read
+      # GITHUB_TOKEN has no administration permission scope. Audit unavailable
+      # protection details as BLOCKED rather than elevating permissions.
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@v5

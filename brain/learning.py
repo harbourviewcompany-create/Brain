@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import timedelta
-from typing import Any, Protocol
-from uuid import UUID
+from math import isfinite
+import json
+from typing import Any, Callable, Protocol
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 from .attribution import LearningResult, OutcomeAttribution
 from .domain import Edge, Outcome, utcnow
@@ -31,7 +34,7 @@ class AttributionRepository(Protocol):
 
 
 class SourceRepository(Protocol):
-    def apply_reliability_delta(self, source_key: str, delta: float) -> None: ...
+    def apply_utility_delta(self, source_key: str, delta: float) -> None: ...
 
 
 def _prediction_payload(prediction: Prediction) -> dict[str, Any]:
@@ -219,7 +222,7 @@ class LearningService:
 
         if self.sources is not None:
             for key, delta in result.attribution.source_deltas.items():
-                self.sources.apply_reliability_delta(key, delta)
+                self.sources.apply_utility_delta(key, delta)
 
         self._emit_learning_events(outcome, result)
         return result
@@ -313,8 +316,234 @@ class LearningService:
                     "prediction_error": attr.prediction_error,
                     "edge_deltas": dict(attr.edge_deltas),
                     "source_deltas": dict(attr.source_deltas),
+                    "source_delta_kind": "commercial_utility_not_factual_accuracy",
                     "rationale": list(attr.rationale),
                     "pruned_edge_ids": [str(e) for e in result.pruned_edge_ids],
                 },
             )
         )
+
+
+@dataclass(frozen=True, slots=True)
+class FactualAssertion:
+    """A source's recorded, time-scoped assertion of a binary proposition."""
+    claim_id: str
+    domain: str
+    source_key: str
+    origin_id: str
+    evidence_ref: str
+    asserted: bool
+
+
+@dataclass(frozen=True, slots=True)
+class IndependentResolution:
+    """Result returned by an explicitly authorized resolution provider."""
+    claim_id: str
+    truth: bool
+    verifier_key: str
+    origin_id: str
+    evidence_ref: str
+
+
+class FactualSourceLearning:
+    """Event-sourced factual reliability; commercial rewards never enter it.
+
+    A trusted resolver must be supplied by the composition root. The resolver
+    is responsible for actual evidence verification, including independence;
+    distinct IDs alone cannot prove it. No default live verifier or public
+    write endpoint is provided. Historical utility scores are not priors.
+    """
+    event_type = "epistemic.claim_resolved"
+
+    def __init__(self, event_store: Any, *,
+                 resolver: Callable[[FactualAssertion], IndependentResolution | None] | None = None,
+                 allowed_verifiers: frozenset[str] = frozenset()) -> None:
+        self.event_store = event_store
+        self.resolver = resolver
+        self.allowed_verifiers = allowed_verifiers
+
+    @staticmethod
+    def _identifier(value: str) -> str:
+        if not isinstance(value, str) or not value.strip() or len(value) > 512:
+            raise ValueError("invalid factual identity or provenance")
+        if value != value.strip():
+            raise ValueError("noncanonical factual identity or provenance")
+        return value
+
+    @classmethod
+    def _key(cls, source_key: str, domain: str, claim_id: str) -> UUID:
+        parts = [cls._identifier(x) for x in (source_key, domain, claim_id)]
+        return uuid5(NAMESPACE_URL, "brain:factual-resolution:" + json.dumps(parts))
+
+    def _history(self) -> dict[UUID, dict[str, Any]]:
+        records: dict[UUID, dict[str, Any]] = {}
+        for event in self.event_store.read_all():
+            if event.event_type != self.event_type:
+                continue
+            previous = records.get(event.aggregate_id)
+            if previous is not None and previous != event.payload:
+                raise ValueError("conflicting factual resolution history")
+            records[event.aggregate_id] = dict(event.payload)
+        return records
+
+    def record(self, assertion: FactualAssertion) -> bool:
+        if self.resolver is None:
+            raise PermissionError("independent resolution provider not configured")
+        for field in (assertion.claim_id, assertion.domain, assertion.source_key,
+                      assertion.origin_id, assertion.evidence_ref):
+            self._identifier(field)
+        if type(assertion.asserted) is not bool:
+            raise ValueError("binary assertion required")
+        resolution = self.resolver(assertion)
+        if resolution is None:
+            return False
+        for field in (resolution.claim_id, resolution.verifier_key,
+                      resolution.origin_id, resolution.evidence_ref):
+            self._identifier(field)
+        if (resolution.claim_id != assertion.claim_id
+                or type(resolution.truth) is not bool
+                or resolution.verifier_key not in self.allowed_verifiers
+                or resolution.verifier_key == assertion.source_key
+                or resolution.origin_id == assertion.origin_id
+                or resolution.evidence_ref == assertion.evidence_ref):
+            raise ValueError("resolution is not independently admissible")
+        key = self._key(assertion.source_key, assertion.domain, assertion.claim_id)
+        payload = {
+            "claim_id": assertion.claim_id, "domain": assertion.domain,
+            "source_key": assertion.source_key, "source_origin": assertion.origin_id,
+            "source_evidence_ref": assertion.evidence_ref, "asserted": assertion.asserted,
+            "truth": resolution.truth, "verifier_key": resolution.verifier_key,
+            "verification_origin": resolution.origin_id,
+            "verification_evidence_ref": resolution.evidence_ref,
+            "correct": assertion.asserted == resolution.truth,
+            "scope": "time_scoped_binary_claim", "policy": "beta_2_2_v1",
+        }
+        prior = self._history().get(key)
+        if prior is not None:
+            if prior != payload:
+                raise ValueError("conflicting resolution; adjudication required")
+            return False
+        self.event_store.append(BrainEvent(
+            self.event_type, "factual_resolution", key, payload, id=key,
+        ))
+        # An append-only adapter may ignore duplicate event IDs. Verify the
+        # canonical winner, so conflicting concurrent writers cannot report
+        # that their different adjudication was persisted.
+        if self._history().get(key) != payload:
+            raise ValueError("factual resolution was not persisted or conflicts")
+        return True
+
+    def reliability(self, source_key: str, domain: str, *, default: float = 0.65,
+                    min_samples: int = 5, recent_window: int | None = None) -> float:
+        return self.reliability_profile(domain, default=default, min_samples=min_samples,
+                                        recent_window=recent_window).get(source_key, default)
+
+    def reliability_profile(self, domain: str, *, default: float = 0.65,
+                            min_samples: int = 5,
+                            recent_window: int | None = None) -> dict[str, float]:
+        """Replay-derived reliability, optionally using the most recent adjudications.
+
+        Windowing is an experimental policy; historical events are never deleted.
+        Use ledger replay order (resolution arrival), not claimed observation date.
+        Unknown domains retain the caller's explicit fallback.
+        """
+        if (not isfinite(default) or not 0 <= default <= 1 or min_samples < 1
+                or (recent_window is not None and recent_window < min_samples)):
+            raise ValueError("invalid reliability policy")
+        histories: dict[str, list[bool]] = {}
+        for row in self._history().values():
+            if row["domain"] == domain:
+                histories.setdefault(row["source_key"], []).append(row["correct"] is True)
+        profile = {}
+        for source, values in histories.items():
+            if recent_window is not None:
+                values = values[-recent_window:]
+            profile[source] = ((2 + sum(values)) / (4 + len(values))
+                               if len(values) >= min_samples else default)
+        return profile
+
+
+    def conditional_profile(self, domain: str) -> tuple[tuple[float, float], dict[str, tuple[float, float]]]:
+        """Experimental sensitivity/specificity estimates with domain shrinkage.
+
+        Each class is calibrated separately against released reference truth.
+        The pooled Beta(2,2) rate is a neutral cold-start when no labels exist;
+        four pseudo-observations from other sources shrink sparse estimates.
+        This assumes comparable tasks within a domain, not source independence.
+        """
+        counts: dict[str, list[int]] = {}
+        for row in self._history().values():
+            if row["domain"] != domain:
+                continue
+            values = counts.setdefault(row["source_key"], [0, 0, 0, 0])
+            # [true positives, positive cases, true negatives, negative cases]
+            index = 0 if row["truth"] is True else 2
+            values[index] += int(row["correct"] is True)
+            values[index + 1] += 1
+        totals = [sum(values[i] for values in counts.values()) for i in range(4)]
+        pooled = ((2 + totals[0]) / (4 + totals[1]),
+                  (2 + totals[2]) / (4 + totals[3]))
+        profiles = {}
+        for source, values in counts.items():
+            rates = []
+            for i in (0, 2):
+                other_rate = (2 + totals[i] - values[i]) / (4 + totals[i+1] - values[i+1])
+                rates.append((values[i] + 4 * other_rate) / (values[i+1] + 4))
+            profiles[source] = (rates[0], rates[1])
+        return pooled, profiles
+
+
+def conditional_binary_posterior(
+    prior: float, observations: list[tuple[bool, float, float]], *,
+    effective_terms: int | None = None,
+) -> float:
+    """Candidate asymmetric likelihood; optional fixed tempering of total evidence.
+
+    Tuples are (reported positive, sensitivity, specificity). Distinct worker
+    identities do not establish independence; tempering is a conservative
+    comparison policy, not an estimate of correlation.
+    """
+    from math import exp, log
+
+    def bounded(value: float) -> float:
+        if not isfinite(value) or not 0 <= value <= 1:
+            raise ValueError("invalid probability")
+        return min(1 - 1e-9, max(1e-9, value))
+
+    if effective_terms is not None and effective_terms < 1:
+        raise ValueError("invalid effective term budget")
+    p = bounded(prior)
+    total = 0.0
+    for asserted, sensitivity, specificity in observations:
+        if type(asserted) is not bool:
+            raise ValueError("binary assertion required")
+        sens, spec = bounded(sensitivity), bounded(specificity)
+        total += log(sens / (1 - spec)) if asserted else log((1 - sens) / spec)
+    scale = min(1.0, effective_terms / len(observations)) if effective_terms and observations else 1.0
+    odds = log(p / (1 - p)) + total * scale
+    return 1 / (1 + exp(-max(-700, min(700, odds))))
+
+
+def binary_posterior(prior: float, observations: list[tuple[bool, float]]) -> float:
+    """Candidate symmetric binary likelihood model for independent origins.
+
+    Not a default replacement for BeliefEngine; benchmark before promotion.
+    Each accuracy is P(report correct | truth) under a symmetric error model.
+    Correlated or unknown-independence observations must not be fed as distinct
+    likelihood terms. Clamp extreme probabilities for finite log odds.
+    """
+    from math import exp, log
+
+    def bounded(value: float) -> float:
+        if not isfinite(value) or not 0 <= value <= 1:
+            raise ValueError("invalid probability")
+        return min(1 - 1e-9, max(1e-9, value))
+
+    p = bounded(prior)
+    odds = log(p / (1 - p))
+    for asserted, accuracy in observations:
+        if type(asserted) is not bool:
+            raise ValueError("binary assertion required")
+        r = bounded(accuracy)
+        odds += (1 if asserted else -1) * log(r / (1 - r))
+    return 1 / (1 + exp(-max(-700, min(700, odds))))

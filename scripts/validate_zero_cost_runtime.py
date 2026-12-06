@@ -181,9 +181,20 @@ def validate_runtime() -> None:
     require("REFUSE_OPTIONAL" in policy, "storage pressure must fail closed for optional growth")
     upstream = read("apps/observatory/src/lib/brain-upstream.ts")
     require("LIVE_RAILWAY_BASE" not in upstream, "Observatory BFF cannot retain Railway fallback")
-    require("unsupported upstreams" in upstream.lower() and "railway" in upstream.lower(), "BFF must document Railway as an unsupported upstream")
-    require("BRAIN_API_URL" in upstream, "BFF must require an explicit zero-cost runtime origin")
-    require("BRAIN_API_ALLOWED_HOSTS" in upstream, "BFF must require an explicit upstream hostname allowlist")
+    authority = read("apps/observatory/src/lib/runtime-authority.ts")
+    require("resolveRuntimeAuthority" in upstream and "authority.kind" in upstream,
+            "BFF must enforce the explicit runtime authority resolver")
+    require('hostname.endsWith(".railway.app")' in authority and 'hostname.endsWith(".fly.dev")' in authority,
+            "BFF must reject unsupported Railway and Fly upstreams")
+    require("BRAIN_RUNTIME_MODE" in authority and "BRAIN_API_URL" in authority,
+            "BFF must require an explicit runtime mode and zero-cost origin")
+    require("BRAIN_API_ALLOWED_HOSTS" in authority and "if (!allowed.has(hostname))" in authority,
+            "BFF must require an explicit upstream hostname allowlist")
+    require("explicit_runtime_mode_required" in authority and "brain_runtime_unavailable" in upstream,
+            "BFF must fail closed for missing or invalid runtime authority")
+    require("fixture_production_forbidden" in authority and "fixture_remote_state_forbidden" in authority,
+            "Sovereign fixtures cannot use production or remote historical state")
+    require('redirect: "error"' in upstream, "upstream proxy must not forward credentials through redirects")
     wiring = read("docs/observatory/PRODUCTION_WIRING.md")
     require("repository root" in wiring.lower() and "runtime entrypoint: `api/index.py`" in wiring, "production wiring must document the repository-root Vercel API")
 
