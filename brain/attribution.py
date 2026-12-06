@@ -205,7 +205,6 @@ class OutcomeAttribution:
             f"prediction_error={prediction_error:.4f}",
             f"edges_touched={len(edge_deltas)}",
             f"sources_touched={len(source_deltas)}",
-            "source_delta_kind=commercial_utility_not_factual_accuracy",
             f"effective_edge_learn_rate={effective_rate:.4f}",
         ]
         if resolution is not None:
