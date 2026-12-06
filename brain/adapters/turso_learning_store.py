@@ -165,17 +165,10 @@ class TursoSourceStore:
     def __init__(self, db: TursoDatabase) -> None:
         self.db = db
 
-    def apply_reliability_delta(self, source_key: str, delta: float) -> None:
-        row = self.db.fetchone(
-            "SELECT authority_score,historical_utility FROM sources WHERE key=?",
-            (source_key,),
-        )
-        if not row:
-            return
-        authority = max(0.0, min(1.0, float(row["authority_score"]) + delta))
-        utility = max(0.0, min(1.0, float(row["historical_utility"]) + delta * 0.5))
+    def apply_utility_delta(self, source_key: str, delta: float) -> None:
+        # Atomic relative update; factual authority is not commercial reward.
         self.db.execute(
-            "UPDATE sources SET authority_score=?,historical_utility=? WHERE key=?",
-            (authority, utility, source_key),
+            "UPDATE sources SET historical_utility=max(0.0,min(1.0,historical_utility+?)) WHERE key=?",
+            (delta * 0.5, source_key),
         )
         self.db.commit()

@@ -32,6 +32,8 @@ jobs:
         run: pytest -q tests/test_turso_persistence.py tests/test_railway_turso_migration.py
       - name: Evidence learning comparative benchmark
         run: pytest -q -s tests/test_evidence_learning_benchmark.py
+      - name: Continual factual learning comparative benchmark
+        run: pytest -q -s tests/test_factual_source_learning.py
       - name: Full test suite
         run: pytest -q
       - name: Ruff static checks

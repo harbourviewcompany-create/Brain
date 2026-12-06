@@ -24,6 +24,7 @@ class AttributionRecord:
     reward_score: float
     prediction_error: float
     edge_deltas: dict[str, float] = field(default_factory=dict)
+    # Legacy wire field name; deltas represent commercial usefulness only.
     source_deltas: dict[str, float] = field(default_factory=dict)
     id: UUID = field(default_factory=uuid4)
     created_at: Any = field(default_factory=utcnow)
@@ -204,6 +205,7 @@ class OutcomeAttribution:
             f"prediction_error={prediction_error:.4f}",
             f"edges_touched={len(edge_deltas)}",
             f"sources_touched={len(source_deltas)}",
+            "source_delta_kind=commercial_utility_not_factual_accuracy",
             f"effective_edge_learn_rate={effective_rate:.4f}",
         ]
         if resolution is not None:
