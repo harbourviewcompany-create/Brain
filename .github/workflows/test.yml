@@ -34,6 +34,8 @@ jobs:
         run: pytest -q -s tests/test_evidence_learning_benchmark.py
       - name: Continual factual learning comparative benchmark
         run: pytest -q -s tests/test_factual_source_learning.py
+      - name: Bounded active knowledge acquisition benchmark
+        run: pytest -q -s tests/test_active_research_benchmark.py
       - name: Full test suite
         run: pytest -q
       - name: Ruff static checks

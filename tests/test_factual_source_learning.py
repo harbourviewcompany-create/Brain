@@ -81,9 +81,8 @@ def test_commercial_outcome_changes_utility_not_factual_authority(tmp_path):
     db = TursoDatabase(str(tmp_path / "utility.sqlite"))
     columns = {r["name"] for r in db.fetchall("PRAGMA table_info(sources)")}
     assert {"authority_score", "historical_utility"} <= columns
-    # Existing schema has required identity and source descriptors.
-    db.execute("INSERT INTO sources(id,key,name,kind,authority_score,historical_utility) VALUES (?,?,?,?,?,?)",
-               (str(uuid4()), "s", "fixture", "rss", 0.8, 0.5))
+    db.execute("INSERT INTO sources(id,key,authority_score,historical_utility) VALUES (?,?,?,?)",
+               (str(uuid4()), "s", 0.8, 0.5))
     db.commit()
     TursoSourceStore(db).apply_utility_delta("s", -0.2)
     row = db.fetchone("SELECT authority_score,historical_utility FROM sources WHERE key='s'")
@@ -109,7 +108,7 @@ def experiment(seed):
             for j, rate in enumerate(rates):
                 report = truth if rng.random() < rate else not truth
                 learner.record(assertion(key, str(j), domain, report))
-    predictions = {name: [] for name in ("majority", "frozen", "adaptive")}
+    predictions = {name: [] for name in ("majority", "frozen", "retrieved_mean", "adaptive")}
     for domain, rates in profiles.items():
         learned = [learner.reliability(str(j), domain) for j in range(3)]
         for _ in range(400):
@@ -118,6 +117,9 @@ def experiment(seed):
             values = {
                 "majority": (sum(reports) + 1) / 5,
                 "frozen": binary_posterior(0.5, list(zip(reports, [0.65] * 3))),
+                # Simple retrieval baseline gets exactly the same training
+                # summaries and test reports, but averages the source opinions.
+                "retrieved_mean": mean(r if signal else 1 - r for signal, r in zip(reports, learned)),
                 "adaptive": binary_posterior(0.5, list(zip(reports, learned))),
             }
             for name, prob in values.items():
@@ -137,8 +139,13 @@ def test_experience_improves_unseen_synthetic_claims():
         report = experiment(seed)
         print("BRAIN_CONTINUAL_BENCHMARK " + json.dumps(report, sort_keys=True))
         candidate = report["metrics"]["adaptive"]
-        for comparator in ("majority", "frozen"):
+        for comparator in ("majority", "frozen", "retrieved_mean"):
             old = report["metrics"][comparator]
             assert candidate["brier_loss"] < old["brier_loss"]
             assert candidate["log_loss"] < old["log_loss"]
-            assert candidate["accuracy"] > old["accuracy"]
+            # No material regression relative to the stronger retrieval arm;
+            # strict improvement over frozen and majority remains required.
+            if comparator == "retrieved_mean":
+                assert candidate["accuracy"] >= old["accuracy"] - 0.02
+            else:
+                assert candidate["accuracy"] > old["accuracy"]

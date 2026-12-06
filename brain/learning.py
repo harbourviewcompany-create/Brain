@@ -366,7 +366,9 @@ class FactualSourceLearning:
     def _identifier(value: str) -> str:
         if not isinstance(value, str) or not value.strip() or len(value) > 512:
             raise ValueError("invalid factual identity or provenance")
-        return value.strip()
+        if value != value.strip():
+            raise ValueError("noncanonical factual identity or provenance")
+        return value
 
     @classmethod
     def _key(cls, source_key: str, domain: str, claim_id: str) -> UUID:
@@ -424,6 +426,11 @@ class FactualSourceLearning:
         self.event_store.append(BrainEvent(
             self.event_type, "factual_resolution", key, payload, id=key,
         ))
+        # An append-only adapter may ignore duplicate event IDs. Verify the
+        # canonical winner, so conflicting concurrent writers cannot report
+        # that their different adjudication was persisted.
+        if self._history().get(key) != payload:
+            raise ValueError("factual resolution was not persisted or conflicts")
         return True
 
     def reliability(self, source_key: str, domain: str, *, default: float = 0.65,
