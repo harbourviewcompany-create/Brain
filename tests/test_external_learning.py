@@ -1,4 +1,4 @@
-from brain.learning import FactualAssertion, FactualSourceLearning, IndependentResolution, conditional_binary_posterior
+from brain.learning import AdaptiveReasoningPolicy, FactualAssertion, FactualSourceLearning, IndependentResolution, conditional_binary_posterior
 from brain.memory import InMemoryBrainStore
 from tools.evaluate_external_learning import bird_rows, cause_rows, run_case, score
 
@@ -62,3 +62,38 @@ def test_conditional_profiles_use_class_specific_released_outcomes():
     assert sensitivity < .2 and specificity > .8
     assert learner.conditional_profile("unfamiliar") == ((.5, .5), {})
     assert pooled[0] < .2 and pooled[1] > .8
+
+
+def test_policy_learns_from_past_only_and_adapts_to_reversal():
+    policy = AdaptiveReasoningPolicy(("a", "b"))
+    forecasts = {"a": .9, "b": .1}
+    assert policy.predict(forecasts) == .5
+    assert policy.resolved == 0
+    for _ in range(40):
+        policy.predict(forecasts)
+        policy.observe(forecasts, True)
+    assert policy.weights()["a"] > .95
+    assert policy.predict(forecasts) > .85
+    for _ in range(40):
+        policy.predict(forecasts)
+        policy.observe(forecasts, False)
+    assert policy.weights()["b"] > .95
+    assert policy.predict(forecasts) < .15
+    assert policy.predict({"a": .5, "b": .5}) == .5
+    assert policy.resolved == 80
+
+
+def test_policy_rejects_invalid_forecasts_and_keeps_domain_state_separate():
+    import pytest
+    a = AdaptiveReasoningPolicy(("a", "b"))
+    b = AdaptiveReasoningPolicy(("a", "b"))
+    with pytest.raises(ValueError):
+        a.observe({"a": .9, "b": float("nan")}, True)
+    with pytest.raises(ValueError):
+        a.predict({"a": .9})
+    with pytest.raises(ValueError):
+        a.observe({"a": .9, "b": .1}, 1)
+    a.observe({"a": .9, "b": .1}, True)
+    assert a.weights()["a"] > .5
+    assert b.weights()["a"] == .5
+    assert a.resolved == 1 and b.resolved == 0

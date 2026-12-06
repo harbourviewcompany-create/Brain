@@ -1,6 +1,6 @@
 """Offline evaluation using published real human annotations and separate reference labels.
 
-Downloads four pinned public data blobs only, verifies Git blob hashes, writes no
+Downloads six pinned public data blobs only, verifies Git blob hashes, writes no
 production data and retains no raw corpus in this repository. Drift and missing
 reports are controlled perturbations, not claims about historical annotator behavior.
 """
@@ -17,7 +17,7 @@ from random import Random
 from statistics import mean
 from urllib.request import urlopen
 
-from brain.learning import (FactualAssertion, FactualSourceLearning, IndependentResolution,
+from brain.learning import (AdaptiveReasoningPolicy, FactualAssertion, FactualSourceLearning, IndependentResolution,
                             binary_posterior, conditional_binary_posterior)
 from brain.memory import InMemoryBrainStore
 
@@ -28,6 +28,8 @@ SOURCES = {
     "bird_votes": (BIRD + "labels.yaml", "b4db48e832797ff151ded434d970f7bd9d3130c2"),
     "cause_gold": (CAUSE + "crowdtruth_cause_gold.csv", "5b31826ee5e7e1c334d12211abbe546de713dcef"),
     "cause_votes": (CAUSE + "crowdtruth_cause_crowd.csv", "464efafebd7db59e6ae8b53fa5627d5014430666"),
+    "sentiment_gold": (CAUSE + "sentiment_gold.csv", "d8f2d0e5838530692317c3e71cb756711b9a6ac0"),
+    "sentiment_votes": (CAUSE + "sentiment_crowd.csv", "723cd55ebf1177ba57494a38b8ec16fb69cd9a24"),
 }
 
 
@@ -46,9 +48,9 @@ def fetch(name):
 
 
 def binary(value):
-    if value in {"true", "yes"}:
+    if value in {"true", "yes", "pos"}:
         return True
-    if value in {"false", "no"}:
+    if value in {"false", "no", "neg"}:
         return False
     raise ValueError(f"unexpected binary label: {value}")
 
@@ -160,6 +162,9 @@ def run_case(domain, gold, votes, gold_ref, vote_ref, scenario, seed=9481):
     early = defaultdict(list)
     late = defaultdict(list)
     query_count = 0
+    experts = ("majority", "retrieval", "cumulative", "recent", "tempered_recent",
+               "conditional", "conditional_tempered")
+    policy = AdaptiveReasoningPolicy(experts)
     for index, item in enumerate(test):
         reports = observations(item)
         if scenario == "missing":
@@ -177,8 +182,12 @@ def run_case(domain, gold, votes, gold_ref, vote_ref, scenario, seed=9481):
                        for worker, label in reports]
         predictions["conditional"] = conditional_binary_posterior(.5, likelihoods)
         predictions["conditional_tempered"] = conditional_binary_posterior(.5, likelihoods, effective_terms=4)
+        expert_predictions = {name: predictions[name] for name in experts}
+        predictions["equal_blend"] = mean(expert_predictions.values())
+        predictions["adaptive_blend"] = policy.predict(expert_predictions)
         if not reports:
             assert all(p == .5 for p in predictions.values())
+        assert policy.resolved == index
         truth = gold[item]
         for method, prob in predictions.items():
             results[method].append((truth, prob))
@@ -187,8 +196,10 @@ def run_case(domain, gold, votes, gold_ref, vote_ref, scenario, seed=9481):
         # Prequential: only after every policy has predicted may reference
         # truth update reliability. All adaptive methods have same history.
         record(learner, released, domain, item, reports, truth, vote_ref)
+        policy.observe(expert_predictions, truth)
     return {
         "domain": domain, "scenario": scenario, "source_items": len(items),
+        "seed": seed, "final_policy_weights": policy.weights(),
         "training_items": 0 if scenario == "unfamiliar" else len(train),
         "evaluation_items": len(test), "reports": query_count,
         "metrics": {method: metrics(rows) for method, rows in results.items()},
@@ -201,6 +212,7 @@ def main():
     datasets = [
         ("bird_species", *bird_rows(fetch("bird_gold"), fetch("bird_votes")), SOURCES["bird_gold"][0], SOURCES["bird_votes"][0]),
         ("biomedical_text_relation", *cause_rows(fetch("cause_gold"), fetch("cause_votes")), SOURCES["cause_gold"][0], SOURCES["cause_votes"][0]),
+        ("sentiment_polarity", *cause_rows(fetch("sentiment_gold"), fetch("sentiment_votes")), SOURCES["sentiment_gold"][0], SOURCES["sentiment_votes"][0]),
     ]
     for domain, gold, votes, gold_ref, vote_ref in datasets:
         for scenario in ("stationary", "missing", "drift", "unfamiliar"):

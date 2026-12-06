@@ -547,3 +547,51 @@ def binary_posterior(prior: float, observations: list[tuple[bool, float]]) -> fl
         r = bounded(accuracy)
         odds += (1 if asserted else -1) * log(r / (1 - r))
     return 1 / (1 + exp(-max(-700, min(700, odds))))
+
+
+class AdaptiveReasoningPolicy:
+    """Experimental discounted Brier-loss expert mixture.
+
+    All experts see identical evidence. Weights use only resolved outcomes
+    supplied after prediction, with no access to unreleased labels or scenario
+    names. The caller must enforce independent resolution and domain isolation.
+    This evaluator is not wired into the live runtime or a production ledger.
+    """
+
+    def __init__(self, experts: tuple[str, ...], *, decay: float = .95, rate: float = 4.0):
+        if not experts or len(set(experts)) != len(experts):
+            raise ValueError("unique reasoning experts required")
+        if not isfinite(decay) or not 0 < decay <= 1 or not isfinite(rate) or rate <= 0:
+            raise ValueError("invalid policy parameters")
+        self._losses = dict.fromkeys(experts, 0.0)
+        self.decay = decay
+        self.rate = rate
+        self.resolved = 0
+
+    def weights(self) -> dict[str, float]:
+        from math import exp
+        best = min(self._losses.values())
+        weights = {name: exp(-self.rate * (loss - best)) for name, loss in self._losses.items()}
+        total = sum(weights.values())
+        return {name: value / total for name, value in weights.items()}
+
+    def _validate(self, predictions: dict[str, float]) -> None:
+        if predictions.keys() != self._losses.keys():
+            raise ValueError("expert set must remain fixed within the experiment")
+        if any(not isfinite(p) or not 0 <= p <= 1 for p in predictions.values()):
+            raise ValueError("invalid expert probability")
+
+    def predict(self, predictions: dict[str, float]) -> float:
+        self._validate(predictions)
+        weights = self.weights()
+        if all(p == .5 for p in predictions.values()):
+            return .5
+        return min(1.0, max(0.0, sum(weights[name] * p for name, p in predictions.items())))
+
+    def observe(self, predictions: dict[str, float], truth: bool) -> None:
+        self._validate(predictions)
+        if type(truth) is not bool:
+            raise ValueError("verified binary outcome required")
+        for name, p in predictions.items():
+            self._losses[name] = self.decay * self._losses[name] + (p - int(truth)) ** 2
+        self.resolved += 1
