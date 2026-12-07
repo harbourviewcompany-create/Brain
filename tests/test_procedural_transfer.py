@@ -77,7 +77,7 @@ def verified(problem, result: RouteResult, expected):
     return True
 
 
-def experiment(seed):
+def experiment(seed, budget=BUDGET):
     rng = Random(seed)
     training = []
     for i in range(150):
@@ -85,10 +85,10 @@ def experiment(seed):
         structure = route_structure(problem)
         expected = oracle(problem)
         for strategy in STRATEGIES:
-            result = solve_route(problem, strategy, BUDGET)
+            result = solve_route(problem, strategy, budget)
             success = verified(problem, result, expected)
             training.append(StrategyExperience("warehouse", str(i), structure, strategy,
-                                               success, result.scans, BUDGET, f"oracle/{seed}/{i}"))
+                                               success, result.scans, budget, f"oracle/{seed}/{i}"))
     learner = ProceduralTransfer(training)
     scores = {}
     for domain in ("transit", "dependency_routing"):
@@ -103,21 +103,30 @@ def experiment(seed):
                 "forward": "forward", "reverse": "reverse",
                 "random": rng.choice(STRATEGIES), "heuristic": heuristic,
                 "global_transfer": learner.choose(structure, STRATEGIES, fallback="forward",
-                    budget=BUDGET, target_domain=domain, structural=False),
+                    budget=budget, target_domain=domain, structural=False),
                 "structural_transfer": learner.choose(structure, STRATEGIES, fallback="forward",
-                    budget=BUDGET, target_domain=domain),
+                    budget=budget, target_domain=domain),
             }
             results = {}
             for method, strategy in selected.items():
-                result = solve_route(problem, strategy, BUDGET)
+                result = solve_route(problem, strategy, budget)
                 success = verified(problem, result, expected)
-                results[method] = (success, result.scans if success else BUDGET)
+                # Count explicit edge traversals for one-shot preprocessing.
+                # route_structure performs two full edge passes; reverse
+                # adjacency performs one. Does not count heap operations,
+                # validation, training or policy lookup overhead.
+                edges = sum(len(v) for v in problem.adjacency.values())
+                preprocess = edges * (int(strategy == "reverse")
+                                      + 2 * int(method in ("heuristic", "structural_transfer")))
+                results[method] = (success, result.scans if success else budget,
+                                   result.scans + preprocess)
             rows.append(results)
         scores[domain] = {name: {"success": mean(row[name][0] for row in rows),
-                                 "penalized_scans": mean(row[name][1] for row in rows)}
+                                 "penalized_scans": mean(row[name][1] for row in rows),
+                                 "one_shot_edge_reads": mean(row[name][2] for row in rows)}
                           for name in rows[0]}
     return {"seed": seed, "training_problems": 150, "evaluation_problems": 240,
-            "search_budget": BUDGET, "metrics": scores}
+            "search_budget": budget, "metrics": scores}
 
 
 def test_transfer_actual_problem_solving():
@@ -150,3 +159,15 @@ def test_route_solver_budget_and_oracle():
     for name in STRATEGIES:
         assert verified(graph, solve_route(graph, name, 10), oracle(graph))
         assert solve_route(graph, name, 1).cost is None
+
+
+def test_transfer_under_tight_budgets():
+    # New graph draws, fixed seeds; multiple budgets reuse each draw and are
+    # not distinct datasets. Post-result stress test, not independent preregistration.
+    for budget in (20, 40, 60, 90):
+        for seed in (31991, 42017, 77123):
+            report = experiment(seed, budget)
+            print("BRAIN_TRANSFER_STRESS " + json.dumps(report, sort_keys=True))
+            for scores in report["metrics"].values():
+                assert all(0 <= row["success"] <= 1 and 0 <= row["penalized_scans"] <= budget
+                           and row["one_shot_edge_reads"] >= 0 for row in scores.values())

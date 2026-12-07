@@ -181,8 +181,9 @@ def route_structure(problem: RouteProblem):
 def solve_route(problem: RouteProblem, strategy: str, budget: int) -> RouteResult:
     """Exact forward/reverse Dijkstra; bounded edge inspection, no partial claim.
 
-    Reverse adjacency construction is shared graph preprocessing, not charged
-    to individual search scans. This is an algorithmic-work metric, not wall
+    Reverse adjacency construction is not charged to individual search scans;
+    it is performed separately by this implementation. The evaluator reports
+    separate one-shot edge-read accounting. Search scans alone are not wall
     clock or total resource cost. Return a path only when finalized.
     """
     from heapq import heappop, heappush

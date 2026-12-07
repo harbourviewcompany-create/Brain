@@ -1,0 +1,187 @@
+{
+  "commit": "4a15ba084cd7aaea71a645721308d0431c6a3661",
+  "workflow": 47830760530,
+  "job": 146668698780,
+  "results": [
+    {
+      "evaluation_problems": 240,
+      "metrics": {
+        "dependency_routing": {
+          "forward": {
+            "penalized_scans": 31.441666666666666,
+            "success": 1
+          },
+          "global_transfer": {
+            "penalized_scans": 20.333333333333332,
+            "success": 1
+          },
+          "heuristic": {
+            "penalized_scans": 17.8,
+            "success": 1
+          },
+          "random": {
+            "penalized_scans": 26.125,
+            "success": 1
+          },
+          "reverse": {
+            "penalized_scans": 20.333333333333332,
+            "success": 1
+          },
+          "structural_transfer": {
+            "penalized_scans": 17.8,
+            "success": 1
+          }
+        },
+        "transit": {
+          "forward": {
+            "penalized_scans": 30.783333333333335,
+            "success": 1
+          },
+          "global_transfer": {
+            "penalized_scans": 20.558333333333334,
+            "success": 1
+          },
+          "heuristic": {
+            "penalized_scans": 16.641666666666666,
+            "success": 1
+          },
+          "random": {
+            "penalized_scans": 26.625,
+            "success": 1
+          },
+          "reverse": {
+            "penalized_scans": 20.558333333333334,
+            "success": 1
+          },
+          "structural_transfer": {
+            "penalized_scans": 16.641666666666666,
+            "success": 1
+          }
+        }
+      },
+      "search_budget": 90,
+      "seed": 9137,
+      "training_problems": 150
+    },
+    {
+      "evaluation_problems": 240,
+      "metrics": {
+        "dependency_routing": {
+          "forward": {
+            "penalized_scans": 32.56666666666667,
+            "success": 1
+          },
+          "global_transfer": {
+            "penalized_scans": 22.05,
+            "success": 1
+          },
+          "heuristic": {
+            "penalized_scans": 18.741666666666667,
+            "success": 1
+          },
+          "random": {
+            "penalized_scans": 27.733333333333334,
+            "success": 1
+          },
+          "reverse": {
+            "penalized_scans": 22.05,
+            "success": 1
+          },
+          "structural_transfer": {
+            "penalized_scans": 18.741666666666667,
+            "success": 1
+          }
+        },
+        "transit": {
+          "forward": {
+            "penalized_scans": 32.85,
+            "success": 1
+          },
+          "global_transfer": {
+            "penalized_scans": 22.225,
+            "success": 1
+          },
+          "heuristic": {
+            "penalized_scans": 18.716666666666665,
+            "success": 1
+          },
+          "random": {
+            "penalized_scans": 26.383333333333333,
+            "success": 1
+          },
+          "reverse": {
+            "penalized_scans": 22.225,
+            "success": 1
+          },
+          "structural_transfer": {
+            "penalized_scans": 18.716666666666665,
+            "success": 1
+          }
+        }
+      },
+      "search_budget": 90,
+      "seed": 18139,
+      "training_problems": 150
+    },
+    {
+      "evaluation_problems": 240,
+      "metrics": {
+        "dependency_routing": {
+          "forward": {
+            "penalized_scans": 31.5,
+            "success": 1
+          },
+          "global_transfer": {
+            "penalized_scans": 21.041666666666668,
+            "success": 1
+          },
+          "heuristic": {
+            "penalized_scans": 16.266666666666666,
+            "success": 1
+          },
+          "random": {
+            "penalized_scans": 25.925,
+            "success": 1
+          },
+          "reverse": {
+            "penalized_scans": 21.041666666666668,
+            "success": 1
+          },
+          "structural_transfer": {
+            "penalized_scans": 16.508333333333333,
+            "success": 1
+          }
+        },
+        "transit": {
+          "forward": {
+            "penalized_scans": 31.341666666666665,
+            "success": 1
+          },
+          "global_transfer": {
+            "penalized_scans": 22.291666666666668,
+            "success": 1
+          },
+          "heuristic": {
+            "penalized_scans": 17.491666666666667,
+            "success": 1
+          },
+          "random": {
+            "penalized_scans": 26.216666666666665,
+            "success": 1
+          },
+          "reverse": {
+            "penalized_scans": 22.291666666666668,
+            "success": 1
+          },
+          "structural_transfer": {
+            "penalized_scans": 17.766666666666666,
+            "success": 1
+          }
+        }
+      },
+      "search_budget": 90,
+      "seed": 27961,
+      "training_problems": 150
+    }
+  ]
+}
