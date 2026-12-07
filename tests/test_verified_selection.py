@@ -10,7 +10,7 @@ from brain.adapters.turso import TursoDatabase, TursoEventStore
 from brain.generalization import VerifiedProcedureLedger, ProceduralTransfer
 from brain.memory import InMemoryBrainStore
 from brain.planning import (SelectionItem, SelectionProblem, selection_structure,
-                            solve_selection, solve_verified_selection)
+                            solve_selection, solve_verified_selection, budget_aware_selection_strategy)
 
 
 def feasible(problem, subset):
@@ -113,7 +113,8 @@ def experiment(seed):
             selected = selector.choose(selection_structure(p), ("dynamic", "greedy"),
                        fallback="dynamic", budget=budget, target_domain="target")
             answers = {name: solve_selection(p, strategy, budget) for name, strategy in
-                       (("dynamic", "dynamic"), ("greedy", "greedy"), ("transfer", selected))}
+                       (("dynamic", "dynamic"), ("greedy", "greedy"), ("transfer", selected),
+                        ("budget_aware", budget_aware_selection_strategy(p, budget)))}
             optimal = oracle(p)
             rows.append({name: (verdict(p, answer), answer.reward / optimal if optimal else 1.0,
                                 answer.work if answer.complete else budget)
@@ -133,3 +134,22 @@ def test_distinct_problem_class_benchmark():
         for rows in report["metrics"].values():
             assert all(0 <= r["optimal_success"] <= 1 and 0 <= r["relative_reward"] <= 1
                        and 0 <= r["penalized_work"] <= 100 for r in rows.values())
+
+
+def test_budget_aware_selection_avoids_known_infeasible_exact_search():
+    p = SelectionProblem((SelectionItem("a", 8, 2), SelectionItem("b", 12, 3)), "capacity", 100)
+    assert budget_aware_selection_strategy(p, 100) == "greedy"
+    assert budget_aware_selection_strategy(p, 202) == "dynamic"
+    assert solve_selection(p, budget_aware_selection_strategy(p, 100), 100).complete
+    schedule = SelectionProblem(p.items, "nonoverlap")
+    assert budget_aware_selection_strategy(schedule, 2) == "dynamic"
+
+
+def test_budget_aware_fresh_seed_comparison():
+    # Fresh fixed seeds; a post-result comparison, not preregistered external validation.
+    for seed in (35963, 64019, 92381):
+        report = experiment(seed)
+        print("BRAIN_BUDGET_AWARE_BENCHMARK " + json.dumps(report, sort_keys=True))
+        for rows in report["metrics"].values():
+            assert 0 <= rows["budget_aware"]["relative_reward"] <= 1
+            assert 0 <= rows["budget_aware"]["penalized_work"] <= 100

@@ -343,9 +343,25 @@ def solve_selection(problem: SelectionProblem, strategy: str, budget: int) -> Se
     return SelectionResult(table[-1][1], table[-1][0], len(items), True)
 
 
+def budget_aware_selection_strategy(problem: SelectionProblem, budget: int) -> str:
+    """Simple baseline using the exact solver's observable work bound.
+
+    Prefer the exact method only when its known transition bound fits.
+    Otherwise choose the feasible approximate method; independent verification
+    still determines optimality. This is not an empirical claim of general
+    policy superiority or an end-to-end computational budget.
+    """
+    if type(budget) is not int or budget < 1:
+        raise ValueError("positive integer budget required")
+    required = len(problem.items)
+    if problem.constraint == "capacity":
+        required *= problem.capacity + 1
+    return "dynamic" if required <= budget else "greedy"
+
+
 def solve_verified_selection(problem: SelectionProblem, *, domain: str, problem_id: str,
                              budget: int, ledger, verify_result, verification_ref: str,
-                             strategy: str | None = None):
+                             strategy: str | None = None, experimental_transfer: bool = False):
     """One isolated represent -> recall -> solve -> verify -> learn lifecycle.
 
     verify_result is independently supplied, returns True iff the completed
@@ -355,9 +371,11 @@ def solve_verified_selection(problem: SelectionProblem, *, domain: str, problem_
     """
     from .generalization import ProceduralTransfer, StrategyExperience
     structure = selection_structure(problem)
-    history = ledger.experiences()
-    chosen = strategy or ProceduralTransfer(history).choose(
-        structure, ("dynamic", "greedy"), fallback="dynamic", budget=budget, target_domain=domain)
+    baseline = budget_aware_selection_strategy(problem, budget)
+    chosen = strategy or baseline
+    if strategy is None and experimental_transfer:
+        chosen = ProceduralTransfer(ledger.experiences()).choose(
+            structure, ("dynamic", "greedy"), fallback=baseline, budget=budget, target_domain=domain)
     result = solve_selection(problem, chosen, budget)
     verified = verify_result(problem, result)
     if type(verified) is not bool:

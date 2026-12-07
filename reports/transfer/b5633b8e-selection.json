@@ -1,0 +1,133 @@
+{
+  "commit": "b5633b8e49980b08022228d74b4427226b9b4149",
+  "workflow": 47833105186,
+  "job": 146676857127,
+  "results": [
+    {
+      "budget": 100,
+      "metrics": {
+        "capacity": {
+          "dynamic": {
+            "optimal_success": 0.4666666666666667,
+            "penalized_work": 82.3,
+            "relative_reward": 0.4666666666666667
+          },
+          "greedy": {
+            "optimal_success": 0.8666666666666667,
+            "penalized_work": 7.6,
+            "relative_reward": 0.9932467216985189
+          },
+          "transfer": {
+            "optimal_success": 0.8666666666666667,
+            "penalized_work": 33.38333333333333,
+            "relative_reward": 0.9628300550318522
+          }
+        },
+        "nonoverlap": {
+          "dynamic": {
+            "optimal_success": 1,
+            "penalized_work": 7.466666666666667,
+            "relative_reward": 1
+          },
+          "greedy": {
+            "optimal_success": 0.7166666666666667,
+            "penalized_work": 7.466666666666667,
+            "relative_reward": 0.9506461310700551
+          },
+          "transfer": {
+            "optimal_success": 1,
+            "penalized_work": 7.466666666666667,
+            "relative_reward": 1
+          }
+        }
+      },
+      "seed": 28931,
+      "target_problems": 120,
+      "training_problems": 80
+    },
+    {
+      "budget": 100,
+      "metrics": {
+        "capacity": {
+          "dynamic": {
+            "optimal_success": 0.4166666666666667,
+            "penalized_work": 86.51666666666667,
+            "relative_reward": 0.4166666666666667
+          },
+          "greedy": {
+            "optimal_success": 0.8,
+            "penalized_work": 7.733333333333333,
+            "relative_reward": 0.9791530599173818
+          },
+          "transfer": {
+            "optimal_success": 0.8666666666666667,
+            "penalized_work": 40.18333333333333,
+            "relative_reward": 0.915264261081312
+          }
+        },
+        "nonoverlap": {
+          "dynamic": {
+            "optimal_success": 1,
+            "penalized_work": 7.15,
+            "relative_reward": 1
+          },
+          "greedy": {
+            "optimal_success": 0.7166666666666667,
+            "penalized_work": 7.15,
+            "relative_reward": 0.9426766841632421
+          },
+          "transfer": {
+            "optimal_success": 1,
+            "penalized_work": 7.15,
+            "relative_reward": 1
+          }
+        }
+      },
+      "seed": 51079,
+      "target_problems": 120,
+      "training_problems": 80
+    },
+    {
+      "budget": 100,
+      "metrics": {
+        "capacity": {
+          "dynamic": {
+            "optimal_success": 0.4166666666666667,
+            "penalized_work": 83.93333333333334,
+            "relative_reward": 0.4166666666666667
+          },
+          "greedy": {
+            "optimal_success": 0.7666666666666667,
+            "penalized_work": 7.4,
+            "relative_reward": 0.9764217937915205
+          },
+          "transfer": {
+            "optimal_success": 0.7666666666666667,
+            "penalized_work": 7.4,
+            "relative_reward": 0.9764217937915205
+          }
+        },
+        "nonoverlap": {
+          "dynamic": {
+            "optimal_success": 1,
+            "penalized_work": 7.583333333333333,
+            "relative_reward": 1
+          },
+          "greedy": {
+            "optimal_success": 0.6666666666666666,
+            "penalized_work": 7.583333333333333,
+            "relative_reward": 0.9453367734823789
+          },
+          "transfer": {
+            "optimal_success": 1,
+            "penalized_work": 7.583333333333333,
+            "relative_reward": 1
+          }
+        }
+      },
+      "seed": 81749,
+      "target_problems": 120,
+      "training_problems": 80
+    }
+  ]
+}
