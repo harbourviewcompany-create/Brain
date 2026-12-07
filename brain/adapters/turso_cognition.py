@@ -13,6 +13,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from ..events import BrainEvent
+from ..projections import default_projection_engine
 from .turso import TursoDatabase, TursoEventStore, _iso, _json_dumps, _json_loads, _rows
 
 
@@ -22,9 +23,11 @@ class SensoryClaimConflict(RuntimeError):
 
 class StagedCycleEvents:
     """Private core-cycle event buffer, never an independent durable writer."""
-    def __init__(self, history: list[BrainEvent], revision: int) -> None:
+    def __init__(self, history: list[BrainEvent], revision: int,
+                 belief_rows: dict[str, dict[str, Any]] | None = None) -> None:
         self.history = history
         self.revision = revision
+        self.belief_rows = belief_rows or {}
         self.events: list[BrainEvent] = []
 
     def append(self, event: BrainEvent) -> None:
@@ -209,7 +212,8 @@ class TursoSensoryInbox:
             self._fence(conn, reservation)
             history = TursoEventStore(self.db).read_all()
             revision = self._revision(conn)
-        return StagedCycleEvents(history, revision)
+            rows = _rows(conn.execute("SELECT * FROM beliefs"))
+        return StagedCycleEvents(history, revision, {row["id"]: row for row in rows})
 
     def commit_staged_cycle(self, reservation: tuple[str, int], item: dict[str, Any],
                             result: Any, staged: StagedCycleEvents) -> None:
@@ -241,9 +245,25 @@ class TursoSensoryInbox:
                 or observations[0].payload.get("metadata", {}).get("inbox_id") != item_id
                 or observations[0].payload.get("metadata", {}).get("claim_attempt") != attempt):
             raise SensoryClaimConflict("invalid staged cognitive bundle")
+        # Derive prior state from the same immutable history used to think.
+        # Existing divergent projections are not silently replaced.
+        prior = default_projection_engine().replay(staged.history)["beliefs"].get(result.belief_id)
+        current = beliefs[0].payload
+        record = evidence[0].payload
+        snapshot = staged.belief_rows.get(str(result.belief_id))
+        expected_version = int(prior.get("version", 1)) + 1 if prior else 2
+        if current["version"] != expected_version:
+            raise SensoryClaimConflict("invalid belief version transition")
+        if snapshot is not None:
+            if prior is None or any(snapshot[key] != prior.get(key, 1 if key == "version" else None)
+                                    for key in ("statement", "confidence", "state", "version")):
+                raise SensoryClaimConflict("belief projection diverges from canonical history")
         now = self._now()
         with self._transaction() as conn:
             self._fence(conn, reservation)
+            actual = _rows(conn.execute("SELECT * FROM beliefs WHERE id=?", (str(result.belief_id),)))
+            if (actual[0] if actual else None) != snapshot:
+                raise SensoryClaimConflict("belief projection changed during computation")
             if self._revision(conn) != staged.revision:
                 raise SensoryClaimConflict("canonical history changed during computation")
             changed = conn.execute(
@@ -264,6 +284,33 @@ class TursoSensoryInbox:
                 conn.execute(
                     """INSERT INTO brain_event_type_counts(event_type,event_count) VALUES (?,1)
                        ON CONFLICT(event_type) DO UPDATE SET event_count=event_count+1""", (event.event_type,))
+            # Materialize the new evidence and its eligible relationship.
+            # Historical missing projections are not silently reconstructed.
+            eligible = record.get("independent_evidence_eligible") is True
+            if eligible != (current.get("independent_evidence_eligible") is True):
+                raise SensoryClaimConflict("inconsistent evidence eligibility")
+            metadata = {"source_id": record["source_id"], "cycle_id": str(result.cycle_id),
+                        "evidence_origin_id": record.get("evidence_origin_id"),
+                        "endogenous": not eligible, "epistemic_kind": record.get("epistemic_kind")}
+            conn.execute(
+                """INSERT INTO evidence(id,observation_id,claim,reliability,stance,created_at,metadata)
+                   VALUES (?,?,?,?,?,?,?)""",
+                (str(result.evidence_id), str(result.observation_id), record["claim"], record["reliability"],
+                 ("supports" if record["supports"] else "contradicts") if eligible else "neutral",
+                 _iso(evidence[0].occurred_at), _json_dumps(metadata)))
+            unknowns = snapshot["unknowns"] if snapshot else _json_dumps((prior or {}).get("unknowns", []))
+            conn.execute(
+                """INSERT INTO beliefs(id,statement,confidence,state,unknowns,version,updated_at)
+                   VALUES (?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+                   statement=excluded.statement,confidence=excluded.confidence,state=excluded.state,
+                   version=excluded.version,updated_at=excluded.updated_at""",
+                (str(result.belief_id), current["statement"], current["confidence"], current["state"],
+                 unknowns, current["version"], _iso(beliefs[0].occurred_at)))
+            if eligible:
+                conn.execute(
+                    "INSERT INTO belief_evidence(belief_id,evidence_id,relation) VALUES (?,?,?)",
+                    (str(result.belief_id), str(result.evidence_id),
+                     "supports" if record["supports"] else "contradicts"))
             conn.execute(
                 """INSERT INTO brain_cognitive_cycle_journal
                    (inbox_id,cycle_id,claim_attempt,result,completed_at) VALUES (?,?,?,?,?)""",

@@ -65,6 +65,15 @@ def default_projection_engine() -> ProjectionEngine:
     def belief_updated(event: BrainEvent, state: dict) -> None:
         belief = state["beliefs"].setdefault(event.aggregate_id, {})
         belief.update(event.payload)
+        # Only explicitly eligible core-cycle evidence is attached here.
+        # Historical events without this flag are not inferred as verified.
+        if event.payload.get("independent_evidence_eligible") is True and event.payload.get("evidence_id"):
+            key = "supporting_evidence" if event.payload.get("supports") is True else "contradicting_evidence"
+            links = belief.setdefault(key, [])
+            identity = str(event.payload["evidence_id"])
+            if identity not in {str(x) for x in links}:
+                # Legacy runtime-created events may contain a set.
+                belief[key] = [*links, identity]
 
     def working_stored(event: BrainEvent, state: dict) -> None:
         slots = state.setdefault("working_memory", [])

@@ -477,3 +477,103 @@ def test_staged_commit_allows_new_signal_without_invalidating_revision(tmp_path)
     assert inbox.get_cycle(item_id) is not None
     a.close()
     b.close()
+
+
+@pytest.mark.parametrize("table", ["beliefs", "evidence", "belief_evidence"])
+def test_staged_projection_failure_rolls_back_events_and_journal(tmp_path, table):
+    from brain.cycle import CognitiveStimulus
+    db = TursoDatabase(str(tmp_path / "projection-fault.sqlite"))
+    inbox = TursoSensoryInbox(db)
+    owner = inbox.acquire_execution()
+    item_id = inbox.enqueue(source_key="fixture", content="report", claim="claim")
+    item = inbox.claim_next()
+    staged = inbox.stage_cycle(owner)
+    result = CognitiveCycle(staged).process(CognitiveStimulus(
+        content="report", source_id="fixture", claim="claim",
+        metadata={"inbox_id": str(item_id), "claim_attempt": item["attempts"]}))
+    before = TursoEventStore(db).read_all()
+    db.execute(f"CREATE TRIGGER fail_projection BEFORE INSERT ON {table} BEGIN SELECT RAISE(ABORT,'projection fault'); END")
+    db.commit()
+    with pytest.raises(Exception, match="projection fault"):
+        inbox.commit_staged_cycle(owner, item, result, staged)
+    assert TursoEventStore(db).read_all() == before
+    assert inbox.get_cycle(item_id) is None
+    assert inbox.stats()["processing"] == 1
+    for name in ("beliefs", "evidence", "belief_evidence"):
+        assert db.fetchone(f"SELECT count(*) AS n FROM {name}")["n"] == 0
+    db.close()
+
+
+def test_projection_persists_evidence_and_belief_links_across_restarts(tmp_path, monkeypatch):
+    from brain.adapters.turso_brain_store import TursoBrainStore
+    path = str(tmp_path / "projection.sqlite")
+    monkeypatch.setenv("TURSO_DATABASE_URL", path)
+    monkeypatch.delenv("BRAIN_TENANT_MODE", raising=False)
+    api = SimpleNamespace()
+    store = configure_api_module(api)
+    api.heartbeat.auto_predict = False
+    api.heartbeat._runner.auto_predict = False
+    api.heartbeat.perceive(content="first", claim="claim", source_key="register", source_reliability=.8,
+                           metadata={"evidence_origin_id": "register/1"})
+    first = api.heartbeat.tick()["cycles"][0]
+    target = UUID(first["belief_id"])
+    store.db.close()
+    api = SimpleNamespace()
+    store = configure_api_module(api)
+    assert target in store.beliefs
+    assert store.beliefs[target].confidence == pytest.approx(.7)
+    assert store.beliefs[target].supporting_evidence == {UUID(first["evidence_id"])}
+    api.heartbeat.auto_predict = False
+    api.heartbeat._runner.auto_predict = False
+    api.heartbeat.perceive(content="copy", claim="same", source_key="copy", source_reliability=.8,
+                           belief_id=target, metadata={"evidence_origin_id": "register/1"})
+    second = api.heartbeat.tick()["cycles"][0]
+    api.heartbeat.perceive(content="internal", claim="hypothesis", source_key="endogenous",
+                           belief_id=target, metadata={"endogenous": True})
+    third = api.heartbeat.tick()["cycles"][0]
+    store.db.close()
+    rebuilt = TursoBrainStore(path)
+    belief = rebuilt.beliefs[target]
+    assert belief.confidence == pytest.approx(.7)
+    assert belief.supporting_evidence == {UUID(first["evidence_id"]), UUID(second["evidence_id"])}
+    assert len(belief.evidence_fingerprints) == 1
+    assert UUID(third["evidence_id"]) in rebuilt.evidence
+    assert UUID(third["evidence_id"]) not in belief.supporting_evidence
+    assert len(rebuilt.evidence) == 3
+    replay = CognitiveCycle(rebuilt.event_store)
+    replay.hydrate_beliefs(from_checkpoint=False)
+    assert replay._belief_cache[target].supporting_evidence == belief.supporting_evidence
+    rebuilt.close()
+
+
+def test_staged_projection_rejects_out_of_band_row_change(tmp_path, monkeypatch):
+    from brain.cycle import CognitiveStimulus
+    path = str(tmp_path / "projection-conflict.sqlite")
+    monkeypatch.setenv("TURSO_DATABASE_URL", path)
+    monkeypatch.delenv("BRAIN_TENANT_MODE", raising=False)
+    api = SimpleNamespace()
+    store = configure_api_module(api)
+    api.heartbeat.auto_predict = False
+    api.heartbeat._runner.auto_predict = False
+    api.heartbeat.perceive(content="first", claim="claim")
+    target = UUID(api.heartbeat.tick()["cycles"][0]["belief_id"])
+    inbox = api.heartbeat.inbox
+    owner = inbox.acquire_execution()
+    item_id = inbox.enqueue(source_key="fixture", content="next", claim="next")
+    item = inbox.claim_next()
+    staged = inbox.stage_cycle(owner)
+    cycle = CognitiveCycle(staged)
+    cycle.hydrate_beliefs(from_checkpoint=False)
+    result = cycle.process(CognitiveStimulus(content="next", source_id="fixture", claim="next",
+        belief_id=target, metadata={"inbox_id": str(item_id), "claim_attempt": item["attempts"]}))
+    other = TursoDatabase(path)
+    other.execute("UPDATE beliefs SET confidence=.123 WHERE id=?", (str(target),))
+    other.commit()
+    before = store.event_store.read_all()
+    with pytest.raises(SensoryClaimConflict, match="projection changed"):
+        inbox.commit_staged_cycle(owner, item, result, staged)
+    assert store.event_store.read_all() == before
+    assert inbox.get_cycle(item_id) is None
+    assert other.fetchone("SELECT confidence FROM beliefs WHERE id=?", (str(target),))["confidence"] == .123
+    other.close()
+    store.db.close()
