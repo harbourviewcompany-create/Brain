@@ -115,3 +115,80 @@ class GeneralizationEngine:
                 result.pruned_edge_ids.append(candidate.id)
                 result.edge_deltas[str(candidate.id)] = -previous
         return result
+
+
+# A procedural-transfer candidate distinct from edge-weight reinforcement.
+@dataclass(frozen=True, slots=True)
+class ProblemStructure:
+    objective: str
+    constraint: str
+    features: tuple[str, ...]
+
+    def __post_init__(self):
+        if not self.objective or not self.constraint or not self.features:
+            raise ValueError("explicit problem contract and structural features required")
+
+
+@dataclass(frozen=True, slots=True)
+class StrategyExperience:
+    domain: str
+    problem_id: str
+    structure: ProblemStructure
+    strategy: str
+    success: bool
+    work: int
+    budget: int
+    verification_ref: str
+
+    def __post_init__(self):
+        if not all((self.domain, self.problem_id, self.strategy, self.verification_ref)):
+            raise ValueError("verified experience provenance required")
+        if type(self.success) is not bool or not 0 <= self.work <= self.budget or self.budget < 1:
+            raise ValueError("invalid measured outcome")
+
+
+class ProceduralTransfer:
+    """Conservative, explainable transfer of independently evaluated trials.
+
+    The training/evaluation boundary is owned by the caller. A verification
+    reference identifies evidence, not authentication of an untrusted trial.
+    No external actions or live policy promotion occur here.
+    """
+    def __init__(self, experiences: list[StrategyExperience], *, min_trials: int = 5):
+        if min_trials < 1:
+            raise ValueError("positive trial threshold required")
+        self.min_trials = min_trials
+        unique = {}
+        for trial in experiences:
+            key = (trial.domain, trial.problem_id, trial.strategy)
+            if key in unique and unique[key] != trial:
+                raise ValueError("conflicting procedural experience")
+            unique[key] = trial
+        self.experiences = list(unique.values())
+
+    def choose(self, target: ProblemStructure, strategies: tuple[str, ...], *,
+               fallback: str, budget: int, target_domain: str,
+               structural: bool = True) -> str:
+        if not strategies or fallback not in strategies or budget < 1:
+            raise ValueError("invalid strategy contract")
+        # Exact match on an abstract signature is deliberately conservative.
+        # Different objectives, budget constraints and unseen signatures do
+        # not inherit a successful procedure merely because labels resemble it.
+        by_strategy = {name: [] for name in strategies}
+        for trial in self.experiences:
+            if (trial.domain == target_domain or trial.budget != budget
+                    or trial.structure.objective != target.objective
+                    or trial.structure.constraint != target.constraint
+                    or (structural and trial.structure.features != target.features)):
+                continue
+            if trial.strategy in by_strategy:
+                by_strategy[trial.strategy].append(trial)
+        if any(len(trials) < self.min_trials for trials in by_strategy.values()):
+            return fallback
+        def rank(name):
+            trials = by_strategy[name]
+            # Failure costs one full budget; prefer success before work.
+            successes = sum(t.success for t in trials)
+            effort = sum(t.work if t.success else budget for t in trials)
+            return (successes / len(trials), -effort / len(trials), name == fallback)
+        return max(strategies, key=rank)

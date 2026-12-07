@@ -1,0 +1,1213 @@
+{
+  "commit": "c2c566d084f0b798a4ded60205e4de5e5515c7fd",
+  "workflow": 47829761526,
+  "job": 146665263063,
+  "results": [
+    {
+      "domain": "bird_species",
+      "early_brier": {
+        "adaptive_blend": 0.15972998255251722,
+        "conditional": 0.15490633184207772,
+        "conditional_tempered": 0.1586277221499169,
+        "conservative_blend": 0.16904159088592938,
+        "cumulative": 0.15219513166581278,
+        "durable_blend": 0.15972998255251722,
+        "equal_blend": 0.1580365923453997,
+        "frozen": 0.14327960717738883,
+        "majority": 0.20453105316200557,
+        "recent": 0.15887234848221166,
+        "retrieval": 0.19256379030234536,
+        "tempered_recent": 0.1600974154260087
+      },
+      "evaluation_items": 72,
+      "final_policy_weights": {
+        "conditional": 0.27774169238907587,
+        "conditional_tempered": 0.2879128897450934,
+        "cumulative": 0.1137709373394662,
+        "majority": 0.005015001984230936,
+        "recent": 0.15073447766795656,
+        "retrieval": 0.005642435576497185,
+        "tempered_recent": 0.15918256529767996
+      },
+      "late_brier": {
+        "adaptive_blend": 0.15619886953035464,
+        "conditional": 0.1534710918124222,
+        "conditional_tempered": 0.15146275434704853,
+        "conservative_blend": 0.16603782256786354,
+        "cumulative": 0.17517395081901393,
+        "durable_blend": 0.15619886953035464,
+        "equal_blend": 0.16489139567993766,
+        "frozen": 0.1893344425612122,
+        "majority": 0.18305901990425802,
+        "recent": 0.17450093920364446,
+        "retrieval": 0.20481962957657415,
+        "tempered_recent": 0.1735415825457338
+      },
+      "metrics": {
+        "adaptive_blend": {
+          "abstention": 0.013888888888888888,
+          "accuracy": 0.7708333333333334,
+          "brier": 0.15796442604143593,
+          "confident_error": 0,
+          "log_loss": 0.4823036842178124
+        },
+        "conditional": {
+          "abstention": 0.013888888888888888,
+          "accuracy": 0.7569444444444444,
+          "brier": 0.15418871182724997,
+          "confident_error": 0,
+          "log_loss": 0.46485791687644945
+        },
+        "conditional_tempered": {
+          "abstention": 0.013888888888888888,
+          "accuracy": 0.7569444444444444,
+          "brier": 0.15504523824848274,
+          "confident_error": 0,
+          "log_loss": 0.4712840582623253
+        },
+        "conservative_blend": {
+          "abstention": 0.013888888888888888,
+          "accuracy": 0.7708333333333334,
+          "brier": 0.16753970672689644,
+          "confident_error": 0,
+          "log_loss": 0.5143306254199448
+        },
+        "cumulative": {
+          "abstention": 0.013888888888888888,
+          "accuracy": 0.7708333333333334,
+          "brier": 0.16368454124241336,
+          "confident_error": 0.027777777777777776,
+          "log_loss": 0.49996183800535693
+        },
+        "durable_blend": {
+          "abstention": 0.013888888888888888,
+          "accuracy": 0.7708333333333334,
+          "brier": 0.15796442604143593,
+          "confident_error": 0,
+          "log_loss": 0.4823036842178124
+        },
+        "equal_blend": {
+          "abstention": 0.013888888888888888,
+          "accuracy": 0.7708333333333334,
+          "brier": 0.16146399401266867,
+          "confident_error": 0,
+          "log_loss": 0.4953799733993383
+        },
+        "frozen": {
+          "abstention": 0.013888888888888888,
+          "accuracy": 0.7986111111111112,
+          "brier": 0.16630702486930052,
+          "confident_error": 0.041666666666666664,
+          "log_loss": 0.5140250413174877
+        },
+        "majority": {
+          "abstention": 0.20833333333333334,
+          "accuracy": 0.7291666666666666,
+          "brier": 0.1937950365331318,
+          "confident_error": 0,
+          "log_loss": 0.5726881467074031
+        },
+        "recent": {
+          "abstention": 0.027777777777777776,
+          "accuracy": 0.7777777777777778,
+          "brier": 0.16668664384292806,
+          "confident_error": 0.013888888888888888,
+          "log_loss": 0.504881395810248
+        },
+        "retrieval": {
+          "abstention": 0.013888888888888888,
+          "accuracy": 0.7708333333333334,
+          "brier": 0.19869170993945975,
+          "confident_error": 0,
+          "log_loss": 0.5879376683505126
+        },
+        "tempered_recent": {
+          "abstention": 0.013888888888888888,
+          "accuracy": 0.7847222222222222,
+          "brier": 0.16681949898587126,
+          "confident_error": 0.013888888888888888,
+          "log_loss": 0.5088109723135708
+        }
+      },
+      "outcome_delay": 10,
+      "pending_at_evaluation_end": 10,
+      "reports": 257,
+      "scenario": "missing",
+      "seed": 9481,
+      "source_items": 108,
+      "training_items": 36
+    },
+    {
+      "domain": "bird_species",
+      "early_brier": {
+        "adaptive_blend": 0.26488137395426287,
+        "conditional": 0.3392781920710561,
+        "conditional_tempered": 0.27699483732073493,
+        "conservative_blend": 0.2583304686467344,
+        "cumulative": 0.31535596178302,
+        "durable_blend": 0.26488137395426287,
+        "equal_blend": 0.2646901095982478,
+        "frozen": 0.36244872394099875,
+        "majority": 0.2509645061728395,
+        "recent": 0.311283555120198,
+        "retrieval": 0.24733931321070307,
+        "tempered_recent": 0.258612062704234
+      },
+      "evaluation_items": 72,
+      "final_policy_weights": {
+        "conditional": 0.003357322366218438,
+        "conditional_tempered": 0.02116068398611794,
+        "cumulative": 0.01311482741411789,
+        "majority": 0.000016068510690492403,
+        "recent": 0.416607177300664,
+        "retrieval": 0.01239320747123291,
+        "tempered_recent": 0.5333507129509584
+      },
+      "late_brier": {
+        "adaptive_blend": 0.20502577418567225,
+        "conditional": 0.23681131126842236,
+        "conditional_tempered": 0.2178835993705727,
+        "conservative_blend": 0.2085449900365214,
+        "cumulative": 0.2003833261972908,
+        "durable_blend": 0.20502577418567225,
+        "equal_blend": 0.19975639325787647,
+        "frozen": 0.487185583865927,
+        "majority": 0.32426697530864196,
+        "recent": 0.15698664175355212,
+        "retrieval": 0.23316629719105253,
+        "tempered_recent": 0.17001604140328572
+      },
+      "metrics": {
+        "adaptive_blend": {
+          "abstention": 0,
+          "accuracy": 0.6111111111111112,
+          "brier": 0.23495357406996756,
+          "confident_error": 0,
+          "log_loss": 0.661160879146924
+        },
+        "conditional": {
+          "abstention": 0,
+          "accuracy": 0.5416666666666666,
+          "brier": 0.2880447516697392,
+          "confident_error": 0.06944444444444445,
+          "log_loss": 0.8679141784700202
+        },
+        "conditional_tempered": {
+          "abstention": 0,
+          "accuracy": 0.5416666666666666,
+          "brier": 0.2474392183456538,
+          "confident_error": 0,
+          "log_loss": 0.691172656711029
+        },
+        "conservative_blend": {
+          "abstention": 0,
+          "accuracy": 0.6111111111111112,
+          "brier": 0.2334377293416279,
+          "confident_error": 0,
+          "log_loss": 0.6581321366332293
+        },
+        "cumulative": {
+          "abstention": 0,
+          "accuracy": 0.6666666666666666,
+          "brier": 0.2578696439901554,
+          "confident_error": 0.05555555555555555,
+          "log_loss": 0.7860992525391235
+        },
+        "durable_blend": {
+          "abstention": 0,
+          "accuracy": 0.6111111111111112,
+          "brier": 0.23495357406996756,
+          "confident_error": 0,
+          "log_loss": 0.661160879146924
+        },
+        "equal_blend": {
+          "abstention": 0,
+          "accuracy": 0.625,
+          "brier": 0.23222325142806213,
+          "confident_error": 0,
+          "log_loss": 0.6600362987284792
+        },
+        "frozen": {
+          "abstention": 0,
+          "accuracy": 0.375,
+          "brier": 0.42481715390346286,
+          "confident_error": 0.125,
+          "log_loss": 1.2702835037940252
+        },
+        "majority": {
+          "abstention": 0.19444444444444445,
+          "accuracy": 0.4166666666666667,
+          "brier": 0.28761574074074076,
+          "confident_error": 0,
+          "log_loss": 0.7759458681283627
+        },
+        "recent": {
+          "abstention": 0.013888888888888888,
+          "accuracy": 0.6319444444444444,
+          "brier": 0.23413509843687508,
+          "confident_error": 0.05555555555555555,
+          "log_loss": 0.7029221887808205
+        },
+        "retrieval": {
+          "abstention": 0,
+          "accuracy": 0.6666666666666666,
+          "brier": 0.2402528052008778,
+          "confident_error": 0,
+          "log_loss": 0.673548345972308
+        },
+        "tempered_recent": {
+          "abstention": 0.013888888888888888,
+          "accuracy": 0.6319444444444444,
+          "brier": 0.21431405205375983,
+          "confident_error": 0,
+          "log_loss": 0.6149916959378274
+        }
+      },
+      "outcome_delay": 10,
+      "pending_at_evaluation_end": 10,
+      "reports": 720,
+      "scenario": "drift",
+      "seed": 9481,
+      "source_items": 108,
+      "training_items": 36
+    },
+    {
+      "domain": "bird_species",
+      "early_brier": {
+        "adaptive_blend": 0.20736650267492157,
+        "conditional": 0.19561538285196345,
+        "conditional_tempered": 0.1974589691370831,
+        "conservative_blend": 0.2139033857702947,
+        "cumulative": 0.2330279551784551,
+        "durable_blend": 0.20736650267492157,
+        "equal_blend": 0.1970844483516528,
+        "frozen": 0.25,
+        "majority": 0.18016975308641975,
+        "recent": 0.2330279551784551,
+        "retrieval": 0.2396382918766688,
+        "tempered_recent": 0.2242310645786438
+      },
+      "evaluation_items": 72,
+      "final_policy_weights": {
+        "conditional": 0.38415980993752213,
+        "conditional_tempered": 0.1127416314446517,
+        "cumulative": 0.26740608244071895,
+        "majority": 0.00321471096838864,
+        "recent": 0.17419564422112194,
+        "retrieval": 0.00010618520558463177,
+        "tempered_recent": 0.05817593578201202
+      },
+      "late_brier": {
+        "adaptive_blend": 0.07566290279907568,
+        "conditional": 0.0714564560452166,
+        "conditional_tempered": 0.09623537139818321,
+        "conservative_blend": 0.09333568414510528,
+        "cumulative": 0.06677381017023987,
+        "durable_blend": 0.07566290279907568,
+        "equal_blend": 0.08835610626560148,
+        "frozen": 0.25,
+        "majority": 0.14486882716049382,
+        "recent": 0.0726961399863193,
+        "retrieval": 0.19282734338619384,
+        "tempered_recent": 0.10280817578316781
+      },
+      "metrics": {
+        "adaptive_blend": {
+          "abstention": 0,
+          "accuracy": 0.8194444444444444,
+          "brier": 0.14151470273699862,
+          "confident_error": 0.013888888888888888,
+          "log_loss": 0.43708668813992585
+        },
+        "conditional": {
+          "abstention": 0.1527777777777778,
+          "accuracy": 0.7986111111111112,
+          "brier": 0.13353591944859003,
+          "confident_error": 0.05555555555555555,
+          "log_loss": 0.44728863612937697
+        },
+        "conditional_tempered": {
+          "abstention": 0.1527777777777778,
+          "accuracy": 0.7986111111111112,
+          "brier": 0.14684717026763316,
+          "confident_error": 0,
+          "log_loss": 0.460718696857821
+        },
+        "conservative_blend": {
+          "abstention": 0,
+          "accuracy": 0.8194444444444444,
+          "brier": 0.15361953495769998,
+          "confident_error": 0,
+          "log_loss": 0.48048824475655827
+        },
+        "cumulative": {
+          "abstention": 0.2638888888888889,
+          "accuracy": 0.7430555555555556,
+          "brier": 0.14990088267434748,
+          "confident_error": 0.027777777777777776,
+          "log_loss": 0.44547377738178173
+        },
+        "durable_blend": {
+          "abstention": 0,
+          "accuracy": 0.8194444444444444,
+          "brier": 0.14151470273699862,
+          "confident_error": 0.013888888888888888,
+          "log_loss": 0.43708668813992585
+        },
+        "equal_blend": {
+          "abstention": 0,
+          "accuracy": 0.8472222222222222,
+          "brier": 0.14272027730862713,
+          "confident_error": 0,
+          "log_loss": 0.45203355883186713
+        },
+        "frozen": {
+          "abstention": 1,
+          "accuracy": 0.5,
+          "brier": 0.25,
+          "confident_error": 0,
+          "log_loss": 0.6931471805599453
+        },
+        "majority": {
+          "abstention": 0.09722222222222222,
+          "accuracy": 0.7986111111111112,
+          "brier": 0.16251929012345678,
+          "confident_error": 0,
+          "log_loss": 0.5068078009415267
+        },
+        "recent": {
+          "abstention": 0.2638888888888889,
+          "accuracy": 0.7430555555555556,
+          "brier": 0.1528620475823872,
+          "confident_error": 0.027777777777777776,
+          "log_loss": 0.45003455720870456
+        },
+        "retrieval": {
+          "abstention": 0.2638888888888889,
+          "accuracy": 0.7430555555555556,
+          "brier": 0.21623281763143132,
+          "confident_error": 0,
+          "log_loss": 0.6247354303657391
+        },
+        "tempered_recent": {
+          "abstention": 0.2638888888888889,
+          "accuracy": 0.7430555555555556,
+          "brier": 0.1635196201809058,
+          "confident_error": 0,
+          "log_loss": 0.49590726871087365
+        }
+      },
+      "outcome_delay": 10,
+      "pending_at_evaluation_end": 10,
+      "reports": 720,
+      "scenario": "unfamiliar",
+      "seed": 9481,
+      "source_items": 108,
+      "training_items": 0
+    },
+    {
+      "domain": "biomedical_text_relation",
+      "early_brier": {
+        "adaptive_blend": 0.2681500164408978,
+        "conditional": 0.2595334198971748,
+        "conditional_tempered": 0.25501650163448003,
+        "conservative_blend": 0.26022162606971233,
+        "cumulative": 0.25958208421862927,
+        "durable_blend": 0.2681500164408978,
+        "equal_blend": 0.2516893587561034,
+        "frozen": 0.2573824098794333,
+        "majority": 0.2933691211052322,
+        "recent": 0.26398134358250236,
+        "retrieval": 0.2499473330953877,
+        "tempered_recent": 0.2577668104943196
+      },
+      "evaluation_items": 120,
+      "final_policy_weights": {
+        "conditional": 0.3165994973634415,
+        "conditional_tempered": 0.352750359964752,
+        "cumulative": 0.08877983769976278,
+        "majority": 0.034952634355330366,
+        "recent": 0.03667321442519214,
+        "retrieval": 0.10993761835098842,
+        "tempered_recent": 0.06030683784053275
+      },
+      "late_brier": {
+        "adaptive_blend": 0.2470257304392411,
+        "conditional": 0.24162426324825262,
+        "conditional_tempered": 0.23756412385593298,
+        "conservative_blend": 0.2436771900131012,
+        "cumulative": 0.24730252277489656,
+        "durable_blend": 0.2470257304392411,
+        "equal_blend": 0.2419352198398045,
+        "frozen": 0.2576201783261505,
+        "majority": 0.27320311581422696,
+        "recent": 0.2661027252990182,
+        "retrieval": 0.24318156701152635,
+        "tempered_recent": 0.2603790261871591
+      },
+      "metrics": {
+        "adaptive_blend": {
+          "abstention": 0.008333333333333333,
+          "accuracy": 0.5375,
+          "brier": 0.25758787344006945,
+          "confident_error": 0,
+          "log_loss": 0.7091723086538408
+        },
+        "conditional": {
+          "abstention": 0.008333333333333333,
+          "accuracy": 0.6041666666666666,
+          "brier": 0.2505788415727137,
+          "confident_error": 0.016666666666666666,
+          "log_loss": 0.7020700880252407
+        },
+        "conditional_tempered": {
+          "abstention": 0.008333333333333333,
+          "accuracy": 0.6041666666666666,
+          "brier": 0.24629031274520652,
+          "confident_error": 0.016666666666666666,
+          "log_loss": 0.6921319438838529
+        },
+        "conservative_blend": {
+          "abstention": 0.008333333333333333,
+          "accuracy": 0.5375,
+          "brier": 0.25194940804140675,
+          "confident_error": 0,
+          "log_loss": 0.6969074899522699
+        },
+        "cumulative": {
+          "abstention": 0.10833333333333334,
+          "accuracy": 0.5375,
+          "brier": 0.2534423034967629,
+          "confident_error": 0.008333333333333333,
+          "log_loss": 0.7049427495857231
+        },
+        "durable_blend": {
+          "abstention": 0.008333333333333333,
+          "accuracy": 0.5375,
+          "brier": 0.25758787344006945,
+          "confident_error": 0,
+          "log_loss": 0.7091723086538408
+        },
+        "equal_blend": {
+          "abstention": 0.008333333333333333,
+          "accuracy": 0.5625,
+          "brier": 0.24681228929795393,
+          "confident_error": 0,
+          "log_loss": 0.6859455493597311
+        },
+        "frozen": {
+          "abstention": 0.13333333333333333,
+          "accuracy": 0.5333333333333333,
+          "brier": 0.2575012941027919,
+          "confident_error": 0.008333333333333333,
+          "log_loss": 0.7132041703399552
+        },
+        "majority": {
+          "abstention": 0.041666666666666664,
+          "accuracy": 0.5625,
+          "brier": 0.2832861184597296,
+          "confident_error": 0,
+          "log_loss": 0.789301421792592
+        },
+        "recent": {
+          "abstention": 0.125,
+          "accuracy": 0.4875,
+          "brier": 0.2650420344407603,
+          "confident_error": 0.008333333333333333,
+          "log_loss": 0.7303428586260642
+        },
+        "retrieval": {
+          "abstention": 0.10833333333333334,
+          "accuracy": 0.5375,
+          "brier": 0.246564450053457,
+          "confident_error": 0,
+          "log_loss": 0.6863019910868465
+        },
+        "tempered_recent": {
+          "abstention": 0.125,
+          "accuracy": 0.4875,
+          "brier": 0.2590729183407393,
+          "confident_error": 0.008333333333333333,
+          "log_loss": 0.7141720099007135
+        }
+      },
+      "outcome_delay": 10,
+      "pending_at_evaluation_end": 10,
+      "reports": 415,
+      "scenario": "missing",
+      "seed": 9481,
+      "source_items": 975,
+      "training_items": 60
+    },
+    {
+      "domain": "biomedical_text_relation",
+      "early_brier": {
+        "adaptive_blend": 0.2571385298804101,
+        "conditional": 0.3075874710650969,
+        "conditional_tempered": 0.2691771918325126,
+        "conservative_blend": 0.25326504224445956,
+        "cumulative": 0.27257616761128184,
+        "durable_blend": 0.2571385298804101,
+        "equal_blend": 0.2584754147622357,
+        "frozen": 0.25230301246046155,
+        "majority": 0.27152777777777776,
+        "recent": 0.27760431180472767,
+        "retrieval": 0.24935628254259168,
+        "tempered_recent": 0.25305185166250505
+      },
+      "evaluation_items": 120,
+      "final_policy_weights": {
+        "conditional": 0.16908630644345327,
+        "conditional_tempered": 0.11054638722397907,
+        "cumulative": 0.14886225961347507,
+        "majority": 0.021538341704849903,
+        "recent": 0.31704013420440763,
+        "retrieval": 0.02409290004297703,
+        "tempered_recent": 0.20883367076685802
+      },
+      "late_brier": {
+        "adaptive_blend": 0.23002925769594432,
+        "conditional": 0.24903225947527677,
+        "conditional_tempered": 0.23397658862055307,
+        "conservative_blend": 0.23185360700692392,
+        "cumulative": 0.22365183501947608,
+        "durable_blend": 0.23002925769594432,
+        "equal_blend": 0.2233176379477739,
+        "frozen": 0.3119559787446667,
+        "majority": 0.2462962962962963,
+        "recent": 0.2258566670781177,
+        "retrieval": 0.24183008437212053,
+        "tempered_recent": 0.22395439170491177
+      },
+      "metrics": {
+        "adaptive_blend": {
+          "abstention": 0,
+          "accuracy": 0.5916666666666667,
+          "brier": 0.2435838937881772,
+          "confident_error": 0,
+          "log_loss": 0.6800509233777896
+        },
+        "conditional": {
+          "abstention": 0,
+          "accuracy": 0.5666666666666667,
+          "brier": 0.2783098652701868,
+          "confident_error": 0.041666666666666664,
+          "log_loss": 0.8301665996693339
+        },
+        "conditional_tempered": {
+          "abstention": 0,
+          "accuracy": 0.5666666666666667,
+          "brier": 0.25157689022653285,
+          "confident_error": 0.008333333333333333,
+          "log_loss": 0.7044363728039774
+        },
+        "conservative_blend": {
+          "abstention": 0,
+          "accuracy": 0.5916666666666667,
+          "brier": 0.24255932462569174,
+          "confident_error": 0,
+          "log_loss": 0.6777985008804529
+        },
+        "cumulative": {
+          "abstention": 0.025,
+          "accuracy": 0.5791666666666667,
+          "brier": 0.24811400131537897,
+          "confident_error": 0.025,
+          "log_loss": 0.7021433106677616
+        },
+        "durable_blend": {
+          "abstention": 0,
+          "accuracy": 0.5916666666666667,
+          "brier": 0.2435838937881772,
+          "confident_error": 0,
+          "log_loss": 0.6800509233777896
+        },
+        "equal_blend": {
+          "abstention": 0,
+          "accuracy": 0.5666666666666667,
+          "brier": 0.2408965263550048,
+          "confident_error": 0,
+          "log_loss": 0.6753985524794207
+        },
+        "frozen": {
+          "abstention": 0.025,
+          "accuracy": 0.5208333333333334,
+          "brier": 0.2821294956025641,
+          "confident_error": 0.008333333333333333,
+          "log_loss": 0.7753118031865323
+        },
+        "majority": {
+          "abstention": 0.25,
+          "accuracy": 0.55,
+          "brier": 0.258912037037037,
+          "confident_error": 0,
+          "log_loss": 0.7148779031122541
+        },
+        "recent": {
+          "abstention": 0.025,
+          "accuracy": 0.5875,
+          "brier": 0.2517304894414227,
+          "confident_error": 0.016666666666666666,
+          "log_loss": 0.7094459903829881
+        },
+        "retrieval": {
+          "abstention": 0.025,
+          "accuracy": 0.5791666666666667,
+          "brier": 0.24559318345735612,
+          "confident_error": 0,
+          "log_loss": 0.6843188649772762
+        },
+        "tempered_recent": {
+          "abstention": 0.025,
+          "accuracy": 0.5875,
+          "brier": 0.2385031216837084,
+          "confident_error": 0,
+          "log_loss": 0.6694994678933351
+        }
+      },
+      "outcome_delay": 10,
+      "pending_at_evaluation_end": 10,
+      "reports": 1200,
+      "scenario": "drift",
+      "seed": 9481,
+      "source_items": 975,
+      "training_items": 60
+    },
+    {
+      "domain": "biomedical_text_relation",
+      "early_brier": {
+        "adaptive_blend": 0.25645903905281653,
+        "conditional": 0.2706488520618385,
+        "conditional_tempered": 0.24744113341747823,
+        "conservative_blend": 0.25311301476784476,
+        "cumulative": 0.2567202118968502,
+        "durable_blend": 0.25645903905281653,
+        "equal_blend": 0.24796917478148944,
+        "frozen": 0.25,
+        "majority": 0.34224537037037034,
+        "recent": 0.25713698363286175,
+        "retrieval": 0.24900085224056404,
+        "tempered_recent": 0.24819655728943132
+      },
+      "evaluation_items": 120,
+      "final_policy_weights": {
+        "conditional": 0.03233758407610294,
+        "conditional_tempered": 0.1303223197946845,
+        "cumulative": 0.3735721174487516,
+        "majority": 0.0010184078736840607,
+        "recent": 0.3276116268474727,
+        "retrieval": 0.014106761021563722,
+        "tempered_recent": 0.1210311829377406
+      },
+      "late_brier": {
+        "adaptive_blend": 0.21843764964587697,
+        "conditional": 0.2305384091798846,
+        "conditional_tempered": 0.21089430163505246,
+        "conservative_blend": 0.21781232301053266,
+        "cumulative": 0.20100301065079884,
+        "durable_blend": 0.21843764964587697,
+        "equal_blend": 0.19877872606567196,
+        "frozen": 0.25,
+        "majority": 0.2806712962962963,
+        "recent": 0.203664191799809,
+        "retrieval": 0.2373531194837797,
+        "tempered_recent": 0.21315855610349674
+      },
+      "metrics": {
+        "adaptive_blend": {
+          "abstention": 0,
+          "accuracy": 0.6083333333333333,
+          "brier": 0.23744834434934675,
+          "confident_error": 0.025,
+          "log_loss": 0.6820333435901272
+        },
+        "conditional": {
+          "abstention": 0.09166666666666666,
+          "accuracy": 0.6208333333333333,
+          "brier": 0.25059363062086154,
+          "confident_error": 0.03333333333333333,
+          "log_loss": 0.7128823988058638
+        },
+        "conditional_tempered": {
+          "abstention": 0.09166666666666666,
+          "accuracy": 0.6208333333333333,
+          "brier": 0.22916771752626533,
+          "confident_error": 0,
+          "log_loss": 0.6444712136590386
+        },
+        "conservative_blend": {
+          "abstention": 0,
+          "accuracy": 0.6083333333333333,
+          "brier": 0.2354626688891887,
+          "confident_error": 0,
+          "log_loss": 0.665916331190505
+        },
+        "cumulative": {
+          "abstention": 0.20833333333333334,
+          "accuracy": 0.6208333333333333,
+          "brier": 0.2288616112738245,
+          "confident_error": 0.025,
+          "log_loss": 0.6763613039327215
+        },
+        "durable_blend": {
+          "abstention": 0,
+          "accuracy": 0.6083333333333333,
+          "brier": 0.23744834434934675,
+          "confident_error": 0.025,
+          "log_loss": 0.6820333435901272
+        },
+        "equal_blend": {
+          "abstention": 0,
+          "accuracy": 0.6416666666666667,
+          "brier": 0.22337395042358069,
+          "confident_error": 0,
+          "log_loss": 0.6374497513285206
+        },
+        "frozen": {
+          "abstention": 1,
+          "accuracy": 0.5,
+          "brier": 0.25,
+          "confident_error": 0,
+          "log_loss": 0.6931471805599453
+        },
+        "majority": {
+          "abstention": 0.008333333333333333,
+          "accuracy": 0.5541666666666667,
+          "brier": 0.31145833333333334,
+          "confident_error": 0.16666666666666666,
+          "log_loss": 0.8998559713402707
+        },
+        "recent": {
+          "abstention": 0.20833333333333334,
+          "accuracy": 0.5875,
+          "brier": 0.23040058771633537,
+          "confident_error": 0.025,
+          "log_loss": 0.6713044577028682
+        },
+        "retrieval": {
+          "abstention": 0.20833333333333334,
+          "accuracy": 0.6208333333333333,
+          "brier": 0.24317698586217187,
+          "confident_error": 0,
+          "log_loss": 0.6794872423856477
+        },
+        "tempered_recent": {
+          "abstention": 0.20833333333333334,
+          "accuracy": 0.5875,
+          "brier": 0.23067755669646403,
+          "confident_error": 0,
+          "log_loss": 0.6544296122552301
+        }
+      },
+      "outcome_delay": 10,
+      "pending_at_evaluation_end": 10,
+      "reports": 1200,
+      "scenario": "unfamiliar",
+      "seed": 9481,
+      "source_items": 975,
+      "training_items": 0
+    },
+    {
+      "domain": "sentiment_polarity",
+      "early_brier": {
+        "adaptive_blend": 0.16022879413863908,
+        "conditional": 0.15315578893941645,
+        "conditional_tempered": 0.1531741151421433,
+        "conservative_blend": 0.1671141906929759,
+        "cumulative": 0.18551162734687424,
+        "durable_blend": 0.16022879413863908,
+        "equal_blend": 0.16443311620332252,
+        "frozen": 0.18832903559799674,
+        "majority": 0.17421730914588057,
+        "recent": 0.18059420349504543,
+        "retrieval": 0.21349916771930874,
+        "tempered_recent": 0.18130456205094872
+      },
+      "evaluation_items": 120,
+      "final_policy_weights": {
+        "conditional": 0.48397231798184637,
+        "conditional_tempered": 0.4839406723395101,
+        "cumulative": 0.001081339917646142,
+        "majority": 0.028990290192653537,
+        "recent": 0.0008501913394866321,
+        "retrieval": 0.0002982267339835258,
+        "tempered_recent": 0.0008669614948737756
+      },
+      "late_brier": {
+        "adaptive_blend": 0.1358924636920834,
+        "conditional": 0.1312911742148155,
+        "conditional_tempered": 0.13129236158929142,
+        "conservative_blend": 0.14734567271348126,
+        "cumulative": 0.20252383230406537,
+        "durable_blend": 0.1358924636920834,
+        "equal_blend": 0.16446575847000428,
+        "frozen": 0.2006307212481063,
+        "majority": 0.14917245370370372,
+        "recent": 0.21980704236397597,
+        "retrieval": 0.20740124582981107,
+        "tempered_recent": 0.218987205585487
+      },
+      "metrics": {
+        "adaptive_blend": {
+          "abstention": 0.075,
+          "accuracy": 0.7958333333333333,
+          "brier": 0.14806062891536123,
+          "confident_error": 0.016666666666666666,
+          "log_loss": 0.46515175478639315
+        },
+        "conditional": {
+          "abstention": 0.075,
+          "accuracy": 0.7875,
+          "brier": 0.14222348157711598,
+          "confident_error": 0.03333333333333333,
+          "log_loss": 0.477723419462995
+        },
+        "conditional_tempered": {
+          "abstention": 0.075,
+          "accuracy": 0.7875,
+          "brier": 0.14223323836571736,
+          "confident_error": 0.03333333333333333,
+          "log_loss": 0.4780244448282257
+        },
+        "conservative_blend": {
+          "abstention": 0.075,
+          "accuracy": 0.7958333333333333,
+          "brier": 0.15722993170322858,
+          "confident_error": 0,
+          "log_loss": 0.49270713564367147
+        },
+        "cumulative": {
+          "abstention": 0.3,
+          "accuracy": 0.6833333333333333,
+          "brier": 0.1940177298254698,
+          "confident_error": 0,
+          "log_loss": 0.5694868549096554
+        },
+        "durable_blend": {
+          "abstention": 0.075,
+          "accuracy": 0.7958333333333333,
+          "brier": 0.14806062891536123,
+          "confident_error": 0.016666666666666666,
+          "log_loss": 0.46515175478639315
+        },
+        "equal_blend": {
+          "abstention": 0.075,
+          "accuracy": 0.8041666666666667,
+          "brier": 0.1644494373366634,
+          "confident_error": 0,
+          "log_loss": 0.5085281949417477
+        },
+        "frozen": {
+          "abstention": 0.31666666666666665,
+          "accuracy": 0.6833333333333333,
+          "brier": 0.1944798784230515,
+          "confident_error": 0.008333333333333333,
+          "log_loss": 0.5702420933590734
+        },
+        "majority": {
+          "abstention": 0.2,
+          "accuracy": 0.7833333333333333,
+          "brier": 0.16169488142479213,
+          "confident_error": 0,
+          "log_loss": 0.5034694483049337
+        },
+        "recent": {
+          "abstention": 0.325,
+          "accuracy": 0.6791666666666667,
+          "brier": 0.2002006229295107,
+          "confident_error": 0,
+          "log_loss": 0.5865565846404146
+        },
+        "retrieval": {
+          "abstention": 0.3,
+          "accuracy": 0.6833333333333333,
+          "brier": 0.21045020677455992,
+          "confident_error": 0,
+          "log_loss": 0.6109677193998085
+        },
+        "tempered_recent": {
+          "abstention": 0.325,
+          "accuracy": 0.6791666666666667,
+          "brier": 0.20014588381821785,
+          "confident_error": 0,
+          "log_loss": 0.5866501966749067
+        }
+      },
+      "outcome_delay": 10,
+      "pending_at_evaluation_end": 10,
+      "reports": 220,
+      "scenario": "missing",
+      "seed": 9481,
+      "source_items": 4999,
+      "training_items": 60
+    },
+    {
+      "domain": "sentiment_polarity",
+      "early_brier": {
+        "adaptive_blend": 0.23427756529364824,
+        "conditional": 0.34722367075464583,
+        "conditional_tempered": 0.31079331845876784,
+        "conservative_blend": 0.2309713005228857,
+        "cumulative": 0.24347744852558087,
+        "durable_blend": 0.23427756529364824,
+        "equal_blend": 0.2504495296143369,
+        "frozen": 0.3295141536349063,
+        "majority": 0.2696478725749559,
+        "recent": 0.24364554203179128,
+        "retrieval": 0.22892382065565917,
+        "tempered_recent": 0.22979902915288328
+      },
+      "evaluation_items": 120,
+      "final_policy_weights": {
+        "conditional": 0.04515757973582803,
+        "conditional_tempered": 0.039174555917549425,
+        "cumulative": 0.20696942220938278,
+        "majority": 6.173592779538349e-7,
+        "recent": 0.39990470368306524,
+        "retrieval": 0.000736292940301577,
+        "tempered_recent": 0.30805682815459495
+      },
+      "late_brier": {
+        "adaptive_blend": 0.1313480143013798,
+        "conditional": 0.16846726329901177,
+        "conditional_tempered": 0.17037805328040997,
+        "conservative_blend": 0.14406173968466274,
+        "cumulative": 0.1444232383964207,
+        "durable_blend": 0.1313480143013798,
+        "equal_blend": 0.1520526755374881,
+        "frozen": 0.3326459130251561,
+        "majority": 0.2949848959645587,
+        "recent": 0.12175696641823161,
+        "retrieval": 0.2024316291845469,
+        "tempered_recent": 0.1256145788023682
+      },
+      "metrics": {
+        "adaptive_blend": {
+          "abstention": 0,
+          "accuracy": 0.6916666666666667,
+          "brier": 0.182812789797514,
+          "confident_error": 0.008333333333333333,
+          "log_loss": 0.5395142798559077
+        },
+        "conditional": {
+          "abstention": 0,
+          "accuracy": 0.6666666666666666,
+          "brier": 0.2578454670268288,
+          "confident_error": 0.10833333333333334,
+          "log_loss": 0.8191660097292154
+        },
+        "conditional_tempered": {
+          "abstention": 0,
+          "accuracy": 0.6666666666666666,
+          "brier": 0.2405856858695889,
+          "confident_error": 0.058333333333333334,
+          "log_loss": 0.714388829304887
+        },
+        "conservative_blend": {
+          "abstention": 0,
+          "accuracy": 0.6916666666666667,
+          "brier": 0.18751652010377423,
+          "confident_error": 0,
+          "log_loss": 0.5569795729838116
+        },
+        "cumulative": {
+          "abstention": 0,
+          "accuracy": 0.7,
+          "brier": 0.1939503434610008,
+          "confident_error": 0.025,
+          "log_loss": 0.5673449975916861
+        },
+        "durable_blend": {
+          "abstention": 0,
+          "accuracy": 0.6916666666666667,
+          "brier": 0.182812789797514,
+          "confident_error": 0.008333333333333333,
+          "log_loss": 0.5395142798559077
+        },
+        "equal_blend": {
+          "abstention": 0,
+          "accuracy": 0.7083333333333334,
+          "brier": 0.2012511025759125,
+          "confident_error": 0,
+          "log_loss": 0.5869254205720178
+        },
+        "frozen": {
+          "abstention": 0,
+          "accuracy": 0.49166666666666664,
+          "brier": 0.3310800333300312,
+          "confident_error": 0.058333333333333334,
+          "log_loss": 0.9438290105996198
+        },
+        "majority": {
+          "abstention": 0.1,
+          "accuracy": 0.44166666666666665,
+          "brier": 0.2823163842697573,
+          "confident_error": 0,
+          "log_loss": 0.7634235006660703
+        },
+        "recent": {
+          "abstention": 0.008333333333333333,
+          "accuracy": 0.7125,
+          "brier": 0.18270125422501143,
+          "confident_error": 0.016666666666666666,
+          "log_loss": 0.5389937544494338
+        },
+        "retrieval": {
+          "abstention": 0,
+          "accuracy": 0.6916666666666667,
+          "brier": 0.21567772492010304,
+          "confident_error": 0,
+          "log_loss": 0.6230026004463597
+        },
+        "tempered_recent": {
+          "abstention": 0.008333333333333333,
+          "accuracy": 0.7125,
+          "brier": 0.17770680397762575,
+          "confident_error": 0.008333333333333333,
+          "log_loss": 0.5263198280760872
+        }
+      },
+      "outcome_delay": 10,
+      "pending_at_evaluation_end": 10,
+      "reports": 667,
+      "scenario": "drift",
+      "seed": 9481,
+      "source_items": 4999,
+      "training_items": 60
+    },
+    {
+      "domain": "sentiment_polarity",
+      "early_brier": {
+        "adaptive_blend": 0.11927803309887301,
+        "conditional": 0.11176422943467779,
+        "conditional_tempered": 0.10796714291536004,
+        "conservative_blend": 0.13516107763133978,
+        "cumulative": 0.18906467173381214,
+        "durable_blend": 0.11927803309887301,
+        "equal_blend": 0.1340122396872228,
+        "frozen": 0.25,
+        "majority": 0.10700572142437222,
+        "recent": 0.19069329689905085,
+        "retrieval": 0.22555623328687738,
+        "tempered_recent": 0.1924992886309713
+      },
+      "evaluation_items": 120,
+      "final_policy_weights": {
+        "conditional": 0.5380441474854109,
+        "conditional_tempered": 0.4326707297866795,
+        "cumulative": 0.010394427481872014,
+        "majority": 0.007979592759665827,
+        "recent": 0.006863039491945407,
+        "retrieval": 0.000010186880091691556,
+        "tempered_recent": 0.004037876114334689
+      },
+      "late_brier": {
+        "adaptive_blend": 0.04958288494089797,
+        "conditional": 0.04920100370649017,
+        "conditional_tempered": 0.0495229704401008,
+        "conservative_blend": 0.06297840540365442,
+        "cumulative": 0.0821091361285146,
+        "durable_blend": 0.04958288494089797,
+        "equal_blend": 0.07421661594339876,
+        "frozen": 0.25,
+        "majority": 0.09196612286890064,
+        "recent": 0.09305131876565775,
+        "retrieval": 0.17707755778382864,
+        "tempered_recent": 0.10226145788760145
+      },
+      "metrics": {
+        "adaptive_blend": {
+          "abstention": 0,
+          "accuracy": 0.9166666666666666,
+          "brier": 0.0844304590198855,
+          "confident_error": 0.008333333333333333,
+          "log_loss": 0.29052397967213545
+        },
+        "conditional": {
+          "abstention": 0.09166666666666666,
+          "accuracy": 0.8791666666666667,
+          "brier": 0.08048261657058398,
+          "confident_error": 0.025,
+          "log_loss": 0.32863771983130297
+        },
+        "conditional_tempered": {
+          "abstention": 0.09166666666666666,
+          "accuracy": 0.8791666666666667,
+          "brier": 0.07874505667773042,
+          "confident_error": 0.025,
+          "log_loss": 0.2982209036394848
+        },
+        "conservative_blend": {
+          "abstention": 0,
+          "accuracy": 0.9166666666666666,
+          "brier": 0.0990697415174971,
+          "confident_error": 0,
+          "log_loss": 0.34983189709768187
+        },
+        "cumulative": {
+          "abstention": 0.16666666666666666,
+          "accuracy": 0.8,
+          "brier": 0.13558690393116338,
+          "confident_error": 0.016666666666666666,
+          "log_loss": 0.4313783410908294
+        },
+        "durable_blend": {
+          "abstention": 0,
+          "accuracy": 0.9166666666666666,
+          "brier": 0.0844304590198855,
+          "confident_error": 0.008333333333333333,
+          "log_loss": 0.29052397967213545
+        },
+        "equal_blend": {
+          "abstention": 0,
+          "accuracy": 0.9083333333333333,
+          "brier": 0.10411442781531079,
+          "confident_error": 0.008333333333333333,
+          "log_loss": 0.3596128553056052
+        },
+        "frozen": {
+          "abstention": 1,
+          "accuracy": 0.5,
+          "brier": 0.25,
+          "confident_error": 0,
+          "log_loss": 0.6931471805599453
+        },
+        "majority": {
+          "abstention": 0.058333333333333334,
+          "accuracy": 0.8958333333333334,
+          "brier": 0.09948592214663643,
+          "confident_error": 0,
+          "log_loss": 0.35330016835101724
+        },
+        "recent": {
+          "abstention": 0.15833333333333333,
+          "accuracy": 0.7958333333333333,
+          "brier": 0.1418723078323543,
+          "confident_error": 0.016666666666666666,
+          "log_loss": 0.4485571488210083
+        },
+        "retrieval": {
+          "abstention": 0.16666666666666666,
+          "accuracy": 0.8,
+          "brier": 0.201316895535353,
+          "confident_error": 0,
+          "log_loss": 0.5936451195186758
+        },
+        "tempered_recent": {
+          "abstention": 0.15833333333333333,
+          "accuracy": 0.7958333333333333,
+          "brier": 0.14738037325928638,
+          "confident_error": 0.008333333333333333,
+          "log_loss": 0.46146314853152476
+        }
+      },
+      "outcome_delay": 10,
+      "pending_at_evaluation_end": 10,
+      "reports": 667,
+      "scenario": "unfamiliar",
+      "seed": 9481,
+      "source_items": 4999,
+      "training_items": 0
+    }
+  ]
+}

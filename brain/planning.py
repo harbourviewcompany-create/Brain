@@ -137,3 +137,89 @@ class CounterfactualPlanner:
             key=lambda item: (item.utility - item.uncertainty * 0.25, not item.requires_approval),
             reverse=True,
         )
+
+
+@dataclass(frozen=True, slots=True)
+class RouteProblem:
+    """Finite positive-integer weighted directed graph with explicit endpoints."""
+    adjacency: dict[str, tuple[tuple[str, int], ...]]
+    start: str
+    goal: str
+
+    def __post_init__(self):
+        if self.start not in self.adjacency or self.goal not in self.adjacency:
+            raise ValueError("unknown route endpoint")
+        for edges in self.adjacency.values():
+            for target, cost in edges:
+                if target not in self.adjacency or type(cost) is not int or cost <= 0:
+                    raise ValueError("positive integer edge costs required")
+
+
+@dataclass(frozen=True, slots=True)
+class RouteResult:
+    cost: int | None
+    path: tuple[str, ...]
+    scans: int
+
+
+def route_structure(problem: RouteProblem):
+    """Observable structural descriptors, independent of names or outcomes."""
+    from .generalization import ProblemStructure
+
+    incoming = {node: 0 for node in problem.adjacency}
+    for edges in problem.adjacency.values():
+        for dest, _ in edges:
+            incoming[dest] += 1
+    out = len(problem.adjacency[problem.start])
+    inc = incoming[problem.goal]
+    imbalance = "out-heavy" if out > 2 * inc else "in-heavy" if inc > 2 * out else "balanced"
+    weighted = "uniform" if len({w for edges in problem.adjacency.values() for _, w in edges}) <= 1 else "weighted"
+    return ProblemStructure("minimum_path_cost", "positive_directed_edge_scan_budget",
+                            (weighted, imbalance))
+
+
+def solve_route(problem: RouteProblem, strategy: str, budget: int) -> RouteResult:
+    """Exact forward/reverse Dijkstra; bounded edge inspection, no partial claim.
+
+    Reverse adjacency construction is shared graph preprocessing, not charged
+    to individual search scans. This is an algorithmic-work metric, not wall
+    clock or total resource cost. Return a path only when finalized.
+    """
+    from heapq import heappop, heappush
+
+    if strategy not in ("forward", "reverse") or budget < 1:
+        raise ValueError("invalid route strategy or budget")
+    graph = problem.adjacency
+    start, goal = problem.start, problem.goal
+    if strategy == "reverse":
+        reverse = {node: [] for node in graph}
+        for source, edges in graph.items():
+            for target, cost in edges:
+                reverse[target].append((source, cost))
+        graph = reverse
+        start, goal = goal, start
+    distance = {start: 0}
+    previous = {}
+    queue = [(0, start)]
+    scans = 0
+    while queue:
+        cost, node = heappop(queue)
+        if cost != distance[node]:
+            continue
+        if node == goal:
+            path = [node]
+            while path[-1] != start:
+                path.append(previous[path[-1]])
+            if strategy == "forward":
+                path.reverse()
+            return RouteResult(cost, tuple(path), scans)
+        for neighbor, weight in graph[node]:
+            if scans == budget:
+                return RouteResult(None, (), scans)
+            scans += 1
+            proposed = cost + weight
+            if proposed < distance.get(neighbor, float("inf")):
+                distance[neighbor] = proposed
+                previous[neighbor] = node
+                heappush(queue, (proposed, neighbor))
+    return RouteResult(None, (), scans)
