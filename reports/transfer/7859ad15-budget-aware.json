@@ -1,0 +1,163 @@
+{
+  "commit": "7859ad154754bcfd511575e9d0dfe8be7522627e",
+  "workflow": 47833715784,
+  "job": 146678990848,
+  "results": [
+    {
+      "budget": 100,
+      "metrics": {
+        "capacity": {
+          "budget_aware": {
+            "optimal_success": 0.8666666666666667,
+            "penalized_work": 32.88333333333333,
+            "relative_reward": 0.993368971026282
+          },
+          "dynamic": {
+            "optimal_success": 0.43333333333333335,
+            "penalized_work": 85.35,
+            "relative_reward": 0.43333333333333335
+          },
+          "greedy": {
+            "optimal_success": 0.8166666666666667,
+            "penalized_work": 7.25,
+            "relative_reward": 0.9839229704038107
+          },
+          "transfer": {
+            "optimal_success": 0.8333333333333334,
+            "penalized_work": 38.9,
+            "relative_reward": 0.9286546104392799
+          }
+        },
+        "nonoverlap": {
+          "budget_aware": {
+            "optimal_success": 1,
+            "penalized_work": 7.516666666666667,
+            "relative_reward": 1
+          },
+          "dynamic": {
+            "optimal_success": 1,
+            "penalized_work": 7.516666666666667,
+            "relative_reward": 1
+          },
+          "greedy": {
+            "optimal_success": 0.65,
+            "penalized_work": 7.516666666666667,
+            "relative_reward": 0.9296305324357025
+          },
+          "transfer": {
+            "optimal_success": 1,
+            "penalized_work": 7.516666666666667,
+            "relative_reward": 1
+          }
+        }
+      },
+      "seed": 35963,
+      "target_problems": 120,
+      "training_problems": 80
+    },
+    {
+      "budget": 100,
+      "metrics": {
+        "capacity": {
+          "budget_aware": {
+            "optimal_success": 0.85,
+            "penalized_work": 28.7,
+            "relative_reward": 0.9951543288912099
+          },
+          "dynamic": {
+            "optimal_success": 0.4,
+            "penalized_work": 83.78333333333333,
+            "relative_reward": 0.4
+          },
+          "greedy": {
+            "optimal_success": 0.75,
+            "penalized_work": 7.75,
+            "relative_reward": 0.9798079562622286
+          },
+          "transfer": {
+            "optimal_success": 0.7833333333333333,
+            "penalized_work": 37.78333333333333,
+            "relative_reward": 0.8968027806216289
+          }
+        },
+        "nonoverlap": {
+          "budget_aware": {
+            "optimal_success": 1,
+            "penalized_work": 7.7,
+            "relative_reward": 1
+          },
+          "dynamic": {
+            "optimal_success": 1,
+            "penalized_work": 7.7,
+            "relative_reward": 1
+          },
+          "greedy": {
+            "optimal_success": 0.75,
+            "penalized_work": 7.7,
+            "relative_reward": 0.962220545813999
+          },
+          "transfer": {
+            "optimal_success": 1,
+            "penalized_work": 7.7,
+            "relative_reward": 1
+          }
+        }
+      },
+      "seed": 64019,
+      "target_problems": 120,
+      "training_problems": 80
+    },
+    {
+      "budget": 100,
+      "metrics": {
+        "capacity": {
+          "budget_aware": {
+            "optimal_success": 0.8666666666666667,
+            "penalized_work": 31.15,
+            "relative_reward": 0.9930232489524994
+          },
+          "dynamic": {
+            "optimal_success": 0.43333333333333335,
+            "penalized_work": 83.3,
+            "relative_reward": 0.43333333333333335
+          },
+          "greedy": {
+            "optimal_success": 0.7666666666666667,
+            "penalized_work": 7.7,
+            "relative_reward": 0.9820467189465576
+          },
+          "transfer": {
+            "optimal_success": 0.7666666666666667,
+            "penalized_work": 7.7,
+            "relative_reward": 0.9820467189465576
+          }
+        },
+        "nonoverlap": {
+          "budget_aware": {
+            "optimal_success": 1,
+            "penalized_work": 7.483333333333333,
+            "relative_reward": 1
+          },
+          "dynamic": {
+            "optimal_success": 1,
+            "penalized_work": 7.483333333333333,
+            "relative_reward": 1
+          },
+          "greedy": {
+            "optimal_success": 0.75,
+            "penalized_work": 7.483333333333333,
+            "relative_reward": 0.958022489853111
+          },
+          "transfer": {
+            "optimal_success": 1,
+            "penalized_work": 7.483333333333333,
+            "relative_reward": 1
+          }
+        }
+      },
+      "seed": 92381,
+      "target_problems": 120,
+      "training_problems": 80
+    }
+  ]
+}

@@ -31,6 +31,7 @@ class ContinuousCognitionRunner:
     auto_predict: bool = True
     night_check_every: int = 3
     _idle_cycles: int = 0
+    execution_reservation: tuple[str, int] | None = None
 
     def run_once(self) -> bool:
         item = self.inbox.claim_next()
@@ -48,8 +49,7 @@ class ContinuousCognitionRunner:
             if callable(durable_completion):
                 metadata["inbox_id"] = str(item["id"])
                 metadata["claim_attempt"] = int(item["attempts"])
-            result = self.cycle.process(
-                CognitiveStimulus(
+            stimulus = CognitiveStimulus(
                     content=item["content"],
                     source_id=item["source_key"],
                     claim=item["claim"],
@@ -67,9 +67,29 @@ class ContinuousCognitionRunner:
                     operator_burden=float(payload.get("operator_burden", 0.0)),
                     metadata=metadata,
                 )
-            )
+            stage = getattr(self.inbox, "stage_cycle", None)
+            if self.execution_reservation is not None and callable(stage):
+                # Current Turso heartbeat uses the core event-only cycle.
+                # Reject other persistence/learning configurations rather than
+                # allowing side writes to escape the staged transaction.
+                if (self.cycle.learning is not None or self.cycle.checkpoint_store is not None
+                        or callable(getattr(self.cycle.event_store, "save", None))):
+                    raise RuntimeError("unsupported staged cycle persistence configuration")
+                staged = stage(self.execution_reservation)
+                original = self.cycle.event_store
+                self.cycle.event_store = staged
+                try:
+                    self.cycle._belief_cache.clear()
+                    self.cycle.hydrate_beliefs(from_checkpoint=False)
+                    result = self.cycle.process(stimulus)
+                finally:
+                    self.cycle.event_store = original
+                self.inbox.commit_staged_cycle(self.execution_reservation, item, result, staged)
+            else:
+                result = self.cycle.process(stimulus)
+                if callable(durable_completion):
+                    durable_completion(item, result)
             if callable(durable_completion):
-                durable_completion(item, result)
                 self.cycle_runs.save(item["id"], result)
             else:
                 self.cycle_runs.save(item["id"], result)

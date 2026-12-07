@@ -327,3 +327,86 @@ def test_maintenance_window_atomic_claim_and_no_stale_takeover(tmp_path):
     assert not _claim(a, "window", now + timedelta(days=2))
     a.close()
     b.close()
+
+
+def test_staged_core_commit_is_atomic_and_fenced(tmp_path):
+    from brain.cycle import CognitiveStimulus
+    db = TursoDatabase(str(tmp_path / "atomic.sqlite"))
+    inbox = TursoSensoryInbox(db)
+    reservation = inbox.acquire_execution()
+    item_id = inbox.enqueue(source_key="fixture", content="report", claim="claim")
+    item = inbox.claim_next()
+    before = TursoEventStore(db).read_all()
+    staged = inbox.stage_cycle(reservation)
+    result = CognitiveCycle(staged).process(CognitiveStimulus(
+        content="report", source_id="fixture", claim="claim",
+        metadata={"inbox_id": str(item_id), "claim_attempt": item["attempts"]}))
+    assert TursoEventStore(db).read_all() == before
+    with pytest.raises(SensoryClaimConflict):
+        inbox.commit_staged_cycle((str(uuid4()), reservation[1]), item, result, staged)
+    assert inbox.get_cycle(item_id) is None
+    assert TursoEventStore(db).read_all() == before
+    inbox.commit_staged_cycle(reservation, item, result, staged)
+    assert inbox.get_cycle(item_id)["result"]["cycle_id"] == str(result.cycle_id)
+    assert inbox.stats()["completed"] == 1
+    assert len(TursoEventStore(db).read_all()) == len(before) + len(staged.events)
+    with pytest.raises(SensoryClaimConflict):
+        inbox.commit_staged_cycle(reservation, item, result, staged)
+    inbox.release_execution(reservation)
+    db.close()
+
+
+@pytest.mark.parametrize("table", ["brain_events", "brain_event_type_counts", "brain_cognitive_cycle_journal"])
+def test_staged_core_fault_rolls_back_entire_bundle(tmp_path, monkeypatch, table):
+    path = str(tmp_path / "rollback.sqlite")
+    monkeypatch.setenv("TURSO_DATABASE_URL", path)
+    monkeypatch.delenv("BRAIN_TENANT_MODE", raising=False)
+    api = SimpleNamespace()
+    store = configure_api_module(api)
+    api.heartbeat.auto_predict = False
+    api.heartbeat._runner.auto_predict = False
+    api.heartbeat.bootstrap_mind()
+    item = api.heartbeat.perceive(content="report", claim="claim")
+    db = store.db
+    # Existing bootstrap and acceptance are separate committed stages.
+    before = store.event_store.read_all()
+    ids = db.fetchone("SELECT count(*) AS n FROM brain_event_ids")["n"]
+    counts = db.fetchall("SELECT * FROM brain_event_type_counts ORDER BY event_type")
+    db.execute(f"CREATE TRIGGER abort_bundle BEFORE INSERT ON {table} BEGIN SELECT RAISE(ABORT, 'fault injection'); END")
+    db.commit()
+    with pytest.raises(Exception, match="fault injection"):
+        api.heartbeat.tick()
+    db.close()
+    db = TursoDatabase(path)
+    inbox = TursoSensoryInbox(db)
+    assert TursoEventStore(db).read_all() == before
+    assert db.fetchone("SELECT count(*) AS n FROM brain_event_ids")["n"] == ids
+    assert db.fetchall("SELECT * FROM brain_event_type_counts ORDER BY event_type") == counts
+    assert inbox.get_cycle(item.id) is None
+    assert inbox.stats()["failed"] == 1
+    assert inbox.acquire_execution() is None
+    db.close()
+
+
+def test_staged_core_rejects_changed_history_but_allows_new_ingress(tmp_path):
+    from brain.cycle import CognitiveStimulus
+    from brain.events import BrainEvent
+    path = str(tmp_path / "revision.sqlite")
+    a, b = TursoDatabase(path), TursoDatabase(path)
+    inbox = TursoSensoryInbox(a)
+    reservation = inbox.acquire_execution()
+    item_id = inbox.enqueue(source_key="fixture", content="report", claim="claim")
+    item = inbox.claim_next()
+    staged = inbox.stage_cycle(reservation)
+    result = CognitiveCycle(staged).process(CognitiveStimulus(
+        content="report", source_id="fixture", claim="claim",
+        metadata={"inbox_id": str(item_id), "claim_attempt": item["attempts"]}))
+    TursoSensoryInbox(b).enqueue(source_key="another", content="later", claim="later")
+    TursoEventStore(b).append(BrainEvent("test.concurrent", "fixture", uuid4(), {}))
+    with pytest.raises(SensoryClaimConflict, match="history changed"):
+        inbox.commit_staged_cycle(reservation, item, result, staged)
+    assert inbox.get_cycle(item_id) is None
+    assert inbox.stats()["pending"] == 1
+    assert not any(e.event_type == "cycle.completed" for e in TursoEventStore(a).read_all())
+    a.close()
+    b.close()

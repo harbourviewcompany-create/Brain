@@ -1,9 +1,9 @@
 """Durable, single-claim sensory ingress for the libSQL/SQLite runtime.
 
 Queue acceptance and its canonical audit event commit together. A completed
-cycle journal and terminal queue status commit together. The intervening
-cognitive event writes are NOT atomic with the journal: never automatically
-retry an ambiguous processing/failed item until reconciliation is implemented.
+cycle journal and terminal queue status commit together. Fenced heartbeat
+cycles stage core events before a short atomic commit. Legacy/direct callers
+and post-cycle learning remain outside that contract; no automatic retry.
 """
 from __future__ import annotations
 
@@ -18,6 +18,20 @@ from .turso import TursoDatabase, TursoEventStore, _iso, _json_dumps, _json_load
 
 class SensoryClaimConflict(RuntimeError):
     """A queue transition did not match its active claim."""
+
+
+class StagedCycleEvents:
+    """Private core-cycle event buffer, never an independent durable writer."""
+    def __init__(self, history: list[BrainEvent], revision: int) -> None:
+        self.history = history
+        self.revision = revision
+        self.events: list[BrainEvent] = []
+
+    def append(self, event: BrainEvent) -> None:
+        self.events.append(event)
+
+    def read_all(self) -> list[BrainEvent]:
+        return self.history + self.events
 
 
 class TursoSensoryInbox:
@@ -170,6 +184,80 @@ class TursoSensoryInbox:
         item["id"] = UUID(str(item["id"]))
         item["payload"] = _json_loads(item["payload"], {})
         return item
+
+    @staticmethod
+    def _revision(conn) -> int:
+        # Ingress may continue while thinking; other canonical events invalidate
+        # the staged input. Permanent counts survive archive compaction.
+        return int(conn.execute(
+            "SELECT coalesce(sum(event_count),0) FROM brain_event_type_counts WHERE event_type!='signal.enqueued'"
+        ).fetchone()[0])
+
+    @staticmethod
+    def _fence(conn, reservation: tuple[str, int]) -> None:
+        rows = conn.execute(
+            """UPDATE brain_cognition_owner SET generation=generation
+               WHERE singleton=1 AND owner=? AND generation=? RETURNING generation""",
+            reservation,
+        ).fetchall()
+        if len(rows) != 1:
+            raise SensoryClaimConflict("stale cognitive execution owner")
+
+    def stage_cycle(self, reservation: tuple[str, int]) -> StagedCycleEvents:
+        # Short database snapshot, not the computation transaction.
+        with self._transaction() as conn:
+            self._fence(conn, reservation)
+            history = TursoEventStore(self.db).read_all()
+            revision = self._revision(conn)
+        return StagedCycleEvents(history, revision)
+
+    def commit_staged_cycle(self, reservation: tuple[str, int], item: dict[str, Any],
+                            result: Any, staged: StagedCycleEvents) -> None:
+        """Commit core cognitive events, identities, counts and journal together.
+
+        No external computation here. A mismatched owner, history revision,
+        claim, or event identity rolls back the entire bundle. A commit failure
+        may be ambiguous to the client; retain ownership for reconciliation.
+        """
+        item_id, attempt = str(item["id"]), int(item["attempts"])
+        ids = [event.id for event in staged.events]
+        observations = [e for e in staged.events if e.event_type == "observation.received"]
+        completions = [e for e in staged.events if e.event_type == "cycle.completed"]
+        if (len(ids) != len(set(ids)) or ids != list(result.event_ids)
+                or len(observations) != 1 or len(completions) != 1
+                or observations[0].aggregate_id != result.observation_id
+                or completions[0].aggregate_id != result.cycle_id
+                or any(e.correlation_id != result.cycle_id for e in observations + completions)
+                or observations[0].payload.get("metadata", {}).get("inbox_id") != item_id
+                or observations[0].payload.get("metadata", {}).get("claim_attempt") != attempt):
+            raise SensoryClaimConflict("invalid staged cognitive bundle")
+        now = self._now()
+        with self._transaction() as conn:
+            self._fence(conn, reservation)
+            if self._revision(conn) != staged.revision:
+                raise SensoryClaimConflict("canonical history changed during computation")
+            changed = conn.execute(
+                """UPDATE brain_sensory_inbox SET status='completed',completed_at=?,last_error=NULL
+                   WHERE id=? AND attempts=? AND status='processing' RETURNING id""",
+                (now, item_id, attempt),
+            ).fetchall()
+            if len(changed) != 1:
+                raise SensoryClaimConflict("completion requires the active processing claim")
+            for event in staged.events:
+                # No silent duplicate acceptance, including archived identities.
+                conn.execute("INSERT INTO brain_event_ids(id,occurred_at) VALUES (?,?)",
+                             (str(event.id), _iso(event.occurred_at)))
+                conn.execute(
+                    """INSERT INTO brain_events
+                       (id,event_type,aggregate_type,aggregate_id,causation_id,correlation_id,payload,occurred_at)
+                       VALUES (?,?,?,?,?,?,?,?)""", TursoEventStore._event_values(event))
+                conn.execute(
+                    """INSERT INTO brain_event_type_counts(event_type,event_count) VALUES (?,1)
+                       ON CONFLICT(event_type) DO UPDATE SET event_count=event_count+1""", (event.event_type,))
+            conn.execute(
+                """INSERT INTO brain_cognitive_cycle_journal
+                   (inbox_id,cycle_id,claim_attempt,result,completed_at) VALUES (?,?,?,?,?)""",
+                (item_id, str(result.cycle_id), attempt, _json_dumps(result), now))
 
     def complete_cycle(self, item: dict[str, Any], result: Any) -> None:
         now = self._now()

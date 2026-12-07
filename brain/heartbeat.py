@@ -227,7 +227,11 @@ class HeartbeatService:
         self._cycle._belief_cache.clear()
         self._cycle.hydrate_beliefs(from_checkpoint=False)
         self._bootstrapped = False
-        result = self._tick_owned(max_items=max_items)
+        self._runner.execution_reservation = reservation
+        try:
+            result = self._tick_owned(max_items=max_items)
+        finally:
+            self._runner.execution_reservation = None
         self.inbox.release_execution(reservation)
         return {**result, "execution": "completed", "ownership_generation": reservation[1]}
 
