@@ -410,3 +410,70 @@ def test_staged_core_rejects_changed_history_but_allows_new_ingress(tmp_path):
     assert not any(e.event_type == "cycle.completed" for e in TursoEventStore(a).read_all())
     a.close()
     b.close()
+
+
+def test_process_termination_during_staged_commit_preserves_accepted_signal(tmp_path):
+    import subprocess
+    import sys
+
+    path = str(tmp_path / "terminated.sqlite")
+    db = TursoDatabase(path)
+    inbox = TursoSensoryInbox(db)
+    item_id = inbox.enqueue(source_key="fixture", content="report", claim="claim")
+    before = TursoEventStore(db).read_all()
+    ids = db.fetchone("SELECT count(*) AS n FROM brain_event_ids")["n"]
+    db.close()
+
+    script = """
+import os
+import sys
+from brain.adapters.turso import TursoDatabase
+from brain.adapters.turso_cognition import TursoSensoryInbox
+from brain.cycle import CognitiveCycle, CognitiveStimulus
+db = TursoDatabase(sys.argv[1])
+inbox = TursoSensoryInbox(db)
+owner = inbox.acquire_execution()
+item = inbox.claim_next()
+staged = inbox.stage_cycle(owner)
+result = CognitiveCycle(staged).process(CognitiveStimulus(
+    content=item["content"], claim=item["claim"], source_id=item["source_key"],
+    metadata={"inbox_id": str(item["id"]), "claim_attempt": item["attempts"]}))
+db.connection.create_function("terminate_worker", 0, lambda: os._exit(91))
+db.execute("CREATE TEMP TRIGGER kill_worker BEFORE INSERT ON brain_cognitive_cycle_journal "
+           "BEGIN SELECT terminate_worker(); END")
+inbox.commit_staged_cycle(owner, item, result, staged)
+raise AssertionError("termination hook did not execute")
+"""
+    child = subprocess.run([sys.executable, "-c", script, path], timeout=30,
+                           capture_output=True, text=True)
+    assert child.returncode == 91, child.stderr
+    db = TursoDatabase(path)
+    inbox = TursoSensoryInbox(db)
+    assert TursoEventStore(db).read_all() == before
+    assert db.fetchone("SELECT count(*) AS n FROM brain_event_ids")["n"] == ids
+    assert inbox.get_cycle(item_id) is None
+    assert inbox.stats()["processing"] == 1
+    assert inbox.execution_status()["held"]
+    assert inbox.acquire_execution() is None
+    db.close()
+
+
+def test_staged_commit_allows_new_signal_without_invalidating_revision(tmp_path):
+    from brain.cycle import CognitiveStimulus
+    path = str(tmp_path / "concurrent-ingress.sqlite")
+    a, b = TursoDatabase(path), TursoDatabase(path)
+    inbox = TursoSensoryInbox(a)
+    owner = inbox.acquire_execution()
+    item_id = inbox.enqueue(source_key="fixture", content="report", claim="claim")
+    item = inbox.claim_next()
+    staged = inbox.stage_cycle(owner)
+    result = CognitiveCycle(staged).process(CognitiveStimulus(
+        content="report", source_id="fixture", claim="claim",
+        metadata={"inbox_id": str(item_id), "claim_attempt": item["attempts"]}))
+    TursoSensoryInbox(b).enqueue(source_key="later", content="later", claim="later")
+    inbox.commit_staged_cycle(owner, item, result, staged)
+    inbox.release_execution(owner)
+    assert inbox.stats()["completed"] == 1 and inbox.stats()["pending"] == 1
+    assert inbox.get_cycle(item_id) is not None
+    a.close()
+    b.close()

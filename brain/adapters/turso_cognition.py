@@ -223,11 +223,21 @@ class TursoSensoryInbox:
         ids = [event.id for event in staged.events]
         observations = [e for e in staged.events if e.event_type == "observation.received"]
         completions = [e for e in staged.events if e.event_type == "cycle.completed"]
+        evidence = [e for e in staged.events if e.event_type == "evidence.created"]
+        beliefs = [e for e in staged.events if e.event_type == "belief.updated"]
         if (len(ids) != len(set(ids)) or ids != list(result.event_ids)
                 or len(observations) != 1 or len(completions) != 1
+                or len(evidence) != 1 or len(beliefs) != 1
                 or observations[0].aggregate_id != result.observation_id
+                or evidence[0].aggregate_id != result.evidence_id
+                or beliefs[0].aggregate_id != result.belief_id
+                or completions[0].payload.get("observation_id") != str(result.observation_id)
+                or completions[0].payload.get("evidence_id") != str(result.evidence_id)
+                or completions[0].payload.get("belief_id") != str(result.belief_id)
+                or evidence[0].payload.get("observation_id") != str(result.observation_id)
+                or beliefs[0].payload.get("evidence_id") != str(result.evidence_id)
                 or completions[0].aggregate_id != result.cycle_id
-                or any(e.correlation_id != result.cycle_id for e in observations + completions)
+                or any(e.correlation_id != result.cycle_id for e in observations + completions + evidence + beliefs)
                 or observations[0].payload.get("metadata", {}).get("inbox_id") != item_id
                 or observations[0].payload.get("metadata", {}).get("claim_attempt") != attempt):
             raise SensoryClaimConflict("invalid staged cognitive bundle")
