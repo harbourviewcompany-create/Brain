@@ -162,6 +162,10 @@ class LearningService:
         self.prediction_engine = prediction_engine or PredictionEngine()
 
     def create_prediction(self, prediction: Prediction) -> Prediction:
+        atomic_create = getattr(self.predictions, "create_with_event", None)
+        if callable(atomic_create):
+            atomic_create(prediction, self.event_store, _prediction_payload(prediction))
+            return prediction
         if self.predictions is not None:
             self.predictions.save(prediction)
         self.event_store.append(

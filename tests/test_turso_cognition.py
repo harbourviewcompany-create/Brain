@@ -577,3 +577,51 @@ def test_staged_projection_rejects_out_of_band_row_change(tmp_path, monkeypatch)
     assert other.fetchone("SELECT confidence FROM beliefs WHERE id=?", (str(target),))["confidence"] == .123
     other.close()
     store.db.close()
+
+
+def test_atomic_prediction_creation_rolls_back_and_retries(tmp_path):
+    from datetime import timedelta
+    from brain.adapters.turso_learning_store import TursoPredictionStore
+    from brain.learning import LearningService
+    from brain.prediction import Prediction
+
+    db = TursoDatabase(str(tmp_path / "prediction.sqlite"))
+    events = TursoEventStore(db)
+    predictions = TursoPredictionStore(db)
+    learning = LearningService(events, predictions=predictions)
+    pred = Prediction(statement="forecast", expected_value=.5, confidence=.6, horizon=timedelta(hours=1))
+    db.execute("CREATE TRIGGER fail_prediction_event BEFORE INSERT ON brain_events "
+               "BEGIN SELECT RAISE(ABORT, 'prediction fault'); END")
+    db.commit()
+    with pytest.raises(Exception, match="prediction fault"):
+        learning.create_prediction(pred)
+    assert predictions.get(pred.id) is None
+    assert events.read_all() == []
+    assert db.fetchone("SELECT count(*) AS n FROM brain_event_ids")["n"] == 0
+    db.execute("DROP TRIGGER fail_prediction_event")
+    db.commit()
+    learning.create_prediction(pred)
+    learning.create_prediction(pred)
+    assert len(events.read_all()) == 1
+    assert predictions.get(pred.id).statement == "forecast"
+    pred.statement = "conflicting forecast"
+    with pytest.raises(ValueError, match="conflicts"):
+        learning.create_prediction(pred)
+    assert predictions.get(pred.id).statement == "forecast"
+    assert len(events.read_all()) == 1
+    db.close()
+
+
+def test_atomic_prediction_creation_requires_shared_database(tmp_path):
+    from datetime import timedelta
+    from brain.adapters.turso_learning_store import TursoPredictionStore
+    from brain.learning import LearningService
+    from brain.prediction import Prediction
+    a, b = TursoDatabase(str(tmp_path / "a.sqlite")), TursoDatabase(str(tmp_path / "b.sqlite"))
+    pred = Prediction(statement="forecast", expected_value=.5, confidence=.6, horizon=timedelta(hours=1))
+    with pytest.raises(ValueError, match="share a database"):
+        LearningService(TursoEventStore(a), predictions=TursoPredictionStore(b)).create_prediction(pred)
+    assert TursoEventStore(a).read_all() == []
+    assert TursoPredictionStore(b).get(pred.id) is None
+    a.close()
+    b.close()
