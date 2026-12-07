@@ -74,9 +74,51 @@ class TursoSensoryInbox:
         row = self.db.fetchone("SELECT generation,owner,acquired_at FROM brain_cognition_owner WHERE singleton=1")
         if row is None:
             raise SensoryClaimConflict("execution ownership record unavailable")
+        counts = self.stats()
         return {"generation": int(row["generation"]), "held": row["owner"] is not None,
                 "acquired_at": row["acquired_at"],
-                "reconciliation_required": self.stats()["processing"] + self.stats()["failed"] > 0}
+                "reconciliation_required": counts["processing"] + counts["failed"] > 0}
+
+    def reconciliation_report(self, *, limit: int = 20) -> dict[str, Any]:
+        """Read-only offline forensic report; never grants authority to retry.
+
+        Only hot event rows are consulted, so missing evidence is inconclusive
+        (archived events and concurrent activity may change the view). Return
+        identities/counts only; do not expose stimulus contents or credentials.
+        """
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise ValueError("reconciliation limit must be 1..100")
+        items = self.db.fetchall(
+            """SELECT id,status,attempts,claimed_at FROM brain_sensory_inbox
+               WHERE status IN ('processing','failed') ORDER BY created_at,id LIMIT ?""",
+            (limit,),
+        )
+        for item in items:
+            # json_extract deliberately matches the persisted claim attempt,
+            # not text resemblance or a neighboring observation.
+            cycles = self.db.fetchall(
+                """SELECT DISTINCT correlation_id FROM brain_events
+                   WHERE event_type='observation.received'
+                   AND json_extract(payload,'$.metadata.inbox_id')=?
+                   AND json_extract(payload,'$.metadata.claim_attempt')=?
+                   AND correlation_id IS NOT NULL LIMIT 101""",
+                (item["id"], item["attempts"]),
+            )
+            item["cycle_ids"] = [row["correlation_id"] for row in cycles[:100]]
+            item["cycle_list_truncated"] = len(cycles) > 100
+            item["completion_markers"] = []
+            for cycle_id in item["cycle_ids"]:
+                count = self.db.fetchone(
+                    """SELECT count(*) AS n FROM brain_events
+                       WHERE correlation_id=? AND event_type='cycle.completed'""",
+                    (cycle_id,),
+                )
+                item["completion_markers"].append({"cycle_id": cycle_id, "count": int(count["n"])})
+            item["journal_present"] = self.get_cycle(UUID(item["id"])) is not None
+            item["safe_to_replay"] = False
+        return {"ownership": self.execution_status(), "items": items,
+                "hot_events_only": True, "consistent_snapshot": False,
+                "automatic_recovery_authorized": False}
 
     def enqueue(
         self, *, source_key: str, content: str, claim: str,

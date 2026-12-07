@@ -281,3 +281,49 @@ def test_heartbeat_ownership_and_stale_cached_belief_refresh(tmp_path, monkeypat
     assert first.heartbeat.inbox.stats()["completed"] == 3
     a.db.close()
     b.db.close()
+
+
+def test_reconciliation_report_preserves_ambiguous_completed_cycle(tmp_path):
+    path = str(tmp_path / "reconcile.sqlite")
+    db = TursoDatabase(path)
+    inbox = TursoSensoryInbox(db)
+    inbox.acquire_execution()
+    item = inbox.enqueue(source_key="fixture", content="private content", claim="claim")
+    claim = inbox.claim_next()
+    cycle = CognitiveCycle(TursoEventStore(db))
+    from brain.cycle import CognitiveStimulus
+    result = cycle.process(CognitiveStimulus(content="report", claim="claim", source_id="fixture",
+                            metadata={"inbox_id": str(item), "claim_attempt": int(claim["attempts"])}))
+    before = list(TursoEventStore(db).read_all())
+    report = inbox.reconciliation_report()
+    row = report["items"][0]
+    assert row["id"] == str(item)
+    assert row["cycle_ids"] == [str(result.cycle_id)]
+    assert row["completion_markers"] == [{"cycle_id": str(result.cycle_id), "count": 1}]
+    assert not row["journal_present"] and not row["safe_to_replay"]
+    assert report["automatic_recovery_authorized"] is False
+    assert TursoEventStore(db).read_all() == before
+    assert inbox.acquire_execution() is None
+    assert "private content" not in str(report)
+    db.close()
+
+
+def test_maintenance_window_atomic_claim_and_no_stale_takeover(tmp_path):
+    from datetime import datetime, timedelta, timezone
+    from tools.zero_cost_maintenance import _claim, _finish, _ensure_run_table
+    path = str(tmp_path / "maintenance.sqlite")
+    a, b = TursoDatabase(path), TursoDatabase(path)
+    _ensure_run_table(a)
+    now = datetime.now(timezone.utc)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        claims = list(pool.map(lambda db: _claim(db, "window", now), [a, b]))
+    assert sum(claims) == 1
+    assert not _claim(b, "window", now + timedelta(days=1))
+    with pytest.raises(RuntimeError):
+        _finish(b, "window", now + timedelta(seconds=1), "completed", {})
+    _finish(a if claims[0] else b, "window", now, "completed", {})
+    with pytest.raises(RuntimeError):
+        _finish(a, "window", now, "failed", {})
+    assert not _claim(a, "window", now + timedelta(days=2))
+    a.close()
+    b.close()
