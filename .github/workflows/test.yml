@@ -42,6 +42,8 @@ jobs:
         run: pytest -q -s tests/test_procedural_transfer.py
       - name: Verified constraint problem lifecycle benchmark
         run: pytest -q -s tests/test_verified_selection.py
+      - name: Independent published knapsack benchmark
+        run: python tools/evaluate_external_selection.py
       - name: Full test suite
         run: pytest -q
       - name: Ruff static checks
