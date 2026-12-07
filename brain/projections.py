@@ -101,6 +101,7 @@ def default_projection_engine() -> ProjectionEngine:
         state.setdefault("attributions", []).append(dict(event.payload))
 
     engine.register("belief.created", belief_created)
+    engine.register("belief.seeded", belief_created)
     engine.register("belief.updated", belief_updated)
     engine.register("memory.working_stored", working_stored)
     engine.register("memory.working_evicted", working_evicted)

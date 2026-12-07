@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import timedelta
+import time
 from threading import Lock
 from typing import Any
 from uuid import UUID
@@ -211,6 +212,26 @@ class HeartbeatService:
         return len(self._cycle._belief_cache)
 
     def tick(self, *, max_items: int = 1) -> dict[str, Any]:
+        acquire = getattr(self.inbox, "acquire_execution", None)
+        if not callable(acquire):
+            return self._tick_owned(max_items=max_items)
+        reservation = acquire()
+        if reservation is None:
+            return {"ticks": self._ticks, "processed_this_call": 0,
+                    "total_processed": self._processed, "cycles": [],
+                    "inbox": self.inbox.stats(), "execution": "blocked",
+                    "ownership": self.inbox.execution_status()}
+        # Rehydrate under exclusive ownership before any bootstrap or cycle.
+        # A failure is intentionally NOT released; partial writes require
+        # reconciliation before another writer may continue.
+        self._cycle._belief_cache.clear()
+        self._cycle.hydrate_beliefs(from_checkpoint=False)
+        self._bootstrapped = False
+        result = self._tick_owned(max_items=max_items)
+        self.inbox.release_execution(reservation)
+        return {**result, "execution": "completed", "ownership_generation": reservation[1]}
+
+    def _tick_owned(self, *, max_items: int = 1) -> dict[str, Any]:
         if not self._bootstrapped:
             self.bootstrap_mind()
         processed: list[dict[str, Any]] = []
@@ -248,6 +269,10 @@ class HeartbeatService:
         }
 
     def run_forever(self) -> None:
+        if callable(getattr(self.inbox, "acquire_execution", None)):
+            while True:
+                self.tick()
+                time.sleep(self.idle_sleep_seconds)
         self.bootstrap_mind()
         self._runner.run_forever()
 
@@ -306,6 +331,8 @@ class HeartbeatService:
             "belief_cache_size": len(self._cycle._belief_cache),
             "bootstrapped": self._bootstrapped,
         }
+        if callable(getattr(self.inbox, "execution_status", None)):
+            out["ownership"] = self.inbox.execution_status()
         try:
             out["mind"] = self._runner.mind.status()
         except Exception:

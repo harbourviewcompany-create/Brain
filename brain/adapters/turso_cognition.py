@@ -42,6 +42,42 @@ class TursoSensoryInbox:
     def _now() -> str:
         return _iso(datetime.now(timezone.utc))
 
+    def acquire_execution(self) -> tuple[str, int] | None:
+        """Acquire a durable exclusive heartbeat reservation, never steal it."""
+        owner = str(uuid4())
+        with self._transaction() as conn:
+            rows = conn.execute(
+                """UPDATE brain_cognition_owner
+                   SET owner=?,generation=generation+1,acquired_at=?
+                   WHERE singleton=1 AND owner IS NULL
+                   AND NOT EXISTS (SELECT 1 FROM brain_sensory_inbox
+                                   WHERE status IN ('processing','failed'))
+                   RETURNING generation""",
+                (owner, self._now()),
+            ).fetchall()
+        return (owner, int(rows[0][0])) if rows else None
+
+    def release_execution(self, reservation: tuple[str, int]) -> None:
+        """Only the exact clean owner may release; unresolved work blocks it."""
+        with self._transaction() as conn:
+            rows = conn.execute(
+                """UPDATE brain_cognition_owner SET owner=NULL,acquired_at=NULL
+                   WHERE singleton=1 AND owner=? AND generation=?
+                   AND NOT EXISTS (SELECT 1 FROM brain_sensory_inbox
+                                   WHERE status IN ('processing','failed'))
+                   RETURNING generation""", reservation,
+            ).fetchall()
+            if len(rows) != 1:
+                raise SensoryClaimConflict("execution release requires exact owner and reconciled queue")
+
+    def execution_status(self) -> dict[str, Any]:
+        row = self.db.fetchone("SELECT generation,owner,acquired_at FROM brain_cognition_owner WHERE singleton=1")
+        if row is None:
+            raise SensoryClaimConflict("execution ownership record unavailable")
+        return {"generation": int(row["generation"]), "held": row["owner"] is not None,
+                "acquired_at": row["acquired_at"],
+                "reconciliation_required": self.stats()["processing"] + self.stats()["failed"] > 0}
+
     def enqueue(
         self, *, source_key: str, content: str, claim: str,
         payload: dict[str, Any] | None = None,

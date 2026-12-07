@@ -166,6 +166,16 @@ CREATE TABLE IF NOT EXISTS brain_sensory_inbox (
 );
 CREATE INDEX IF NOT EXISTS brain_sensory_inbox_pending_idx
     ON brain_sensory_inbox(status, available_at, created_at, id);
+-- Exclusive bounded heartbeat ownership. No expiry-based takeover while
+-- cognitive writes and terminal state are not one atomic transaction.
+CREATE TABLE IF NOT EXISTS brain_cognition_owner (
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+    generation INTEGER NOT NULL DEFAULT 0,
+    owner TEXT,
+    acquired_at TEXT
+);
+INSERT OR IGNORE INTO brain_cognition_owner(singleton,generation) VALUES (1,0);
+
 CREATE TABLE IF NOT EXISTS brain_cognitive_cycle_journal (
     inbox_id TEXT PRIMARY KEY REFERENCES brain_sensory_inbox(id),
     cycle_id TEXT NOT NULL UNIQUE,

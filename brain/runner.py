@@ -87,7 +87,9 @@ class ContinuousCognitionRunner:
                 # never repeat an ambiguous claim. A completed row is immutable.
                 self.inbox.fail_claim(item, type(exc).__name__)
                 log.exception("durable cognitive claim failed", extra={"inbox_id": str(item["id"])})
-                return True
+                # Do not let the enclosing heartbeat release ownership or
+                # continue another cycle after ambiguous effects.
+                raise
             attempts = int(item.get("attempts") or 0)
             if attempts + 1 >= self.max_attempts:
                 self.inbox.fail(item["id"], str(exc), retry=False)

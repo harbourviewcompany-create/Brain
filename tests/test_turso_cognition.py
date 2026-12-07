@@ -212,3 +212,72 @@ def test_perceive_request_validates_explicit_belief_identity():
     assert PerceiveRequest(content="observed", claim="claim").belief_id is None
     with pytest.raises(ValidationError):
         PerceiveRequest(content="observed", claim="claim", belief_id="not-a-uuid")
+
+
+def test_durable_execution_reservation_excludes_other_connections(tmp_path):
+    path = str(tmp_path / "owner.sqlite")
+    a, b = TursoDatabase(path), TursoDatabase(path)
+    first, second = TursoSensoryInbox(a), TursoSensoryInbox(b)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        claims = list(pool.map(lambda inbox: inbox.acquire_execution(), [first, second]))
+    assert sum(claim is not None for claim in claims) == 1
+    winner = first if claims[0] else second
+    reservation = claims[0] or claims[1]
+    with pytest.raises(SensoryClaimConflict):
+        winner.release_execution((str(uuid4()), reservation[1]))
+    winner.release_execution(reservation)
+    newer = second.acquire_execution()
+    assert newer[1] > reservation[1]
+    with pytest.raises(SensoryClaimConflict):
+        first.release_execution(reservation)
+    second.release_execution(newer)
+    a.close()
+    b.close()
+
+
+def test_interrupted_owner_blocks_cold_restart_without_replay(tmp_path):
+    path = str(tmp_path / "interrupted.sqlite")
+    db = TursoDatabase(path)
+    inbox = TursoSensoryInbox(db)
+    reservation = inbox.acquire_execution()
+    inbox.enqueue(source_key="fixture", content="report", claim="claim")
+    assert inbox.claim_next()
+    db.close()
+    db = TursoDatabase(path)
+    inbox = TursoSensoryInbox(db)
+    assert inbox.acquire_execution() is None
+    assert inbox.execution_status()["held"]
+    assert inbox.execution_status()["reconciliation_required"]
+    with pytest.raises(SensoryClaimConflict):
+        inbox.release_execution(reservation)
+    db.close()
+
+
+def test_heartbeat_ownership_and_stale_cached_belief_refresh(tmp_path, monkeypatch):
+    monkeypatch.setenv("TURSO_DATABASE_URL", str(tmp_path / "shared.sqlite"))
+    monkeypatch.delenv("BRAIN_TENANT_MODE", raising=False)
+    first, second = SimpleNamespace(), SimpleNamespace()
+    a, b = configure_api_module(first), configure_api_module(second)
+    for service in (first.heartbeat, second.heartbeat):
+        service.auto_predict = False
+        service._runner.auto_predict = False
+    first.heartbeat.perceive(content="Original report", claim="Claim", source_key="a", source_reliability=.8)
+    reservation = first.heartbeat.inbox.acquire_execution()
+    before = len(a.event_store.read_all())
+    assert second.heartbeat.tick()["execution"] == "blocked"
+    assert len(a.event_store.read_all()) == before
+    first.heartbeat.inbox.release_execution(reservation)
+    target = UUID(first.heartbeat.tick()["cycles"][0]["belief_id"])
+    second.heartbeat.perceive(content="Independent opposition", claim="Not claim",
+                              source_key="b", source_reliability=.8, belief_id=target, supports=False)
+    assert second.heartbeat.tick()["execution"] == "completed"
+    first.heartbeat.perceive(content="Independent confirmation", claim="Claim",
+                             source_key="c", source_reliability=.8, belief_id=target)
+    assert first.heartbeat.tick()["execution"] == "completed"
+    # Compare to replay, not the first instance's original stale .7 cache.
+    assert first.heartbeat._cycle._belief_cache[target].confidence == pytest.approx(.6)
+    assert sum(e.event_type == "belief.seeded" for e in a.event_store.read_all()) == len(
+        {e.payload["statement"] for e in a.event_store.read_all() if e.event_type == "belief.seeded"})
+    assert first.heartbeat.inbox.stats()["completed"] == 3
+    a.db.close()
+    b.db.close()
