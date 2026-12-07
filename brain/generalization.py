@@ -1,7 +1,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
-from uuid import UUID
+from uuid import NAMESPACE_URL, UUID, uuid5
+from typing import Any, Callable
+import json
+
+from .events import BrainEvent
 
 from .domain import Edge, RewireEvent
 from .rewiring import RewiringEngine
@@ -192,3 +196,63 @@ class ProceduralTransfer:
             effort = sum(t.work if t.success else budget for t in trials)
             return (successes / len(trials), -effort / len(trials), name == fallback)
         return max(strategies, key=rank)
+
+
+class VerifiedProcedureLedger:
+    """Durable trial history using the existing event store.
+
+    The trusted composition root supplies the verifier. No default verifier,
+    no network execution, and no public mutation endpoint. A trial is a
+    completed independent evaluation, not a predicted or asserted success.
+    """
+    event_type = "epistemic.procedure_trial_verified"
+
+    def __init__(self, event_store: Any, *, verify: Callable[[StrategyExperience], bool] | None = None):
+        self.event_store = event_store
+        self.verify = verify
+
+    @staticmethod
+    def _identity(trial: StrategyExperience) -> UUID:
+        return uuid5(NAMESPACE_URL, "brain:procedure:v1:" + json.dumps(
+            [trial.domain, trial.problem_id, trial.strategy, trial.budget]))
+
+    @staticmethod
+    def _payload(trial: StrategyExperience) -> dict:
+        return {"domain": trial.domain, "problem_id": trial.problem_id,
+                "objective": trial.structure.objective, "constraint": trial.structure.constraint,
+                "features": list(trial.structure.features), "strategy": trial.strategy,
+                "success": trial.success, "work": trial.work, "budget": trial.budget,
+                "verification_ref": trial.verification_ref}
+
+    def experiences(self) -> list[StrategyExperience]:
+        records = {}
+        for event in self.event_store.read_all():
+            if event.event_type != self.event_type:
+                continue
+            row = event.payload
+            trial = StrategyExperience(row["domain"], row["problem_id"],
+                ProblemStructure(row["objective"], row["constraint"], tuple(row["features"])),
+                row["strategy"], row["success"], row["work"], row["budget"], row["verification_ref"])
+            key = self._identity(trial)
+            if event.id != key or event.aggregate_id != key:
+                raise ValueError("invalid procedure event identity")
+            if key in records and records[key] != trial:
+                raise ValueError("conflicting verified procedure history")
+            records[key] = trial
+        return list(records.values())
+
+    def record(self, trial: StrategyExperience) -> bool:
+        if self.verify is None or self.verify(trial) is not True:
+            raise PermissionError("independent procedure verification required")
+        key = self._identity(trial)
+        history = {self._identity(t): t for t in self.experiences()}
+        if key in history:
+            if history[key] != trial:
+                raise ValueError("conflicting verified trial")
+            return False
+        self.event_store.append(BrainEvent(self.event_type, "procedure_trial", key,
+                                           self._payload(trial), id=key))
+        persisted = {self._identity(t): t for t in self.experiences()}
+        if persisted.get(key) != trial:
+            raise ValueError("trial not persisted or concurrent conflict")
+        return True

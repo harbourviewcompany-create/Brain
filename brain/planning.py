@@ -224,3 +224,147 @@ def solve_route(problem: RouteProblem, strategy: str, budget: int) -> RouteResul
                 previous[neighbor] = node
                 heappush(queue, (proposed, neighbor))
     return RouteResult(None, (), scans)
+
+
+@dataclass(frozen=True, slots=True)
+class SelectionItem:
+    key: str
+    reward: int
+    cost: int = 1
+    start: int = 0
+    end: int = 1
+
+    def __post_init__(self):
+        if (not self.key or type(self.reward) is not int or self.reward < 0
+                or type(self.cost) is not int or self.cost < 1
+                or type(self.start) is not int or type(self.end) is not int or self.end <= self.start):
+            raise ValueError("invalid selection item")
+
+
+@dataclass(frozen=True, slots=True)
+class SelectionProblem:
+    """Two explicit finite optimization contracts; no implicit text equivalence."""
+    items: tuple[SelectionItem, ...]
+    constraint: str
+    capacity: int = 0
+
+    def __post_init__(self):
+        if self.constraint not in ("capacity", "nonoverlap"):
+            raise ValueError("unsupported constraint")
+        if len({item.key for item in self.items}) != len(self.items):
+            raise ValueError("duplicate item identity")
+        if self.constraint == "capacity" and (type(self.capacity) is not int or self.capacity < 0):
+            raise ValueError("nonnegative integer capacity required")
+
+
+@dataclass(frozen=True, slots=True)
+class SelectionResult:
+    selected: tuple[str, ...]
+    reward: int
+    work: int
+    complete: bool
+
+
+def selection_structure(problem: SelectionProblem):
+    from .generalization import ProblemStructure
+    if problem.constraint == "capacity":
+        # Observable bound on DP table size, not an outcome label.
+        density = "small_capacity" if problem.capacity <= len(problem.items) * 2 else "large_capacity"
+    else:
+        density = "many_overlaps" if any(
+            a.start < b.end and b.start < a.end
+            for i, a in enumerate(problem.items) for b in problem.items[i + 1:]
+        ) else "disjoint"
+    return ProblemStructure("maximum_reward", problem.constraint + "_selection", (density,))
+
+
+def solve_selection(problem: SelectionProblem, strategy: str, budget: int) -> SelectionResult:
+    """Bounded exact DP or simple feasible greedy; no implicit optimality claim.
+
+    Work counts DP transitions or greedy candidate checks. Sorting, structural
+    feature extraction, history replay and independent verification are separate
+    overhead, not included in this counter. Incomplete exact search returns no
+    asserted solution. Bounds apply to search, not process wall time.
+    """
+    from bisect import bisect_right
+
+    if strategy not in ("dynamic", "greedy") or budget < 1:
+        raise ValueError("invalid selection strategy or budget")
+    items = problem.items
+    if not items:
+        return SelectionResult((), 0, 0, True)
+    if strategy == "greedy":
+        if problem.constraint == "capacity":
+            order = sorted(items, key=lambda x: (-x.reward / x.cost, x.key))
+        else:
+            order = sorted(items, key=lambda x: (x.end, -x.reward, x.key))
+        chosen = []
+        work = used = 0
+        last_end = None
+        for item in order:
+            if work == budget:
+                return SelectionResult((), 0, work, False)
+            work += 1
+            if problem.constraint == "capacity":
+                if used + item.cost > problem.capacity:
+                    continue
+                used += item.cost
+            elif last_end is not None and item.start < last_end:
+                continue
+            last_end = item.end
+            chosen.append(item)
+        return SelectionResult(tuple(i.key for i in chosen), sum(i.reward for i in chosen), work, True)
+    if problem.constraint == "capacity":
+        # Refuse an oversized table before allocating it. Work is the number
+        # of state transitions, and the budget bounds both table and search.
+        if len(items) * (problem.capacity + 1) > budget:
+            return SelectionResult((), 0, 0, False)
+        table = [(0, ()) for _ in range(problem.capacity + 1)]
+        work = 0
+        for item in items:
+            for cap in range(problem.capacity, -1, -1):
+                work += 1
+                if cap >= item.cost:
+                    reward, chosen = table[cap - item.cost]
+                    if reward + item.reward > table[cap][0]:
+                        table[cap] = (reward + item.reward, chosen + (item.key,))
+        reward, keys = table[-1]
+        return SelectionResult(keys, reward, work, True)
+    if len(items) > budget:
+        return SelectionResult((), 0, 0, False)
+    order = sorted(items, key=lambda x: (x.end, x.start, x.key))
+    ends = [item.end for item in order]
+    table = [(0, ())]
+    for index, item in enumerate(order):
+        prior = bisect_right(ends, item.start, 0, index)
+        value, keys = table[prior]
+        candidate = (value + item.reward, keys + (item.key,))
+        table.append(candidate if candidate[0] > table[-1][0] else table[-1])
+    return SelectionResult(table[-1][1], table[-1][0], len(items), True)
+
+
+def solve_verified_selection(problem: SelectionProblem, *, domain: str, problem_id: str,
+                             budget: int, ledger, verify_result, verification_ref: str,
+                             strategy: str | None = None):
+    """One isolated represent -> recall -> solve -> verify -> learn lifecycle.
+
+    verify_result is independently supplied, returns True iff the completed
+    solution is feasible and optimal. No training label reaches selection.
+    A rejected or incomplete solution is retained as unsuccessful experience.
+    No authority for real-world action, or automatic live runtime integration.
+    """
+    from .generalization import ProceduralTransfer, StrategyExperience
+    structure = selection_structure(problem)
+    history = ledger.experiences()
+    chosen = strategy or ProceduralTransfer(history).choose(
+        structure, ("dynamic", "greedy"), fallback="dynamic", budget=budget, target_domain=domain)
+    result = solve_selection(problem, chosen, budget)
+    verified = verify_result(problem, result)
+    if type(verified) is not bool:
+        raise ValueError("independent verification must return a binary verdict")
+    if verified and not result.complete:
+        raise ValueError("incomplete solution cannot be verified as optimal")
+    trial = StrategyExperience(domain, problem_id, structure, chosen, verified,
+                               result.work, budget, verification_ref)
+    ledger.record(trial)
+    return result, trial
