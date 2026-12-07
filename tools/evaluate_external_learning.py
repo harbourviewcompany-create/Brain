@@ -17,7 +17,7 @@ from random import Random
 from statistics import mean
 from urllib.request import urlopen
 
-from brain.learning import (AdaptiveReasoningPolicy, FactualAssertion, FactualSourceLearning, IndependentResolution,
+from brain.learning import (AdaptiveReasoningPolicy, FactualAssertion, FactualSourceLearning, IndependentResolution, ReasoningExperienceLedger,
                             binary_posterior, conditional_binary_posterior)
 from brain.memory import InMemoryBrainStore
 
@@ -137,7 +137,9 @@ def score(reports, domain, frozen, cumulative, recent):
     }
 
 
-def run_case(domain, gold, votes, gold_ref, vote_ref, scenario, seed=9481):
+def run_case(domain, gold, votes, gold_ref, vote_ref, scenario, seed=9481, *, delay=0):
+    if delay < 0:
+        raise ValueError('negative outcome delay')
     rng = Random(seed)
     items = sorted(set(gold) & set(votes))
     # Explicit balanced item selection; no claim of chronological collection
@@ -165,6 +167,20 @@ def run_case(domain, gold, votes, gold_ref, vote_ref, scenario, seed=9481):
     experts = ("majority", "retrieval", "cumulative", "recent", "tempered_recent",
                "conditional", "conditional_tempered")
     policy = AdaptiveReasoningPolicy(experts)
+    policy_store = InMemoryBrainStore()
+    def resolve_strategy(item):
+        if item not in released:
+            return None
+        return IndependentResolution(item, released[item], "published_reference",
+                                     f"gold/{domain}/{item}", f"{gold_ref}#{item}")
+    ledger = ReasoningExperienceLedger(policy_store, domain=domain, experts=experts,
+                                     resolver=resolve_strategy,
+                                     allowed_verifiers=frozenset({"published_reference"}))
+    pending = []
+    def release_outcome(item, reports, truth, expert_predictions):
+        record(learner, released, domain, item, reports, truth, vote_ref)
+        policy.observe(expert_predictions, truth)
+        assert ledger.resolve(item)
     for index, item in enumerate(test):
         reports = observations(item)
         if scenario == "missing":
@@ -185,9 +201,19 @@ def run_case(domain, gold, votes, gold_ref, vote_ref, scenario, seed=9481):
         expert_predictions = {name: predictions[name] for name in experts}
         predictions["equal_blend"] = mean(expert_predictions.values())
         predictions["adaptive_blend"] = policy.predict(expert_predictions)
+        # Reconstruct the policy from its durable event contract, rather than
+        # carrying a process-local trained selector between predictions.
+        if delay:
+            predictions["durable_blend"] = ledger.forecast(item, expert_predictions,
+                origins=tuple(f"vote/{domain}/{w}/{item}" for w, _ in reports),
+                evidence_refs=tuple(f"{vote_ref}#{w}/{item}" for w, _ in reports))
+            assert abs(predictions["durable_blend"] - predictions["adaptive_blend"]) < 1e-12
+            # Explicit conservative comparator: shrink adaptive deviations
+            # toward neutral, without tuning on the evaluation outcomes.
+            predictions["conservative_blend"] = .5 + .75 * (predictions["durable_blend"] - .5)
         if not reports:
             assert all(p == .5 for p in predictions.values())
-        assert policy.resolved == index
+        assert policy.resolved == max(0, index - delay)
         truth = gold[item]
         for method, prob in predictions.items():
             results[method].append((truth, prob))
@@ -195,11 +221,23 @@ def run_case(domain, gold, votes, gold_ref, vote_ref, scenario, seed=9481):
         query_count += len(reports)
         # Prequential: only after every policy has predicted may reference
         # truth update reliability. All adaptive methods have same history.
-        record(learner, released, domain, item, reports, truth, vote_ref)
-        policy.observe(expert_predictions, truth)
+        if delay:
+            pending.append((item, reports, truth, expert_predictions))
+            if len(pending) > delay:
+                release_outcome(*pending.pop(0))
+        else:
+            record(learner, released, domain, item, reports, truth, vote_ref)
+            policy.observe(expert_predictions, truth)
+    pending_before_flush = len(pending)
+    if delay:
+        assert ledger.status()["pending_count"] == pending_before_flush
+        for entry in pending:
+            release_outcome(*entry)
+        assert ledger.status()["resolved_count"] == len(test)
     return {
         "domain": domain, "scenario": scenario, "source_items": len(items),
-        "seed": seed, "final_policy_weights": policy.weights(),
+        "seed": seed, "outcome_delay": delay, "pending_at_evaluation_end": pending_before_flush,
+        "final_policy_weights": policy.weights(),
         "training_items": 0 if scenario == "unfamiliar" else len(train),
         "evaluation_items": len(test), "reports": query_count,
         "metrics": {method: metrics(rows) for method, rows in results.items()},
@@ -218,6 +256,9 @@ def main():
         for scenario in ("stationary", "missing", "drift", "unfamiliar"):
             report = run_case(domain, gold, votes, gold_ref, vote_ref, scenario)
             print("BRAIN_EXTERNAL_BENCHMARK " + json.dumps(report, sort_keys=True), flush=True)
+        for scenario in ("missing", "drift", "unfamiliar"):
+            report = run_case(domain, gold, votes, gold_ref, vote_ref, scenario, delay=10)
+            print("BRAIN_DELAYED_BENCHMARK " + json.dumps(report, sort_keys=True), flush=True)
 
 
 if __name__ == "__main__":

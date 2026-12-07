@@ -595,3 +595,125 @@ class AdaptiveReasoningPolicy:
         for name, p in predictions.items():
             self._losses[name] = self.decay * self._losses[name] + (p - int(truth)) ** 2
         self.resolved += 1
+
+
+class ReasoningExperienceLedger:
+    """Experimental replayable procedural learning with delayed resolutions.
+
+    Predictions are immutable before outcome release. Replays use adjudication
+    arrival order, not claimed observation dates. The injected verifier must
+    authenticate the outcome and establish actual independence; ID checks
+    alone cannot do that. No public write endpoint or live runtime binding.
+    """
+    forecast_type = "epistemic.strategy_forecast"
+    resolution_type = "epistemic.strategy_resolved"
+    version = "discounted_brier_v1"
+
+    def __init__(self, event_store: Any, *, domain: str, experts: tuple[str, ...],
+                 resolver: Callable[[str], IndependentResolution | None] | None = None,
+                 allowed_verifiers: frozenset[str] = frozenset()) -> None:
+        self.event_store = event_store
+        self.domain = FactualSourceLearning._identifier(domain)
+        self.experts = tuple(experts)
+        AdaptiveReasoningPolicy(self.experts)
+        self.resolver = resolver
+        self.allowed_verifiers = allowed_verifiers
+
+    def _key(self, claim_id: str, kind: str) -> UUID:
+        claim_id = FactualSourceLearning._identifier(claim_id)
+        return uuid5(NAMESPACE_URL, "brain:strategy:" + json.dumps(
+            [self.version, self.domain, sorted(self.experts), claim_id, kind]))
+
+    def _replay(self):
+        policy = AdaptiveReasoningPolicy(self.experts)
+        forecasts: dict[str, dict[str, Any]] = {}
+        resolved: dict[str, dict[str, Any]] = {}
+        for event in self.event_store.read_all():
+            if event.event_type not in (self.forecast_type, self.resolution_type):
+                continue
+            row = event.payload
+            if (row.get("domain") != self.domain or row.get("version") != self.version
+                    or row.get("experts") != sorted(self.experts)):
+                continue
+            claim = row["claim_id"]
+            kind = "forecast" if event.event_type == self.forecast_type else "resolution"
+            if event.id != self._key(claim, kind) or event.aggregate_id != self._key(claim, "forecast"):
+                raise ValueError("invalid strategy event identity")
+            if kind == "forecast":
+                if claim in forecasts and forecasts[claim] != row:
+                    raise ValueError("conflicting strategy forecast")
+                if claim not in forecasts:
+                    policy._validate(row["predictions"])
+                    forecasts[claim] = dict(row)
+            else:
+                if claim not in forecasts:
+                    raise ValueError("resolution without prior forecast")
+                if claim in resolved:
+                    if resolved[claim] != row:
+                        raise ValueError("conflicting strategy outcome")
+                    continue
+                policy.observe(forecasts[claim]["predictions"], row["truth"])
+                resolved[claim] = dict(row)
+        return policy, forecasts, resolved
+
+    def forecast(self, claim_id: str, predictions: dict[str, float], *,
+                 origins: tuple[str, ...] = (), evidence_refs: tuple[str, ...] = ()) -> float:
+        policy, forecasts, _ = self._replay()
+        policy._validate(predictions)
+        for value in (*origins, *evidence_refs):
+            FactualSourceLearning._identifier(value)
+        identity = {"claim_id": claim_id, "domain": self.domain, "version": self.version,
+                    "experts": sorted(self.experts), "predictions": dict(predictions),
+                    "origins": sorted(set(origins)), "evidence_refs": sorted(set(evidence_refs))}
+        existing = forecasts.get(claim_id)
+        if existing is not None:
+            if any(existing[k] != v for k, v in identity.items()):
+                raise ValueError("immutable forecast conflict")
+            return float(existing["probability"])
+        row = {**identity, "probability": policy.predict(predictions),
+               "weights": policy.weights(), "resolved_before": policy.resolved}
+        key = self._key(claim_id, "forecast")
+        self.event_store.append(BrainEvent(self.forecast_type, "strategy_experience",
+                                          key, row, id=key))
+        _, persisted, _ = self._replay()
+        if persisted.get(claim_id) != row:
+            raise ValueError("forecast not persisted or concurrent conflict")
+        return float(row["probability"])
+
+    def resolve(self, claim_id: str) -> bool:
+        if self.resolver is None:
+            raise PermissionError("independent strategy resolver not configured")
+        _, forecasts, resolved = self._replay()
+        if claim_id not in forecasts:
+            raise ValueError("forecast must precede resolution")
+        result = self.resolver(claim_id)
+        if result is None:
+            return False
+        forecast = forecasts[claim_id]
+        for value in (result.claim_id, result.verifier_key, result.origin_id, result.evidence_ref):
+            FactualSourceLearning._identifier(value)
+        if (result.claim_id != claim_id or type(result.truth) is not bool
+                or result.verifier_key not in self.allowed_verifiers
+                or result.origin_id in forecast["origins"]
+                or result.evidence_ref in forecast["evidence_refs"]):
+            raise ValueError("inadmissible strategy resolution")
+        row = {"claim_id": claim_id, "domain": self.domain, "version": self.version,
+               "experts": sorted(self.experts), "truth": result.truth,
+               "verifier_key": result.verifier_key, "origin": result.origin_id,
+               "evidence_ref": result.evidence_ref}
+        if claim_id in resolved:
+            if resolved[claim_id] != row:
+                raise ValueError("conflicting strategy resolution")
+            return False
+        key = self._key(claim_id, "resolution")
+        self.event_store.append(BrainEvent(self.resolution_type, "strategy_experience",
+                                          self._key(claim_id, "forecast"), row, id=key))
+        _, _, persisted = self._replay()
+        if persisted.get(claim_id) != row:
+            raise ValueError("resolution not persisted or concurrent conflict")
+        return True
+
+    def status(self) -> dict[str, Any]:
+        policy, forecasts, resolved = self._replay()
+        return {"forecast_count": len(forecasts), "resolved_count": len(resolved),
+                "pending_count": len(forecasts) - len(resolved), "weights": policy.weights()}
