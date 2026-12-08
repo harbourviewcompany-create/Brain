@@ -5,6 +5,7 @@ on:
     paths:
       - "apps/observatory/src/**"
       - "apps/observatory/scripts/verify-observatory.mjs"
+      - "apps/observatory/scripts/browser-smoke.mjs"
       - "apps/observatory/package.json"
       - "apps/observatory/package-lock.json"
       - "apps/observatory/eslint.config.mjs"
@@ -104,7 +105,9 @@ jobs:
 
           echo "BFF boundary: unauthenticated 401, authenticated reaches proxy, allowlist enforced"
 
-          npx --yes playwright@1.55.0 install --with-deps chromium
+          npm install --no-save --package-lock=false --no-audit --no-fund playwright@1.55.0
+          npx playwright install --with-deps chromium webkit
+          node scripts/browser-smoke.mjs http://127.0.0.1:3000 /tmp/brain-operator-state.json
           npx --yes playwright@1.55.0 screenshot \
             --browser chromium \
             --viewport-size="1440,1000" \

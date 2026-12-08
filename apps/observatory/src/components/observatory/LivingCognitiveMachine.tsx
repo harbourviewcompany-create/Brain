@@ -76,13 +76,21 @@ export function LivingCognitiveMachine({ snapshot, history, scene, loading, onOp
   const [motion, setMotion] = useState<MotionMode>("auto");
 
   useEffect(() => {
-    const saved = window.localStorage.getItem("brain-observatory-motion");
-    if (saved === "auto" || saved === "reduced" || saved === "off") setMotion(saved);
+    try {
+      const saved = window.localStorage.getItem("brain-observatory-motion");
+      if (saved === "auto" || saved === "reduced" || saved === "off") setMotion(saved);
+    } catch {
+      // Private browsing or storage policy must not prevent rendering.
+    }
   }, []);
 
   const updateMotion = (next: MotionMode) => {
     setMotion(next);
-    window.localStorage.setItem("brain-observatory-motion", next);
+    try {
+      window.localStorage.setItem("brain-observatory-motion", next);
+    } catch {
+      // The in-session preference remains usable.
+    }
   };
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {

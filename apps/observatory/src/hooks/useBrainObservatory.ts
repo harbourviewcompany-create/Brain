@@ -45,7 +45,47 @@ function valueOr<T>(result: PromiseSettledResult<T>, fallback: T, label: string,
 }
 
 function listOr<T>(result: PromiseSettledResult<ListResponse<T>>, fallback: T[], label: string, errors: string[]): T[] {
-  return valueOr(result, { items: fallback }, label, errors).items ?? fallback;
+  if (result.status === "rejected") return valueOr(result, { items: fallback }, label, errors).items;
+  const rows = result.value?.items;
+  if (!Array.isArray(rows)) {
+    errors.push(`${label}: invalid list response; retained last valid observation`);
+    return fallback;
+  }
+  return checkedRows(rows, fallback, label, errors);
+}
+
+// Runtime JSON is untrusted even when TypeScript declares its shape.
+function checkedRows<T>(rows: T[], fallback: T[], label: string, errors: string[]): T[] {
+  const stringFields: Record<string, string[]> = {
+    signals: ["source_id", "created_at"], evidence: ["claim", "source_id"],
+    beliefs: ["statement", "state"], sources: ["name"], outcomes: ["created_at"],
+    "learning events": ["occurred_at", "event_type"], curiosity: ["title"],
+    opportunities: ["title"],
+  };
+  const arrayFields: Record<string, string[]> = {
+    evidence: ["belief_ids"], contradictions: ["belief_ids", "supporting_evidence_ids", "contradicting_evidence_ids"],
+    opportunities: ["belief_ids"],
+  };
+  const numericFields: Record<string, string[]> = { signals: ["attention_score"], evidence: ["reliability"] };
+  const loose = ["edges", "organism curiosity", "organism agency", "organism quarantine"].includes(label);
+  const valid = rows.every((row) => {
+    if (!row || typeof row !== "object" || Array.isArray(row)) return false;
+    const r = row as Record<string, unknown>;
+    return (loose || typeof r.id === "string") &&
+      (stringFields[label] ?? []).every((key) => typeof r[key] === "string") &&
+      (arrayFields[label] ?? []).every((key) => Array.isArray(r[key]) && (r[key] as unknown[]).every((v) => typeof v === "string")) &&
+      (numericFields[label] ?? []).every((key) => typeof r[key] === "number" && Number.isFinite(r[key]));
+  });
+  if (valid) return rows;
+  errors.push(`${label}: invalid record shape; retained last valid observation`);
+  return fallback;
+}
+
+function arrayOr<T>(result: PromiseSettledResult<T[]>, fallback: T[], label: string, errors: string[]): T[] {
+  const rows = valueOr(result, fallback, label, errors);
+  if (Array.isArray(rows)) return checkedRows(rows, fallback, label, errors);
+  errors.push(`${label}: invalid array response; retained last valid observation`);
+  return fallback;
 }
 
 function entityKey(value: unknown): string {
@@ -122,6 +162,7 @@ export function useBrainObservatory() {
 
   useEffect(() => {
     let cancelled = false;
+    let inFlight = false;
     let timeout: ReturnType<typeof setTimeout> | null = null;
 
     const clearTimer = () => {
@@ -138,6 +179,9 @@ export function useBrainObservatory() {
     };
 
     const poll = async () => {
+      if (cancelled || inFlight) return;
+      inFlight = true;
+      try {
       const previous = currentRef.current;
       const reads = await Promise.allSettled([
         getHealth(),
@@ -184,9 +228,9 @@ export function useBrainObservatory() {
         learningEvents: listOr(reads[14], previous?.learningEvents ?? [], "learning events", errors),
         organism: valueOr(reads[15], previous?.organism ?? null, "organism cockpit", errors),
         selfState: valueOr(reads[16], previous?.selfState ?? null, "organism self-state", errors),
-        organismCuriosity: valueOr(reads[17], previous?.organismCuriosity ?? [], "organism curiosity", errors),
-        agencyActions: valueOr(reads[18], previous?.agencyActions ?? [], "organism agency", errors),
-        quarantine: valueOr(reads[19], previous?.quarantine ?? [], "organism quarantine", errors),
+        organismCuriosity: arrayOr(reads[17], previous?.organismCuriosity ?? [], "organism curiosity", errors),
+        agencyActions: arrayOr(reads[18], previous?.agencyActions ?? [], "organism agency", errors),
+        quarantine: arrayOr(reads[19], previous?.quarantine ?? [], "organism quarantine", errors),
         persistence: valueOr(reads[20], previous?.persistence ?? null, "organism persistence", errors),
         errors,
       };
@@ -198,12 +242,27 @@ export function useBrainObservatory() {
       currentRef.current = next;
       setSnapshot(next);
       setHistory((existing) => {
-        if (existing.at(-1)?.signature === next.signature) return existing;
+        if (existing[existing.length - 1]?.signature === next.signature) return existing;
         return [...existing, next].slice(-MAX_SNAPSHOTS);
       });
       setLoading(false);
 
-      schedule();
+      } catch {
+        // Never replace a valid observation with fabricated data.
+        if (!cancelled) {
+          const last = currentRef.current;
+          if (last) {
+            const message = "Observation failed; retained last valid observation";
+            const degraded = { ...last, errors: [...new Set([...last.errors, message])] };
+            currentRef.current = degraded;
+            setSnapshot(degraded);
+          }
+          setLoading(false);
+        }
+      } finally {
+        inFlight = false;
+        schedule();
+      }
     };
 
     const onVisibility = () => {
