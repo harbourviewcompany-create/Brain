@@ -53,7 +53,8 @@ function displayDate(value?: string | null): string {
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 }
 
-function payloadSummary(payload: Record<string, unknown>): string {
+function payloadSummary(payload: Record<string, unknown> | null | undefined): string {
+  if (!payload) return "Recorded cognitive change";
   const candidates = [payload.rationale, payload.reason, payload.operation, payload.reward_score, payload.prediction_error];
   for (const candidate of candidates) {
     if (Array.isArray(candidate) && candidate.length) return candidate.map(String).join(" · ");

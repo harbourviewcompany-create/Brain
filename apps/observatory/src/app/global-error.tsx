@@ -8,7 +8,7 @@ export default function GlobalError({ reset }: { error: Error & { digest?: strin
           <h1>Brain Observatory could not start</h1>
           <p>The interface is unavailable. No runtime status has been verified.</p>
           <button type="button" onClick={() => reset()}>Retry interface</button>
-          <p><a href="/login">Return to operator sign-in</a></p>
+          <p><button type="button" onClick={() => { window.location.href = "/login"; }}>Return to operator sign-in</button></p>
         </main>
       </body>
     </html>

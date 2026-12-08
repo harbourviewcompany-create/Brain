@@ -66,12 +66,13 @@ function checkedRows<T>(rows: T[], fallback: T[], label: string, errors: string[
     evidence: ["belief_ids"], contradictions: ["belief_ids", "supporting_evidence_ids", "contradicting_evidence_ids"],
     opportunities: ["belief_ids"],
   };
-  const numericFields: Record<string, string[]> = { signals: ["attention_score"], evidence: ["reliability"] };
+  const numericFields: Record<string, string[]> = { signals: ["attention_score"], evidence: ["reliability"], outcomes: ["value_created"] };
   const loose = ["edges", "organism curiosity", "organism agency", "organism quarantine"].includes(label);
   const valid = rows.every((row) => {
     if (!row || typeof row !== "object" || Array.isArray(row)) return false;
     const r = row as Record<string, unknown>;
     return (loose || typeof r.id === "string") &&
+      (label !== "learning events" || Boolean(r.payload && typeof r.payload === "object" && !Array.isArray(r.payload))) &&
       (stringFields[label] ?? []).every((key) => typeof r[key] === "string") &&
       (arrayFields[label] ?? []).every((key) => Array.isArray(r[key]) && (r[key] as unknown[]).every((v) => typeof v === "string")) &&
       (numericFields[label] ?? []).every((key) => typeof r[key] === "number" && Number.isFinite(r[key]));
