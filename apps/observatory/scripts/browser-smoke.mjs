@@ -15,7 +15,9 @@ for (const [name, engine, device] of [
     const context = await browser.newContext({ ...device, baseURL, storageState });
     const page = await context.newPage();
     const exceptions = [];
-    page.on("pageerror", (error) => exceptions.push(error.message));
+    page.on("pageerror", (error) => { exceptions.push(error.message); console.error(name + ": " + error.message); });
+    page.on("crash", () => { exceptions.push("browser page crashed"); console.error(name + ": browser page crashed"); });
+    page.setDefaultTimeout(20000);
     await page.addInitScript(() => {
       for (const method of ["getItem", "setItem"]) {
         Object.defineProperty(Storage.prototype, method, {
@@ -32,9 +34,13 @@ for (const [name, engine, device] of [
     assert.ok(response?.ok(), name + ": navigation failed");
     await page.getByRole("textbox", { name: "Command the Brain" }).waitFor({ state: "visible" });
     await page.getByText("READ DEGRADATION", { exact: true }).first().waitFor({ state: "visible", timeout: 30000 });
-    await page.getByRole("button", { name: "Graph", exact: true }).click();
+    const graph = page.getByRole("button", { name: "Graph", exact: true });
+    await graph.waitFor({ state: "visible" });
+    await graph.click();
     await page.getByRole("dialog", { name: "Brain cognitive graph inspector" }).waitFor({ state: "visible" });
+    await page.locator("canvas.cognitive-field__canvas").waitFor({ state: "visible" });
     await page.getByRole("button", { name: "Close cognitive graph inspector" }).click();
+    await graph.waitFor({ state: "visible" });
     assert.deepEqual(exceptions, [], name + ": uncaught browser exceptions");
     assert.equal(await page.getByText(/Brain Observatory could not|Application error: a client-side exception/).count(), 0);
     await context.close();

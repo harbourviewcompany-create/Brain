@@ -52,7 +52,9 @@ def test_observatory_readme_matches_live_production_wiring() -> None:
 def test_observatory_pr_visual_gate_is_isolated_and_runs_session_tests() -> None:
     workflow = (ROOT / ".github" / "workflows" / "observatory-verify.yml").read_text(encoding="utf-8")
     assert "runs-on: ubuntu-24.04" in workflow
-    assert "playwright@1.55.0 install --with-deps chromium" in workflow
+    assert "playwright@1.55.0" in workflow
+    assert "playwright install --with-deps chromium webkit" in workflow
+    assert "node scripts/browser-smoke.mjs" in workflow
     assert "npm run test:session" in workflow
     assert 'BRAIN_API_URL: ""' in workflow
     assert "brain-api-live-production.up.railway.app" not in workflow
