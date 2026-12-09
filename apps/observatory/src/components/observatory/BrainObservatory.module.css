@@ -112,3 +112,8 @@
     scroll-behavior: auto !important;
   }
 }
+
+.listPanel { position:absolute; inset:58px 0 0; overflow:auto; padding:16px; color:#dce6f2; background:#080d14; }
+.listPanel li { padding:10px 0; border-bottom:1px solid #26384a; overflow-wrap:anywhere; }
+.listPanel button { min-height:44px; padding:8px; }
+@media(max-width:760px){.listPanel{top:54px}.bar{gap:6px}.bar button{min-width:48px;min-height:44px;padding:0 8px}.bar div{flex:1}.bar strong{letter-spacing:.06em}}

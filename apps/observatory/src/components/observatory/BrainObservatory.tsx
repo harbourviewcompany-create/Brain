@@ -1,7 +1,7 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Component, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { CognitionTimeline } from "@/components/observatory/CognitionTimeline";
 import { LivingCognitiveMachine } from "@/components/observatory/LivingCognitiveMachine";
 import { ThoughtInspector } from "@/components/observatory/ThoughtInspector";
@@ -27,6 +27,12 @@ const CognitiveField = dynamic(
     ),
   },
 );
+
+class GraphBoundary extends Component<{ children: ReactNode; fallback: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  render() { return this.state.failed ? this.props.fallback : this.props.children; }
+}
 
 const EMPTY_SCENE: CognitiveScene = {
   nodes: [],
@@ -90,6 +96,7 @@ const EMPTY_DIFF: FieldDiff = {
 export function BrainObservatory() {
   const { snapshot, history, loading, observationError } = useBrainObservatory();
   const [graphOpen, setGraphOpen] = useState(false);
+  const [graphListOnly, setGraphListOnly] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [scrubIndex, setScrubIndex] = useState<number | null>(null);
   const [births, setBirths] = useState<BirthMap>(() => createBirthMap());
@@ -157,7 +164,7 @@ export function BrainObservatory() {
         scene={liveScene}
         loading={loading}
         observationError={observationError}
-        onOpenGraph={() => setGraphOpen(true)}
+        onOpenGraph={() => { setGraphListOnly(false); setGraphOpen(true); }}
       />
 
       {graphOpen ? (
@@ -172,12 +179,29 @@ export function BrainObservatory() {
               <strong>COGNITIVE GRAPH</strong>
               <span>{scrubIndex === null ? "LIVE" : "OBSERVED SESSION REPLAY"}</span>
             </div>
+            <button type="button" onClick={() => setGraphListOnly((value) => !value)} aria-pressed={graphListOnly}>{graphListOnly ? "Canvas" : "List"}</button>
             <button type="button" onClick={() => setGraphOpen(false)} aria-label="Close cognitive graph inspector">
               Close
             </button>
           </header>
 
-          <div className={styles.stage}>
+          <GraphBoundary key={String(graphListOnly)} fallback={
+            <div className={styles.listPanel} role="alert">
+              <p>Graph visualization unavailable. The main Observatory remains accessible.</p>
+              <button type="button" onClick={() => setGraphListOnly(true)}>Open accessible graph list</button>
+            </div>
+          }>
+          {graphListOnly ? (
+            <div className={styles.listPanel} aria-label="Accessible cognitive graph list">
+              <h2>Observed cognitive objects</h2>
+              <p>{graphScene.nodes.length} objects and {graphScene.edges.length} relations in the current observation.</p>
+              {!graphScene.nodes.length && <p>No objects are available in this observation.</p>}
+              <ul>{graphScene.nodes.slice(0, 100).map((node) => <li key={node.id}>
+                <strong>{node.kind}: {node.label}</strong><p>{node.summary}</p>
+              </li>)}</ul>
+              {graphScene.nodes.length > 100 && <p>Showing the first 100 observed objects.</p>}
+            </div>
+          ) : <div className={styles.stage}>
             <section className={`observatory-field-shell ${styles.field}`} aria-label="Live cognitive field">
               <CognitiveField
                 scene={graphScene}
@@ -207,7 +231,8 @@ export function BrainObservatory() {
               scene={graphScene}
               onScrub={setScrubIndex}
             />
-          </div>
+          </div>}
+          </GraphBoundary>
         </section>
       ) : null}
     </>

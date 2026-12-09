@@ -126,7 +126,7 @@ export function CognitiveField({
     const container = containerRef.current;
     if (!canvas || !container) return;
     const ctx = canvas.getContext("2d");
-    if (!ctx) return;
+    if (!ctx) throw new Error("cognitive_canvas_unavailable");
 
     let frame = 0;
     let width = 1;
