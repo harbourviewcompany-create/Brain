@@ -106,7 +106,7 @@ jobs:
           echo "BFF boundary: unauthenticated 401, authenticated reaches proxy, allowlist enforced"
 
           npm install --no-save --package-lock=false --no-audit --no-fund playwright@1.55.0
-          npx playwright install --with-deps chromium webkit
+          npx playwright install --with-deps chromium webkit firefox
           node scripts/browser-smoke.mjs http://127.0.0.1:3000 /tmp/brain-operator-state.json
           npx --yes playwright@1.55.0 screenshot \
             --browser chromium \
@@ -135,10 +135,12 @@ jobs:
           test -s evidence/brain-observatory-mobile.png
           file evidence/*.png
       - name: Upload visual evidence
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: brain-observatory-visual-evidence
-          path: apps/observatory/evidence/*.png
+          path: apps/observatory/evidence/
+
           if-no-files-found: error
           retention-days: 7
       - name: Record isolated verification boundary
