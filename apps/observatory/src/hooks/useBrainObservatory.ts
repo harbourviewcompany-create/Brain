@@ -27,10 +27,11 @@ import type { ObservedGraphEdge, ObservatorySnapshot, RunnerStatus } from "@/typ
 
 const LIVE_POLL_MS = 5_000;
 const HIDDEN_POLL_MS = 20_000;
+const READ_DEADLINE_MS = 12_000;
 const MAX_SNAPSHOTS = 120;
 
-async function fetchBff<T>(path: string): Promise<T> {
-  const response = await fetch(`/api/brain${path}`, { cache: "no-store" });
+async function fetchBff<T>(path: string, signal: AbortSignal): Promise<T> {
+  const response = await fetch(`/api/brain${path}`, { cache: "no-store", signal });
   if (!response.ok) {
     const body = await response.text().catch(() => "");
     throw new Error(`${path} ${response.status}: ${body || response.statusText}`);
@@ -159,11 +160,13 @@ export function useBrainObservatory() {
   const [snapshot, setSnapshot] = useState<ObservatorySnapshot | null>(null);
   const [history, setHistory] = useState<ObservatorySnapshot[]>([]);
   const [loading, setLoading] = useState(true);
+  const [observationError, setObservationError] = useState<string | null>(null);
   const currentRef = useRef<ObservatorySnapshot | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     let inFlight = false;
+    let activeRead: AbortController | null = null;
     let timeout: ReturnType<typeof setTimeout> | null = null;
 
     const clearTimer = () => {
@@ -182,30 +185,33 @@ export function useBrainObservatory() {
     const poll = async () => {
       if (cancelled || inFlight) return;
       inFlight = true;
+      const controller = new AbortController();
+      activeRead = controller;
+      const deadline = setTimeout(() => controller.abort(), READ_DEADLINE_MS);
       try {
       const previous = currentRef.current;
       const reads = await Promise.allSettled([
-        getHealth(),
-        fetchBff<RunnerStatus>("/runner/status"),
-        listSignals(),
-        listEvidence(),
-        getWorkingMemoryObservation(),
-        listBeliefs(),
-        listPredictions(),
-        fetchBff<ListResponse<ObservedGraphEdge>>("/edges"),
-        listContradictions(),
-        listCuriosityTasks(),
-        listSources(),
-        listApprovals(),
-        listOpportunities(),
-        listOutcomes(),
-        listLearningEvents(),
-        getOrganismCockpit(),
-        getOrganismSelfState(),
-        listOrganismCuriosity(),
-        listOrganismAgencyActions(),
-        listOrganismQuarantine(),
-        getOrganismPersistenceStatus(),
+        getHealth(controller.signal),
+        fetchBff<RunnerStatus>("/runner/status", controller.signal),
+        listSignals(controller.signal),
+        listEvidence(controller.signal),
+        getWorkingMemoryObservation(controller.signal),
+        listBeliefs(controller.signal),
+        listPredictions(controller.signal),
+        fetchBff<ListResponse<ObservedGraphEdge>>("/edges", controller.signal),
+        listContradictions(controller.signal),
+        listCuriosityTasks(controller.signal),
+        listSources(controller.signal),
+        listApprovals(controller.signal),
+        listOpportunities(controller.signal),
+        listOutcomes(controller.signal),
+        listLearningEvents(controller.signal),
+        getOrganismCockpit(controller.signal),
+        getOrganismSelfState(controller.signal),
+        listOrganismCuriosity(controller.signal),
+        listOrganismAgencyActions(controller.signal),
+        listOrganismQuarantine(controller.signal),
+        getOrganismPersistenceStatus(controller.signal),
       ] as const);
 
       if (cancelled) return;
@@ -246,11 +252,13 @@ export function useBrainObservatory() {
         if (existing[existing.length - 1]?.signature === next.signature) return existing;
         return [...existing, next].slice(-MAX_SNAPSHOTS);
       });
+      setObservationError(next.health ? null : "Runtime health unavailable; observations may be incomplete.");
       setLoading(false);
 
       } catch {
         // Never replace a valid observation with fabricated data.
         if (!cancelled) {
+          setObservationError("Observation failed; no new runtime state verified.");
           const last = currentRef.current;
           if (last) {
             const message = "Observation failed; retained last valid observation";
@@ -261,6 +269,8 @@ export function useBrainObservatory() {
           setLoading(false);
         }
       } finally {
+        clearTimeout(deadline);
+        activeRead = null;
         inFlight = false;
         schedule();
       }
@@ -277,10 +287,11 @@ export function useBrainObservatory() {
 
     return () => {
       cancelled = true;
+      activeRead?.abort();
       clearTimer();
       document.removeEventListener("visibilitychange", onVisibility);
     };
   }, []);
 
-  return { snapshot, history, loading };
+  return { snapshot, history, loading, observationError };
 }

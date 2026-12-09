@@ -88,7 +88,7 @@ const EMPTY_DIFF: FieldDiff = {
 };
 
 export function BrainObservatory() {
-  const { snapshot, history, loading } = useBrainObservatory();
+  const { snapshot, history, loading, observationError } = useBrainObservatory();
   const [graphOpen, setGraphOpen] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [scrubIndex, setScrubIndex] = useState<number | null>(null);
@@ -103,8 +103,8 @@ export function BrainObservatory() {
   );
   const graphSnapshot = scrubIndex === null ? snapshot : history[scrubIndex] ?? snapshot;
   const graphScene = useMemo(
-    () => (graphSnapshot ? buildCognitiveScene(graphSnapshot) : EMPTY_SCENE),
-    [graphSnapshot],
+    () => !graphOpen ? EMPTY_SCENE : graphSnapshot === snapshot ? liveScene : graphSnapshot ? buildCognitiveScene(graphSnapshot) : EMPTY_SCENE,
+    [graphOpen, graphSnapshot, snapshot, liveScene],
   );
 
   useEffect(() => {
@@ -156,6 +156,7 @@ export function BrainObservatory() {
         history={history}
         scene={liveScene}
         loading={loading}
+        observationError={observationError}
         onOpenGraph={() => setGraphOpen(true)}
       />
 

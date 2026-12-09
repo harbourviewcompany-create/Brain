@@ -15,6 +15,7 @@ interface Props {
   history: ObservatorySnapshot[];
   scene: CognitiveScene;
   loading: boolean;
+  observationError: string | null;
   onOpenGraph: () => void;
 }
 
@@ -64,7 +65,7 @@ function payloadSummary(payload: Record<string, unknown> | null | undefined): st
   return "Recorded cognitive change";
 }
 
-export function LivingCognitiveMachine({ snapshot, history, scene, loading, onOpenGraph }: Props) {
+export function LivingCognitiveMachine({ snapshot, history, scene, loading, observationError, onOpenGraph }: Props) {
   const model = useMemo(() => buildLivingBrainModel(snapshot, scene), [snapshot, scene]);
   const [command, setCommand] = useState("");
   const [mode, setMode] = useState<BrainCommandMode>("solve");
@@ -143,12 +144,13 @@ export function LivingCognitiveMachine({ snapshot, history, scene, loading, onOp
           <div><strong>BRAIN</strong><small>LIVING COGNITIVE MACHINE</small></div>
         </div>
         <div className={styles.liveMetrics} aria-label="Live Brain status">
-          <span><small>STATE</small><b>{loading ? "SYNC" : model.state.toUpperCase()}</b></span>
+          <span><small>STATE</small><b>{loading ? "SYNC" : observationError ? "UNAVAILABLE" : model.state.toUpperCase()}</b></span>
           <span><small>CYCLES</small><b>{snapshot?.runner?.ticks ?? snapshot?.health?.heartbeat?.ticks ?? 0}</b></span>
         </div>
         <button className={styles.graphButton} type="button" onClick={onOpenGraph}>Graph</button>
       </header>
 
+      {observationError && <p role="status" style={{ padding: "8px 12px", color: "#ffbf4c" }}>{observationError}</p>}
       <section className={styles.commandIntake} aria-labelledby="command-intake-title">
         <div className={styles.conduitLabel} id="command-intake-title">COMMAND INTAKE · DURABLE PERCEPTION CONDUIT</div>
         <form onSubmit={submit} className={styles.commandForm}>
