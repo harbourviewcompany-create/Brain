@@ -60,11 +60,18 @@ if (!apiClient.includes("operator_command: true") || !apiClient.includes("comman
 }
 
 const hook = fs.readFileSync("src/hooks/useBrainObservatory.ts", "utf8");
-for (const liveRead of ["listEvidence()", "listLearningEvents()", "getWorkingMemoryObservation()"]) {
+for (const liveRead of ["listEvidence(controller.signal)", "listLearningEvents(controller.signal)", "getWorkingMemoryObservation(controller.signal)"]) {
   if (!hook.includes(liveRead)) throw new Error(`living Brain poll is missing ${liveRead}`);
 }
 if (!hook.includes("Promise.allSettled")) {
   throw new Error("partial read failures must not blank successful Observatory state");
+}
+
+if (!hook.includes("new AbortController()") || !hook.includes("controller.abort()") || !hook.includes("activeRead?.abort()")) {
+  throw new Error("live observations must be bounded and cancel on unmount");
+}
+if (!observatory.includes("GraphBoundary") || !observatory.includes("Accessible cognitive graph list")) {
+  throw new Error("graph visualization must have independent containment and an accessible alternative");
 }
 
 const livingProjection = fs.readFileSync("src/lib/living-brain.ts", "utf8");

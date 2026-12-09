@@ -50,6 +50,7 @@ jobs:
         working-directory: apps/observatory
         run: npm run build
       - name: Render desktop, tablet and mobile visual evidence
+        id: browser_evidence
         shell: bash
         working-directory: apps/observatory
         env:
@@ -135,12 +136,11 @@ jobs:
           test -s evidence/brain-observatory-mobile.png
           file evidence/*.png
       - name: Upload visual evidence
-        if: always()
+        if: always() && steps.browser_evidence.outcome != 'skipped' && steps.browser_evidence.outcome != ''
         uses: actions/upload-artifact@v4
         with:
           name: brain-observatory-visual-evidence
           path: apps/observatory/evidence/
-
           if-no-files-found: error
           retention-days: 7
       - name: Record isolated verification boundary
