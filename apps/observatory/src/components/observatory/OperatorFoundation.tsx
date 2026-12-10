@@ -1,6 +1,6 @@
 "use client";
 import Link from "next/link";
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { observe, decodeReceipt, ReadFailure, type Surface, type Observation, type Receipt } from "@/lib/operator-foundation";
 import styles from "./OperatorFoundation.module.css";
 
@@ -28,32 +28,41 @@ export function OperatorFoundation() {
   const [sessionLost, setSessionLost] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
   const sending = useRef(false);
+  // Synchronous fence: an already-running request must not repopulate a revoked session.
+  const sessionInvalid = useRef(false);
+  const invalidateSession = useCallback(() => {
+    sessionInvalid.current = true;
+    setSessionLost(true);
+    setCache({});
+    setReceipt(null);
+    setCommand("");
+  }, []);
 
   useEffect(() => {
-    if (sessionLost) return;
+    if (sessionLost || sessionInvalid.current) return;
     const controller = new AbortController();
     let active = true;
     const timer = setTimeout(() => controller.abort(), READ_MS);
     setRead({ surface, status: "loading" });
     void observe(surface, controller.signal).then((observation) => {
-      if (!active) return;
+      if (!active || sessionInvalid.current) return;
       setCache((previous) => ({ ...previous, [surface]: { observation, at: new Date().toISOString() } }));
       setRead({ surface, status: "current" });
     }).catch((error: unknown) => {
-      if (!active) return;
+      if (!active || sessionInvalid.current) return;
       const status = error instanceof ReadFailure ? error.status : null;
       setRead({ surface, status: status === 401 ? "session" : "unavailable",
         detail: status === 401 ? "Your session has expired or is not authorized." :
           status === 503 ? "The runtime or operator configuration is unavailable." :
           controller.signal.aborted ? "Observation timed out." : "The response was unavailable or invalid." });
-      if (status === 401) { setCache({}); setSessionLost(true); setReceipt(null); }
+      if (status === 401) invalidateSession();
     }).finally(() => clearTimeout(timer));
     return () => { active = false; clearTimeout(timer); controller.abort(); };
-  }, [surface, revision, sessionLost]);
+  }, [surface, revision, sessionLost, invalidateSession]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (sending.current || signingOut || sessionLost || !command.trim() || commandState === "unknown") return;
+    if (sending.current || signingOut || sessionInvalid.current || sessionLost || !command.trim() || commandState === "unknown") return;
     sending.current = true;
     setCommandState("sending");
     setReceipt(null);
@@ -66,10 +75,13 @@ export function OperatorFoundation() {
         body: JSON.stringify({ content: command.trim(), claim: command.trim(), source_key: "operator",
           metadata: { operator_command: true, command_mode: mode, ui_surface: "operator_foundation" }, process_now: false }),
       });
-      if (response.status === 401) { setCache({}); setSessionLost(true); setCommandState("rejected"); return; }
+      if (sessionInvalid.current) { setCommandState("unknown"); return; }
+      if (response.status === 401) { invalidateSession(); setCommandState("rejected"); return; }
       if ([400, 403, 422].includes(response.status)) { setCommandState("rejected"); return; }
       if (!response.ok) throw new Error("Command outcome unconfirmed");
-      setReceipt(decodeReceipt(await response.json()));
+      const acknowledgement = decodeReceipt(await response.json());
+      if (sessionInvalid.current) { setCommandState("unknown"); return; }
+      setReceipt(acknowledgement);
       setCommandState("acknowledged");
       setCommand("");
     } catch { setCommandState("unknown"); }
@@ -84,7 +96,7 @@ export function OperatorFoundation() {
     try {
       const response = await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin", redirect: "error", signal: controller.signal, cache: "no-store" });
       if (!response.ok) throw new Error("Sign-out unconfirmed");
-      setCache({});
+      invalidateSession();
       window.location.assign("/login");
     } catch { setLogoutError(true); }
     finally { clearTimeout(timer); setSigningOut(false); }
@@ -105,9 +117,9 @@ export function OperatorFoundation() {
         <form onSubmit={submit}>
           <label htmlFor="foundation-command">Command the Brain</label>
           <textarea id="foundation-command" value={command} maxLength={8000} rows={4}
-            onChange={(event) => setCommand(event.target.value)} disabled={commandState === "sending" || commandState === "unknown"} />
+            onChange={(event) => setCommand(event.target.value)} disabled={sessionLost || commandState === "sending" || commandState === "unknown"} />
           <label htmlFor="foundation-mode">Mode</label>
-          <select id="foundation-mode" value={mode} onChange={(event) => setMode(event.target.value)}>
+          <select id="foundation-mode" disabled={sessionLost || commandState === "sending"} value={mode} onChange={(event) => setMode(event.target.value)}>
             <option value="solve">Solve</option><option value="teach">Teach</option><option value="inspect">Inspect</option>
             <option value="challenge">Challenge</option><option value="build_capability">Build capability</option><option value="explain_change">Explain change</option>
           </select>
@@ -116,10 +128,10 @@ export function OperatorFoundation() {
         <div aria-live="polite">
           {commandState === "sending" && <p>Submitting; execution is not confirmed.</p>}
           {commandState === "rejected" && <p>Request rejected. No successful acknowledgement was received.</p>}
-          {receipt && <p>Runtime acknowledgement: {receipt.status}. ID: <code>{receipt.id}</code>. This is not independent proof of execution or durability.</p>}
+          {receipt && !sessionLost && <p>Runtime acknowledgement: {receipt.status}. ID: <code>{receipt.id}</code>. This is not independent proof of execution or durability.</p>}
           {commandState === "unknown" && <><p role="alert">Command outcome unknown. Do not resend until you reconcile the signal history; the runtime may have accepted it.</p>
-            <button type="button" onClick={() => { setSurface("signals"); setRevision((value) => value + 1); }}>Inspect signal history</button>
-            <button type="button" onClick={() => { setCommand(""); setCommandState("idle"); }}>Dismiss uncertainty and start a new command</button></>}
+            <button type="button" disabled={sessionLost} onClick={() => { setSurface("signals"); setRevision((value) => value + 1); }}>Inspect signal history</button>
+            <button type="button" disabled={sessionLost} onClick={() => { setCommand(""); setCommandState("idle"); }}>Dismiss uncertainty and start a new command</button></>}
         </div>
       </section>
       <section className={styles.panel} aria-labelledby="observations-heading">

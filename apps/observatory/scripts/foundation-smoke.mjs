@@ -62,11 +62,35 @@ for (const [name, engine, device, touch] of [
     await page.getByText(/Runtime acknowledgement: pending/).waitFor();
     assert.equal(writes,2);
     steps.push("validated acknowledgement, not execution");
-    await page.route("**/api/brain/evidence", route => route.fulfill({status:401,body:"{}"}));
-    await activate(page.getByRole("button",{name:"Evidence",exact:true}));
-    await page.getByRole("link",{name:"Return to sign-in"}).waitFor();
+    // Controlled response ordering: a command is in flight when an independent read revokes the session.
+    await page.unroute("**/api/brain/signals");
+    let releaseWrite;
+    const heldWrite = new Promise(resolve => { releaseWrite = resolve; });
+    await page.route("**/api/brain/signals", async route => {
+      writes++;
+      await heldWrite;
+      await route.fulfill({status:200,contentType:"application/json",body:'{"id":"late-sensitive-receipt","status":"pending"}'});
+    });
+    try {
+      await page.getByRole("textbox",{name:"Command the Brain"}).fill("In-flight synthetic command");
+      const request = page.waitForRequest(r => new URL(r.url()).pathname === "/api/brain/signals" && r.method() === "POST");
+      await activate(page.getByRole("button",{name:"Submit command"}));
+      await request;
+      await page.route("**/api/brain/evidence", route => route.fulfill({status:401,body:"{}"}));
+      await activate(page.getByRole("button",{name:"Evidence",exact:true}));
+      await page.getByRole("link",{name:"Return to sign-in"}).waitFor();
+      assert.equal(await page.getByRole("textbox",{name:"Command the Brain"}).inputValue(),"");
+      assert.equal(await page.getByRole("button",{name:"Beliefs",exact:true}).isEnabled(),false);
+      assert.equal(await page.getByRole("button",{name:"Refresh observation"}).isEnabled(),false);
+      releaseWrite();
+      await page.getByText(/Command outcome unknown/).waitFor();
+      assert.equal(await page.getByText(/late-sensitive-receipt/).count(),0);
+      assert.equal(await page.getByRole("button",{name:"Submit command"}).isEnabled(),false);
+      assert.equal(await page.getByRole("button",{name:"Inspect signal history"}).isEnabled(),false);
+      assert.equal(writes,3);
+    } finally { releaseWrite(); }
     assert.deepEqual(exceptions,[]);
-    steps.push("expired session denies access and clears cache");
+    steps.push("expired session fences late command response and clears sensitive state");
     console.log("Foundation "+name+": PASS");
   } catch(error) {
     failures.push(name+": "+String(error)); console.error(name+": "+String(error));
