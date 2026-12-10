@@ -1,0 +1,135 @@
+"use client";
+import Link from "next/link";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { observe, decodeReceipt, ReadFailure, type Surface, type Observation, type Receipt } from "@/lib/operator-foundation";
+import styles from "./OperatorFoundation.module.css";
+
+const SECTIONS: { id: Surface; name: string }[] = [
+  { id: "health", name: "Runtime" }, { id: "beliefs", name: "Beliefs" },
+  { id: "evidence", name: "Evidence" }, { id: "working-memory", name: "Memory" },
+  { id: "predictions", name: "Predictions" }, { id: "outcomes", name: "Outcomes" },
+  { id: "learning-events", name: "Learning" }, { id: "signals", name: "Signals" },
+];
+type Cached = { observation: Observation; at: string };
+type ReadState = { surface: Surface; status: "loading" | "current" | "unavailable" | "session"; detail?: string };
+const READ_MS = 12000;
+const COMMAND_MS = 15000;
+
+export function OperatorFoundation() {
+  const [surface, setSurface] = useState<Surface>("health");
+  const [revision, setRevision] = useState(0);
+  const [cache, setCache] = useState<Partial<Record<Surface, Cached>>>({});
+  const [read, setRead] = useState<ReadState>({ surface: "health", status: "loading" });
+  const [command, setCommand] = useState("");
+  const [mode, setMode] = useState("solve");
+  const [receipt, setReceipt] = useState<Receipt | null>(null);
+  const [commandState, setCommandState] = useState<"idle" | "sending" | "acknowledged" | "unknown" | "rejected">("idle");
+  const [logoutError, setLogoutError] = useState(false);
+  const sending = useRef(false);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let active = true;
+    const timer = setTimeout(() => controller.abort(), READ_MS);
+    setRead({ surface, status: "loading" });
+    void observe(surface, controller.signal).then((observation) => {
+      if (!active) return;
+      setCache((previous) => ({ ...previous, [surface]: { observation, at: new Date().toISOString() } }));
+      setRead({ surface, status: "current" });
+    }).catch((error: unknown) => {
+      if (!active) return;
+      const status = error instanceof ReadFailure ? error.status : null;
+      setRead({ surface, status: status === 401 ? "session" : "unavailable",
+        detail: status === 401 ? "Your session has expired or is not authorized." :
+          status === 503 ? "The runtime or operator configuration is unavailable." :
+          controller.signal.aborted ? "Observation timed out." : "The response was unavailable or invalid." });
+      if (status === 401) setCache({});
+    }).finally(() => clearTimeout(timer));
+    return () => { active = false; clearTimeout(timer); controller.abort(); };
+  }, [surface, revision]);
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (sending.current || !command.trim() || commandState === "unknown") return;
+    sending.current = true;
+    setCommandState("sending");
+    setReceipt(null);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), COMMAND_MS);
+    try {
+      const response = await fetch("/api/brain/signals", {
+        method: "POST", credentials: "same-origin", redirect: "error", cache: "no-store", signal: controller.signal,
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ content: command.trim(), claim: command.trim(), source_key: "operator",
+          metadata: { operator_command: true, command_mode: mode, ui_surface: "operator_foundation" }, process_now: false }),
+      });
+      if ([400, 401, 403, 422].includes(response.status)) { setCommandState("rejected"); return; }
+      if (!response.ok) throw new Error("Command outcome unconfirmed");
+      setReceipt(decodeReceipt(await response.json()));
+      setCommandState("acknowledged");
+      setCommand("");
+    } catch { setCommandState("unknown"); }
+    finally { clearTimeout(timer); sending.current = false; }
+  }
+  async function signOut() {
+    setLogoutError(false);
+    try {
+      const response = await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin", redirect: "error" });
+      if (!response.ok) throw new Error("Sign-out unconfirmed");
+      setCache({});
+      window.location.assign("/login");
+    } catch { setLogoutError(true); }
+  }
+  const current = cache[surface];
+  const status = read.surface === surface ? read.status : "loading";
+  const selected = SECTIONS.find((item) => item.id === surface);
+  const unavailable = status === "unavailable" || status === "session";
+  return (
+    <main className={styles.shell}>
+      <header className={styles.header}>
+        <div><p className={styles.kicker}>BRAIN / OPERATOR CONSOLE</p><h1>Brain Observatory</h1><p>Essential controls · observed runtime data</p></div>
+        <button type="button" onClick={signOut}>Sign out</button>
+      </header>
+      {logoutError && <p role="alert">Sign-out could not be confirmed. Try again.</p>}
+      <section className={styles.panel} aria-labelledby="command-heading">
+        <h2 id="command-heading">Command intake</h2>
+        <form onSubmit={submit}>
+          <label htmlFor="foundation-command">Command the Brain</label>
+          <textarea id="foundation-command" value={command} maxLength={8000} rows={4}
+            onChange={(event) => setCommand(event.target.value)} disabled={commandState === "sending" || commandState === "unknown"} />
+          <label htmlFor="foundation-mode">Mode</label>
+          <select id="foundation-mode" value={mode} onChange={(event) => setMode(event.target.value)}>
+            <option value="solve">Solve</option><option value="teach">Teach</option><option value="inspect">Inspect</option>
+            <option value="challenge">Challenge</option><option value="build_capability">Build capability</option><option value="explain_change">Explain change</option>
+          </select>
+          <button type="submit" disabled={!command.trim() || commandState === "sending" || commandState === "unknown" || status === "session"}>Submit command</button>
+        </form>
+        <div aria-live="polite">
+          {commandState === "sending" && <p>Submitting; execution is not confirmed.</p>}
+          {commandState === "rejected" && <p>Request rejected. No successful acknowledgement was received.</p>}
+          {receipt && <p>Runtime acknowledgement: {receipt.status}. ID: <code>{receipt.id}</code>. This is not independent proof of execution or durability.</p>}
+          {commandState === "unknown" && <><p role="alert">Command outcome unknown. Do not resend until you reconcile the signal history; the runtime may have accepted it.</p>
+            <button type="button" onClick={() => { setSurface("signals"); setRevision((value) => value + 1); }}>Inspect signal history</button>
+            <button type="button" onClick={() => { setCommand(""); setCommandState("idle"); }}>Dismiss uncertainty and start a new command</button></>}
+        </div>
+      </section>
+      <section className={styles.panel} aria-labelledby="observations-heading">
+        <h2 id="observations-heading">Runtime observations</h2>
+        <nav aria-label="Observation surfaces" className={styles.nav}>
+          {SECTIONS.map((item) => <button key={item.id} type="button" aria-pressed={surface === item.id} onClick={() => setSurface(item.id)}>{item.name}</button>)}
+        </nav>
+        <div className={styles.row}><h3>{selected?.name}</h3><button type="button" onClick={() => setRevision((value) => value + 1)} disabled={status === "loading"}>Refresh observation</button></div>
+        <p role="status">{status === "loading" ? "Loading observation" : status === "current" ? "Observation received" : read.detail}</p>
+        {status === "session" && <Link href="/login" prefetch={false}>Return to sign-in</Link>}
+        {current && status !== "session" && <div>
+          <p>{unavailable || status === "loading" ? "Previous observation · not current" : "Point-in-time observation · refresh for current data"}: <time dateTime={current.at}>{current.at}</time></p>
+          <dl>{current.observation.fields.map((f) => <div key={f.label}><dt>{f.label}</dt><dd>{f.value}</dd></div>)}</dl>
+          {current.observation.returned !== null && <p>Showing {current.observation.rows.length} of {current.observation.returned} returned records{current.observation.total !== null ? " · reported total " + current.observation.total : ""}{current.observation.truncated ? " · partial view" : ""}.</p>}
+          {current.observation.returned === 0 && <p>No records returned by this observation.</p>}
+          <ul className={styles.records}>{current.observation.rows.map((row) => <li key={row.id}><code>{row.id}</code><dl>{row.fields.map((f) => <div key={f.label}><dt>{f.label}</dt><dd>{f.value}</dd></div>)}</dl></li>)}</ul>
+        </div>}
+      </section>
+      <footer className={styles.footer}><Link href="/visualization" prefetch={false}>Open advanced cognitive visualization</Link><p>Optional subsystem. Essential controls do not depend on it.</p></footer>
+    </main>
+  );
+}

@@ -58,7 +58,7 @@ for (const [name, engine, device, touch, stress, trace, reduced] of [
       body: JSON.stringify({ items: [{ id: "malformed", claim: "missing provenance" }] }),
     }));
     mark("navigation");
-    const response = await page.goto("/", { waitUntil: "domcontentloaded" });
+    const response = await page.goto("/visualization", { waitUntil: "domcontentloaded" });
     assert.ok(response?.ok(), name + ": navigation failed");
     mark("dashboard");
     await page.getByRole("textbox", { name: "Command the Brain" }).waitFor({ state: "visible" });

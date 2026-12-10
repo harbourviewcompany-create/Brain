@@ -21,7 +21,7 @@ async function signOut() {
 export function RouteFrame({ children }: { children: React.ReactNode }) {
   const pathname = usePathname() ?? "/";
   if (pathname === "/login") return <>{children}</>;
-  if (pathname === "/") return <>{children}</>;
+  if (pathname === "/" || pathname === "/visualization") return <>{children}</>;
 
   return (
     <div className="detail-shell">

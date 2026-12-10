@@ -1,6 +1,8 @@
 import fs from "node:fs";
 
 const required = [
+  "src/components/observatory/OperatorFoundation.tsx",
+  "src/lib/operator-foundation.ts",
   "src/components/observatory/BrainObservatory.tsx",
   "src/components/observatory/BrainObservatory.module.css",
   "src/components/observatory/LivingCognitiveMachine.tsx",
@@ -116,7 +118,11 @@ if (!diagnostic.includes("proxyToBrain") || diagnostic.includes("tick(") || diag
 }
 
 const page = fs.readFileSync("src/app/page.tsx", "utf8");
-if (!page.includes("BrainObservatory")) throw new Error("root route is not the Brain Observatory");
+if (!page.includes("OperatorFoundation") || page.includes("BrainObservatory")) throw new Error("root route must be independent of advanced visualization");
+const visualizationPage = fs.readFileSync("src/app/visualization/page.tsx", "utf8");
+if (!visualizationPage.includes("BrainObservatory")) throw new Error("advanced visualization route must preserve the existing graph");
+const foundation = fs.readFileSync("src/components/observatory/OperatorFoundation.tsx", "utf8");
+if (/CognitiveField|LivingCognitiveMachine|useBrainObservatory|localStorage|requestAnimationFrame/.test(foundation)) throw new Error("essential UI must not depend on animation, storage or graph");
 
 if (!fs.existsSync("src/middleware.ts")) {
   throw new Error("src/middleware.ts is missing");
