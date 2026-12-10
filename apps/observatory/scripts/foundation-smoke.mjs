@@ -15,6 +15,7 @@ for (const [name, engine, device, touch] of [
   let browser, context, page;
   const steps = [];
   let requests = 0, writes = 0;
+  const measurements = { startupMs: null, navigationMs: [], largeObservationMs: null, recoveryMs: null, idleRequests: null, largeReturned: null, largeRendered: null };
   try {
     browser = await engine.launch();
     context = await browser.newContext({ ...device, baseURL, storageState, reducedMotion: "no-preference" });
@@ -28,10 +29,12 @@ for (const [name, engine, device, touch] of [
     await page.addInitScript(() => {
       for (const method of ["getItem", "setItem"]) Object.defineProperty(Storage.prototype, method, { configurable:true, value(){ throw new DOMException("Storage blocked", "SecurityError"); } });
     });
+    const startupStart = performance.now();
     const res = await page.goto("/", { waitUntil: "domcontentloaded" });
     assert.ok(res?.ok());
     await page.getByRole("heading", { name:"Brain Observatory", exact:true }).waitFor();
     await page.getByText("Observation received", {exact:true}).waitFor();
+    measurements.startupMs = Math.round(performance.now() - startupStart);
     assert.equal(await page.locator("canvas").count(),0);
     assert.equal(requests,1,"foundation startup should request one runtime surface");
     steps.push("real authenticated health; one read");
@@ -46,6 +49,54 @@ for (const [name, engine, device, touch] of [
     await activate(page.getByRole("button",{name:"Refresh observation"}));
     await page.getByText("Observation received",{exact:true}).waitFor();
     steps.push("read recovery");
+
+    // A deterministic large response checks the actual DOM bound, not just the decoder.
+    const large = Array.from({length:1000}, (_, i) => ({
+      id:"benchmark-belief-"+i, statement:"Synthetic bounded record "+i, confidence:0.5, state:"hypothesis"
+    }));
+    await page.route("**/api/brain/beliefs", route => route.fulfill({status:200,contentType:"application/json",body:JSON.stringify({items:large,total:1000})}));
+    let started = performance.now();
+    await activate(page.getByRole("button",{name:"Refresh observation"}));
+    await page.getByText("Showing 50 of 1000 returned records · reported total 1000 · partial view.",{exact:true}).waitFor();
+    measurements.largeObservationMs = Math.round(performance.now() - started);
+    measurements.largeReturned = large.length;
+    measurements.largeRendered = await page.getByText(/^benchmark-belief-\d+$/).count();
+    assert.equal(measurements.largeRendered,50);
+    await page.unroute("**/api/brain/beliefs");
+    steps.push("1000 returned records, exactly 50 rendered with truncation disclosed");
+
+    // A transport interruption must leave the last valid observation intact and permit manual recovery.
+    await page.route("**/api/brain/beliefs", route => route.abort("failed"));
+    await activate(page.getByRole("button",{name:"Refresh observation"}));
+    await page.getByText("The response was unavailable or invalid.",{exact:true}).waitFor();
+    await page.getByText(/Previous observation · not current/).waitFor();
+    assert.equal(await page.getByText(/^benchmark-belief-\d+$/).count(),50);
+    await page.unroute("**/api/brain/beliefs");
+    started = performance.now();
+    await activate(page.getByRole("button",{name:"Refresh observation"}));
+    await page.getByText("Observation received",{exact:true}).waitFor();
+    measurements.recoveryMs = Math.round(performance.now() - started);
+    assert.equal(await page.getByText(/^benchmark-belief-\d+$/).count(),0);
+    steps.push("interrupted transport retains cached observation; explicit refresh recovers");
+
+    // Keep the real authenticated fixture for repeated navigation; exactly one read per action.
+    const beforeNavigation = requests;
+    for (let i=0;i<12;i++) {
+      started = performance.now();
+      await activate(page.getByRole("button",{name:i%2===0?"Runtime":"Beliefs",exact:true}));
+      await page.getByText("Observation received",{exact:true}).waitFor();
+      // Confirm the newly selected surface, not the prior surface's status.
+      if(i%2===0) await page.getByText("Reported runtime status",{exact:true}).waitFor();
+      else await page.getByText(/^Showing \d+ of \d+ returned records/).waitFor();
+      measurements.navigationMs.push(Math.round(performance.now()-started));
+    }
+    assert.equal(requests-beforeNavigation,12,"one read for each of 12 surface transitions");
+    const beforeIdle = requests;
+    // Fixed observation window is a measurement, not a readiness wait.
+    await new Promise(resolve => setTimeout(resolve,2000));
+    measurements.idleRequests = requests-beforeIdle;
+    assert.equal(measurements.idleRequests,0,"manual foundation must not poll in idle window");
+    steps.push("12 real surface transitions; no idle reads during 2s observation window");
     // Intercept writes only in the test: no real cognitive mutation even in the fixture.
     await page.route("**/api/brain/signals", route => { writes++; return route.fulfill({status:502,contentType:"application/json",body:"{}"}); });
     await page.getByRole("textbox",{name:"Command the Brain"}).fill("Synthetic command");
@@ -96,7 +147,7 @@ for (const [name, engine, device, touch] of [
     failures.push(name+": "+String(error)); console.error(name+": "+String(error));
     if(page&&!page.isClosed()) await page.screenshot({path:"evidence/foundation-"+name+"-failure.png",timeout:5000}).catch(()=>{});
   } finally {
-    await writeFile("evidence/foundation-"+name+".json",JSON.stringify({steps,requests,writes,exceptions},null,2));
+    await writeFile("evidence/foundation-"+name+".json",JSON.stringify({steps,requests,writes,exceptions,measurements},null,2));
     if(context) { await context.tracing.stop({path:"evidence/foundation-"+name+"-trace.zip"}).catch(()=>{}); await context.close().catch(()=>{}); }
     if(browser) await browser.close().catch(()=>{});
   }
