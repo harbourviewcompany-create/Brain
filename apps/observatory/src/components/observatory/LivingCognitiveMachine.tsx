@@ -332,7 +332,7 @@ export function LivingCognitiveMachine({ snapshot, history, scene, loading, obse
 
       <footer className={styles.footer}>
         <span>Observed {snapshot ? displayDate(snapshot.capturedAt) : "not yet"}</span>
-        <label>Motion <select value={motion} onChange={(event) => updateMotion(event.target.value as MotionMode)}><option value="auto">Auto</option><option value="reduced">Reduced</option><option value="off">Off</option></select></label>
+        <label>Motion (static on touch and narrow screens) <select value={motion} onChange={(event) => updateMotion(event.target.value as MotionMode)}><option value="auto">Auto</option><option value="reduced">Reduced</option><option value="off">Off</option></select></label>
       </footer>
     </div>
   );

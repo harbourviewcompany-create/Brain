@@ -117,3 +117,8 @@
 .listPanel li { padding:10px 0; border-bottom:1px solid #26384a; overflow-wrap:anywhere; }
 .listPanel button { min-height:44px; padding:8px; }
 @media(max-width:760px){.listPanel{top:54px}.bar{gap:6px}.bar button{min-width:48px;min-height:44px;padding:0 8px}.bar div{flex:1}.bar strong{letter-spacing:.06em}}
+
+@media (max-width:760px), (pointer:coarse) {
+ .overlay *, .overlay *::before, .overlay *::after { animation:none!important; transition:none!important; scroll-behavior:auto!important; }
+ .overlay .bar, .overlay :global(.thought-inspector), .overlay :global(.cognition-timeline) { -webkit-backdrop-filter:none; backdrop-filter:none; }
+}

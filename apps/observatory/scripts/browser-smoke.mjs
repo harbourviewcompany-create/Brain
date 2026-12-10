@@ -83,6 +83,11 @@ for (const [name, engine, device, touch, stress, trace, reduced] of [
       return samples;
     });
     await writeFile("evidence/" + name + "-geometry.json", JSON.stringify(geometry, null, 2));
+    if (touch) {
+      const motion = await page.locator('[data-state]').first().evaluate(el =>
+        [...el.querySelectorAll("*")].filter(node => getComputedStyle(node).animationName !== "none").length);
+      assert.equal(motion, 0, name + ": touch rendering must not run ornamental CSS animations");
+    }
     mark("graph-open");
     if (touch) await graph.tap(); else await graph.click();
     const dialog = page.getByRole("dialog", { name: "Brain cognitive graph inspector" });
