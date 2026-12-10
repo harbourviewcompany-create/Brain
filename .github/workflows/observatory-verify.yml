@@ -108,7 +108,7 @@ jobs:
 
           npm install --no-save --package-lock=false --no-audit --no-fund playwright@1.55.0
           npx playwright install --with-deps chromium webkit firefox
-          node scripts/browser-smoke.mjs http://127.0.0.1:3000 /tmp/brain-operator-state.json
+          DEBUG=pw:browser node scripts/browser-smoke.mjs http://127.0.0.1:3000 /tmp/brain-operator-state.json
           npx --yes playwright@1.55.0 screenshot \
             --browser chromium \
             --viewport-size="1440,1000" \
