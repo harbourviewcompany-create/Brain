@@ -5,6 +5,9 @@ on:
     paths:
       - "apps/observatory/src/**"
       - "apps/observatory/scripts/verify-observatory.mjs"
+      - "apps/observatory/scripts/browser-smoke.mjs"
+      - "apps/observatory/scripts/foundation-smoke.mjs"
+      - "apps/observatory/scripts/test-foundation.mjs"
       - "apps/observatory/package.json"
       - "apps/observatory/package-lock.json"
       - "apps/observatory/eslint.config.mjs"
@@ -20,10 +23,13 @@ permissions:
 
 jobs:
   verify:
-    runs-on: ubuntu-latest
+    # Playwright 1.55 browser binaries support Ubuntu 24.04, not 26.04.
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -39,16 +45,26 @@ jobs:
       - name: Observatory structural tests
         working-directory: apps/observatory
         run: npm run test:observatory
+      - name: Foundation contract tests
+        working-directory: apps/observatory
+        run: npm run test:foundation
+      - name: Operator and scheduler authorization tests
+        working-directory: apps/observatory
+        run: npm run test:session
       - name: Production build
         working-directory: apps/observatory
         run: npm run build
       - name: Render desktop, tablet and mobile visual evidence
+        id: browser_evidence
         shell: bash
         working-directory: apps/observatory
         env:
-          BRAIN_API_URL: https://brain-api-live-production.up.railway.app
+          # No production upstream: local visual fixture, not a live certification.
+          BRAIN_RUNTIME_MODE: sovereign_fixture
+          BRAIN_API_URL: ""
+          BRAIN_API_ALLOWED_HOSTS: ""
           BRAIN_API_KEY: ci-visual-evidence-proxy
-          # Optional gate ON in CI so we still exercise session login when secrets exist.
+          # Exercise the mandatory operator gate with synthetic credentials.
           OBSERVATORY_ACCESS_KEY: ci-visual-evidence-operator-key
           OBSERVATORY_SESSION_SECRET: ci-visual-evidence-session-secret
         run: |
@@ -82,14 +98,39 @@ jobs:
           cookie=$(node -e "console.log(JSON.parse(require('fs').readFileSync('/tmp/brain-operator-state.json','utf8')).cookies[0].value)")
 
           code=$(curl -s -o /dev/null -w '%{http_code}' -b "brain_operator=$cookie" http://127.0.0.1:3000/api/brain/health)
-          test "$code" != "401" || { echo "authenticated BFF still returned 401"; exit 1; }
+          test "$code" = "200" || { echo "authenticated fixture health returned $code"; exit 1; }
+          before=$(curl -fsS -b "brain_operator=$cookie" http://127.0.0.1:3000/api/brain/health | node -pe 'JSON.parse(require("fs").readFileSync(0,"utf8")).heartbeat.ticks')
+          curl -fsS -b "brain_operator=$cookie" http://127.0.0.1:3000/api/brain-status >/dev/null
+          after=$(curl -fsS -b "brain_operator=$cookie" http://127.0.0.1:3000/api/brain/health | node -pe 'JSON.parse(require("fs").readFileSync(0,"utf8")).heartbeat.ticks')
+          test "$before" = "$after" || { echo "read-only diagnostic advanced cognition"; exit 1; }
+          code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/api/cron/think)
+          test "$code" = "503" || { echo "unconfigured scheduler returned $code"; exit 1; }
 
           body=$(curl -s -b "brain_operator=$cookie" http://127.0.0.1:3000/api/brain/not-an-allowed-path)
           echo "$body" | grep -q 'path_not_allowed' || { echo "allowlist did not reject an unlisted path: $body"; exit 1; }
 
-          echo "BFF boundary: unauthenticated 401, authenticated reaches proxy, allowlist enforced"
+          # Denied mutation requests must not reach the fixture runtime.
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -b "brain_operator=$cookie" -H 'Origin: https://untrusted.example' -H 'Content-Type: application/json' -d '{"content":"must not execute"}' http://127.0.0.1:3000/api/brain/signals)
+          test "$code" = "403"
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -b "brain_operator=$cookie" -H 'Content-Type: application/json' -d '{"content":"must not execute"}' http://127.0.0.1:3000/api/brain/signals)
+          test "$code" = "403"
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Origin: https://untrusted.example' -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:3000/api/auth/login)
+          test "$code" = "403"
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Origin: https://untrusted.example' http://127.0.0.1:3000/api/auth/logout)
+          test "$code" = "403"
+          code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/api/brain-status)
+          test "$code" = "401"
+          echo "BFF boundary: unauthenticated 401, authenticated reaches proxy, allowlist and mutation origin enforced"
 
-          npx --yes playwright@1.55.0 install --with-deps chromium
+          npm install --no-save --package-lock=false --no-audit --no-fund playwright@1.55.0
+          npx playwright install --with-deps chromium webkit firefox
+          # Both independent suites must run even if one fails.
+          foundation_status=0
+          advanced_status=0
+          node scripts/foundation-smoke.mjs http://127.0.0.1:3000 /tmp/brain-operator-state.json || foundation_status=$?
+          DEBUG=pw:browser node scripts/browser-smoke.mjs http://127.0.0.1:3000 /tmp/brain-operator-state.json || advanced_status=$?
+          test "$foundation_status" = "0"
+          test "$advanced_status" = "0"
           npx --yes playwright@1.55.0 screenshot \
             --browser chromium \
             --viewport-size="1440,1000" \
@@ -117,74 +158,17 @@ jobs:
           test -s evidence/brain-observatory-mobile.png
           file evidence/*.png
       - name: Upload visual evidence
+        if: always() && steps.browser_evidence.outcome != 'skipped' && steps.browser_evidence.outcome != ''
         uses: actions/upload-artifact@v4
         with:
           name: brain-observatory-visual-evidence
-          path: apps/observatory/evidence/*.png
+          path: apps/observatory/evidence/
           if-no-files-found: error
           retention-days: 7
-      - name: Existing production BFF diagnostic
-        id: production_baseline
-        continue-on-error: true
-        shell: bash
-        run: |
-          set -euo pipefail
-          # PR builds cannot require an already-deployed production backend to
-          # contain the code being proposed by the PR. This remains a visible
-          # diagnostic here. The hard production release assertion lives in
-          # `.github/workflows/postdeploy-observatory-audit.yml`, which fails on
-          # an unhealthy BFF, `/signals`, Railway auth, or live browser errors.
-          # Bound every diagnostic request so an unhealthy live service cannot
-          # consume the PR job's full timeout while still preserving visibility.
-          base="https://brain-seven-puce.vercel.app/api/brain"
-          health_code="$(curl --connect-timeout 3 --max-time 10 --retry 1 --retry-all-errors --retry-delay 1 --retry-max-time 12 --silent --show-error \
-            -o /tmp/health.json -w "%{http_code}" "$base/health" || true)"
-          signals_code="$(curl --connect-timeout 3 --max-time 10 --retry 1 --retry-all-errors --retry-delay 1 --retry-max-time 12 --silent --show-error \
-            -o /tmp/signals.json -w "%{http_code}" "$base/signals" || true)"
-          organism_code="$(curl --connect-timeout 3 --max-time 10 --retry 1 --retry-all-errors --retry-delay 1 --retry-max-time 12 --silent --show-error \
-            -o /tmp/organism.json -w "%{http_code}" "$base/organism/cockpit" || true)"
-          node - <<NODE
-          const fs = require('fs');
-          const healthCode = "${health_code}";
-          let health = { status: null, version: null, database: null, persistence: null, heartbeat: null };
-          if (healthCode === '200') {
-            health = JSON.parse(fs.readFileSync('/tmp/health.json','utf8'));
-            if (health.status !== 'ok') throw new Error(\`health status \${health.status}\`);
-          } else if (healthCode !== '401' && healthCode !== '503') {
-            throw new Error(\`unexpected health status \${healthCode}\`);
-          }
-
-          const signalsCode = "${signals_code}";
-          let signalsCount = null;
-          if (signalsCode === '200') {
-            const signals = JSON.parse(fs.readFileSync('/tmp/signals.json','utf8'));
-            if (!Array.isArray(signals.items)) throw new Error('signals.items missing');
-            signalsCount = signals.items.length;
-          } else if (signalsCode !== '401' && signalsCode !== '404' && signalsCode !== '503') {
-            throw new Error(\`unexpected signals status \${signalsCode}\`);
-          }
-
-          const organismCode = "${organism_code}";
-          let organismKeys = [];
-          if (organismCode === '200') {
-            const organism = JSON.parse(fs.readFileSync('/tmp/organism.json','utf8'));
-            if (!organism || typeof organism !== 'object') throw new Error('organism payload missing');
-            organismKeys = Object.keys(organism).sort();
-          } else if (organismCode !== '404' && organismCode !== '401' && organismCode !== '503') {
-            throw new Error(\`unexpected organism cockpit status \${organismCode}\`);
-          }
-
-          console.log(JSON.stringify({
-            health: { code: healthCode, status: health.status, version: health.version, database: health.database, persistence: health.persistence, heartbeat: health.heartbeat },
-            signals: { status: signalsCode, count: signalsCount },
-            organism: { status: organismCode, keys: organismKeys }
-          }, null, 2));
-          NODE
-      - name: Record production baseline diagnostic
+      - name: Record isolated verification boundary
         if: always()
         shell: bash
         run: |
-          echo "### Existing production baseline" >> "$GITHUB_STEP_SUMMARY"
+          echo "### Isolated Observatory verification" >> "$GITHUB_STEP_SUMMARY"
           echo "PR verification: ${{ job.status }}" >> "$GITHUB_STEP_SUMMARY"
-          echo "Production diagnostic outcome: ${{ steps.production_baseline.outcome }}" >> "$GITHUB_STEP_SUMMARY"
-          echo "Hard production verification remains Postdeploy Observatory Audit after deployment." >> "$GITHUB_STEP_SUMMARY"
+          echo "Local fixture only. Production diagnostic deferred to separately authorized manual verification." >> "$GITHUB_STEP_SUMMARY"

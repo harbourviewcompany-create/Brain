@@ -47,3 +47,19 @@ def test_observatory_readme_matches_live_production_wiring() -> None:
     assert "Root Directory `apps/observatory`" in readme
     assert "https://brain-api-live-production.up.railway.app" in readme
     assert "project currently builds from the repository root" not in readme
+
+
+def test_observatory_pr_visual_gate_is_isolated_and_runs_session_tests() -> None:
+    workflow = (ROOT / ".github" / "workflows" / "observatory-verify.yml").read_text(encoding="utf-8")
+    assert "runs-on: ubuntu-24.04" in workflow
+    assert "playwright@1.55.0" in workflow
+    assert "playwright install --with-deps chromium webkit firefox" in workflow
+    assert "if: always()" in workflow
+    assert "path: apps/observatory/evidence/" in workflow
+    assert "node scripts/browser-smoke.mjs" in workflow
+    assert "npm run test:session" in workflow
+    assert 'BRAIN_API_URL: ""' in workflow
+    assert "brain-api-live-production.up.railway.app" not in workflow
+    assert "https://brain-seven-puce.vercel.app/api/brain" not in workflow
+    for viewport in ("1440,1000", "1024,1366", "390,844"):
+        assert viewport in workflow

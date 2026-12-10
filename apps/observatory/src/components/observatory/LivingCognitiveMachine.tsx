@@ -15,6 +15,7 @@ interface Props {
   history: ObservatorySnapshot[];
   scene: CognitiveScene;
   loading: boolean;
+  observationError: string | null;
   onOpenGraph: () => void;
 }
 
@@ -53,7 +54,8 @@ function displayDate(value?: string | null): string {
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 }
 
-function payloadSummary(payload: Record<string, unknown>): string {
+function payloadSummary(payload: Record<string, unknown> | null | undefined): string {
+  if (!payload) return "Recorded cognitive change";
   const candidates = [payload.rationale, payload.reason, payload.operation, payload.reward_score, payload.prediction_error];
   for (const candidate of candidates) {
     if (Array.isArray(candidate) && candidate.length) return candidate.map(String).join(" · ");
@@ -63,7 +65,7 @@ function payloadSummary(payload: Record<string, unknown>): string {
   return "Recorded cognitive change";
 }
 
-export function LivingCognitiveMachine({ snapshot, history, scene, loading, onOpenGraph }: Props) {
+export function LivingCognitiveMachine({ snapshot, history, scene, loading, observationError, onOpenGraph }: Props) {
   const model = useMemo(() => buildLivingBrainModel(snapshot, scene), [snapshot, scene]);
   const [command, setCommand] = useState("");
   const [mode, setMode] = useState<BrainCommandMode>("solve");
@@ -76,13 +78,21 @@ export function LivingCognitiveMachine({ snapshot, history, scene, loading, onOp
   const [motion, setMotion] = useState<MotionMode>("auto");
 
   useEffect(() => {
-    const saved = window.localStorage.getItem("brain-observatory-motion");
-    if (saved === "auto" || saved === "reduced" || saved === "off") setMotion(saved);
+    try {
+      const saved = window.localStorage.getItem("brain-observatory-motion");
+      if (saved === "auto" || saved === "reduced" || saved === "off") setMotion(saved);
+    } catch {
+      // Private browsing or storage policy must not prevent rendering.
+    }
   }, []);
 
   const updateMotion = (next: MotionMode) => {
     setMotion(next);
-    window.localStorage.setItem("brain-observatory-motion", next);
+    try {
+      window.localStorage.setItem("brain-observatory-motion", next);
+    } catch {
+      // The in-session preference remains usable.
+    }
   };
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
@@ -134,12 +144,13 @@ export function LivingCognitiveMachine({ snapshot, history, scene, loading, onOp
           <div><strong>BRAIN</strong><small>LIVING COGNITIVE MACHINE</small></div>
         </div>
         <div className={styles.liveMetrics} aria-label="Live Brain status">
-          <span><small>STATE</small><b>{loading ? "SYNC" : model.state.toUpperCase()}</b></span>
+          <span><small>STATE</small><b>{loading ? "SYNC" : observationError ? "UNAVAILABLE" : model.state.toUpperCase()}</b></span>
           <span><small>CYCLES</small><b>{snapshot?.runner?.ticks ?? snapshot?.health?.heartbeat?.ticks ?? 0}</b></span>
         </div>
         <button className={styles.graphButton} type="button" onClick={onOpenGraph}>Graph</button>
       </header>
 
+      {observationError && <p role="status" style={{ padding: "8px 12px", color: "#ffbf4c" }}>{observationError}</p>}
       <section className={styles.commandIntake} aria-labelledby="command-intake-title">
         <div className={styles.conduitLabel} id="command-intake-title">COMMAND INTAKE · DURABLE PERCEPTION CONDUIT</div>
         <form onSubmit={submit} className={styles.commandForm}>
@@ -321,7 +332,7 @@ export function LivingCognitiveMachine({ snapshot, history, scene, loading, onOp
 
       <footer className={styles.footer}>
         <span>Observed {snapshot ? displayDate(snapshot.capturedAt) : "not yet"}</span>
-        <label>Motion <select value={motion} onChange={(event) => updateMotion(event.target.value as MotionMode)}><option value="auto">Auto</option><option value="reduced">Reduced</option><option value="off">Off</option></select></label>
+        <label>Motion (static on touch and narrow screens) <select value={motion} onChange={(event) => updateMotion(event.target.value as MotionMode)}><option value="auto">Auto</option><option value="reduced">Reduced</option><option value="off">Off</option></select></label>
       </footer>
     </div>
   );

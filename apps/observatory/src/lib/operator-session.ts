@@ -1,11 +1,7 @@
 /**
  * Operator session signing for the Observatory.
  *
- * Optional gate: when OBSERVATORY_ACCESS_KEY and OBSERVATORY_SESSION_SECRET are
- * both set, middleware requires a short-lived signed cookie before UI/BFF use.
- * When either is missing, middleware leaves the app open; the server-side Brain
- * API key still never reaches the browser, and Railway remains the upstream auth
- * boundary.
+ * Missing or incomplete operator credentials deny protected requests.
  *
  * Uses Web Crypto only, so the same code runs in the Edge middleware runtime and
  * in Node route handlers.
@@ -26,8 +22,7 @@ export type SessionConfig = {
 
 /**
  * Read the operator-auth configuration. Returns null when either half is
- * missing. Callers must treat null as "operator gate disabled / open access",
- * not as "refuse every request".
+ * missing. Protected callers must fail closed.
  */
 export function operatorSessionConfig(): SessionConfig | null {
   const accessKey = (process.env.OBSERVATORY_ACCESS_KEY || "").trim();
@@ -119,4 +114,70 @@ export function sessionCookieOptions(maxAge: number) {
     path: "/",
     maxAge,
   };
+}
+
+/** HTTP status for protected operator access, including configuration failures. */
+export async function operatorAuthorizationStatus(
+  config: SessionConfig | null, cookie: string | undefined,
+): Promise<200 | 401 | 503> {
+  if (!config) return 503;
+  return await verifySession(config, cookie) ? 200 : 401;
+}
+
+/** A scheduler must present its configured bearer secret; absence is not permission. */
+export function cronAuthorizationStatus(
+  secret: string | undefined, authorization: string | null,
+): 200 | 401 | 503 {
+  const configured = (secret || "").trim();
+  if (!configured) return 503;
+  return timingSafeEqual(authorization || "", `Bearer ${configured}`) ? 200 : 401;
+}
+
+
+/** Independent route authorization; middleware is not the sole security boundary. */
+export function readOperatorCookie(headers: Headers): string | undefined {
+  const matches = (headers.get("cookie") || "").split(";").map(part => part.trim())
+    .filter(part => part.startsWith(OPERATOR_COOKIE + "="));
+  return matches.length === 1 ? matches[0].slice(OPERATOR_COOKIE.length + 1) : undefined;
+}
+
+export async function authorizeOperatorRequest(request: Request): Promise<Response | null> {
+  const status = await operatorAuthorizationStatus(operatorSessionConfig(), readOperatorCookie(request.headers));
+  if (status === 200) return null;
+  return Response.json({ detail: status === 503 ? "operator_auth_not_configured" : "operator_session_required" },
+    { status, headers: { "cache-control": "no-store" } });
+}
+
+/** Explicit origin configuration, never trust a forwarded Host to select trusted origins.
+ * Loopback is permitted only inside the isolated, non-production fixture.
+ */
+export function mutationOriginStatus(headers: Headers, env: Record<string, string | undefined>): 200 | 403 | 503 {
+  const origins = new Set<string>();
+  for (const value of (env.OBSERVATORY_ALLOWED_ORIGINS || "").split(",")) {
+    const raw = value.trim();
+    if (!raw) continue;
+    try {
+      const url = new URL(raw);
+      if (url.protocol !== "https:" || url.origin !== raw) return 503;
+      origins.add(raw);
+    } catch { return 503; }
+  }
+  if (env.BRAIN_RUNTIME_MODE === "sovereign_fixture" && env.VERCEL_ENV !== "production" &&
+      !env.VERCEL && !env.DATABASE_URL && !env.BLOB_READ_WRITE_TOKEN) origins.add("http://127.0.0.1:3000");
+  if (!origins.size) return 503;
+  const origin = headers.get("origin");
+  const site = headers.get("sec-fetch-site");
+  if (!origin || !origins.has(origin) || (site !== null && site !== "same-origin")) return 403;
+  return 200;
+}
+export function authorizeMutationOrigin(request: Request): Response | null {
+  const status = mutationOriginStatus(request.headers, process.env);
+  return status === 200 ? null : Response.json({ detail: status === 503 ? "operator_origin_not_configured" : "operator_origin_rejected" },
+    { status, headers: { "cache-control": "no-store" } });
+}
+
+/** Only unambiguous path segments may be forwarded to the runtime. */
+export function safeRuntimeSegments(segments: string[]): boolean {
+  return segments.length > 0 && segments.length <= 12 &&
+    segments.every(segment => /^[A-Za-z0-9][A-Za-z0-9_.-]{0,255}$/.test(segment) && segment !== "." && segment !== "..");
 }

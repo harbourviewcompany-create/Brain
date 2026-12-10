@@ -1,6 +1,8 @@
 import fs from "node:fs";
 
 const required = [
+  "src/components/observatory/OperatorFoundation.tsx",
+  "src/lib/operator-foundation.ts",
   "src/components/observatory/BrainObservatory.tsx",
   "src/components/observatory/BrainObservatory.module.css",
   "src/components/observatory/LivingCognitiveMachine.tsx",
@@ -60,11 +62,18 @@ if (!apiClient.includes("operator_command: true") || !apiClient.includes("comman
 }
 
 const hook = fs.readFileSync("src/hooks/useBrainObservatory.ts", "utf8");
-for (const liveRead of ["listEvidence()", "listLearningEvents()", "getWorkingMemoryObservation()"]) {
+for (const liveRead of ["listEvidence(controller.signal)", "listLearningEvents(controller.signal)", "getWorkingMemoryObservation(controller.signal)"]) {
   if (!hook.includes(liveRead)) throw new Error(`living Brain poll is missing ${liveRead}`);
 }
 if (!hook.includes("Promise.allSettled")) {
   throw new Error("partial read failures must not blank successful Observatory state");
+}
+
+if (!hook.includes("new AbortController()") || !hook.includes("controller.abort()") || !hook.includes("activeRead?.abort()")) {
+  throw new Error("live observations must be bounded and cancel on unmount");
+}
+if (!observatory.includes("GraphBoundary") || !observatory.includes("Accessible cognitive graph list")) {
+  throw new Error("graph visualization must have independent containment and an accessible alternative");
 }
 
 const livingProjection = fs.readFileSync("src/lib/living-brain.ts", "utf8");
@@ -85,51 +94,58 @@ for (const prefix of ['"evidence"', '"working-memory"', '"learning-events"']) {
 if (upstream.includes("LIVE_RAILWAY_BASE")) {
   throw new Error("Observatory BFF must not retain a Railway production fallback");
 }
-// Missing upstream URL: either fail-closed OR sovereign in-process kernel
-const sovereign =
-  fs.existsSync("src/lib/sovereign-brain.ts") &&
-  upstream.includes("sovereignMode") &&
-  upstream.includes("handleSovereign");
-if (!sovereign && !upstream.includes("brain_runtime_upstream_not_configured")) {
-  throw new Error(
-    "Observatory BFF must fail closed when the zero-cost runtime URL is missing, or provide sovereignMode",
-  );
+const authority = fs.readFileSync("src/lib/runtime-authority.ts", "utf8");
+if (!upstream.includes("resolveRuntimeAuthority") || !upstream.includes("brain_runtime_unavailable")
+    || !authority.includes("explicit_runtime_mode_required") || !authority.includes("fixture_production_forbidden")) {
+  throw new Error("runtime authority must be explicit and fail closed");
 }
-if (sovereign) {
-  const sov = fs.readFileSync("src/lib/sovereign-brain.ts", "utf8");
-  if (!sov.includes("ensureSeeded") || !sov.includes("competeForWorkspace")) {
-    throw new Error("sovereign kernel must seed beliefs and run attention competition");
-  }
+if (!authority.includes("BRAIN_API_ALLOWED_HOSTS") || !authority.includes("parsed.username")
+    || !authority.includes("parsed.port") || !authority.includes("allowedUpstreamHosts")) {
+  throw new Error("runtime authority must reject untrusted upstreams");
 }
-if (!upstream.includes("BRAIN_API_ALLOWED_HOSTS")) {
-  throw new Error("Observatory BFF must require an explicit upstream hostname allowlist");
+if (!fs.existsSync("src/lib/sovereign-brain.ts")) throw new Error("historical Sovereign kernel missing");
+const sov = fs.readFileSync("src/lib/sovereign-brain.ts", "utf8");
+if (!sov.includes("ensureSeeded") || !sov.includes("competeForWorkspace")) {
+  throw new Error("Sovereign fixture kernel must remain preserved");
 }
-if (!upstream.includes("parsed.username") || !upstream.includes("parsed.port")) {
-  throw new Error("Observatory BFF must reject credential-bearing or explicit-port upstream URLs");
+const sovereignHttp = fs.readFileSync("src/lib/sovereign-http.ts", "utf8");
+if (sovereignHttp.includes('persistSoon("endogenous.poll")') || sovereignHttp.includes('persistSoon("bootstrap.first_lap")')) {
+  throw new Error("read routes must not advance or persist cognition");
 }
-// Allowlist exact-match still required when an upstream host is configured
-if (!upstream.includes("hostname") || !upstream.includes("allowedUpstreamHosts")) {
-  throw new Error("Observatory BFF must exact-match the configured upstream hostname against the allowlist");
+const diagnostic = fs.readFileSync("src/app/api/brain-status/route.ts", "utf8");
+if (!diagnostic.includes("proxyToBrain") || diagnostic.includes("tick(") || diagnostic.includes("await fetch(")) {
+  throw new Error("diagnostics must use the governed BFF without cognition");
 }
 
 const page = fs.readFileSync("src/app/page.tsx", "utf8");
-if (!page.includes("BrainObservatory")) throw new Error("root route is not the Brain Observatory");
+if (!page.includes("OperatorFoundation") || page.includes("BrainObservatory")) throw new Error("root route must be independent of advanced visualization");
+const visualizationPage = fs.readFileSync("src/app/visualization/page.tsx", "utf8");
+if (!visualizationPage.includes("BrainObservatory")) throw new Error("advanced visualization route must preserve the existing graph");
+const foundation = fs.readFileSync("src/components/observatory/OperatorFoundation.tsx", "utf8");
+if (/CognitiveField|LivingCognitiveMachine|useBrainObservatory|localStorage|requestAnimationFrame/.test(foundation)) throw new Error("essential UI must not depend on animation, storage or graph");
 
 if (!fs.existsSync("src/middleware.ts")) {
   throw new Error("src/middleware.ts is missing");
 }
 const middleware = fs.readFileSync("src/middleware.ts", "utf8");
-if (!middleware.includes("verifySession")) {
-  throw new Error("middleware must be able to verify an operator session when configured");
+if (!middleware.includes("operatorAuthorizationStatus")) {
+  throw new Error("middleware must enforce operator authorization");
 }
 if (!/matcher/.test(middleware) || !middleware.includes("_next/static")) {
   throw new Error("middleware matcher must cover app routes except static build output");
 }
 if (!middleware.includes("operatorSessionConfig")) {
-  throw new Error("middleware must read operatorSessionConfig to decide open vs gated");
+  throw new Error("middleware must read operatorSessionConfig");
 }
-if (middleware.includes("operator_auth_not_configured") && middleware.includes("return unauthorized(request, \"operator_auth_not_configured\"")) {
-  throw new Error("middleware must not fail closed when operator auth is unconfigured");
+if (!middleware.includes('return unauthorized(request, "operator_auth_not_configured", 503)')) {
+  throw new Error("missing operator configuration must fail closed");
+}
+const cron = fs.readFileSync("src/app/api/cron/think/route.ts", "utf8");
+if (!cron.includes("cronAuthorizationStatus(process.env.CRON_SECRET") || !cron.includes("if (access !== 200)")) {
+  throw new Error("cron must enforce its dedicated authorization before cognition");
+}
+if (!authority.includes("if (!allowed.has(hostname))") || !upstream.includes('redirect: "error"')) {
+  throw new Error("upstream must require an exact allowlist match and reject redirects");
 }
 
 for (const route of [

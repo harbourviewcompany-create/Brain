@@ -1,7 +1,8 @@
 "use client";
 
 import { Suspense, useState } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
+import { safeOperatorNext } from "@/lib/operator-navigation";
 
 const REASONS: Record<string, string> = {
   operator_session_required: "Sign in to reach the Brain.",
@@ -9,27 +10,10 @@ const REASONS: Record<string, string> = {
     "This deployment has no operator access key set. Set OBSERVATORY_ACCESS_KEY and OBSERVATORY_SESSION_SECRET, then redeploy.",
 };
 
-/**
- * Restrict `next` to a single-leading-slash local path.
- *
- * `/login?next=//attacker.example` starts with "/" but is a scheme-relative
- * URL, so assigning it to window.location.href navigates cross-origin. That
- * would let the public login page act as an open redirect after a genuine
- * sign-in. Backslashes are rejected too, since some browsers normalise "/\" to
- * "//".
- */
-function safeNext(raw: string | null): string {
-  if (!raw) return "/";
-  if (!raw.startsWith("/")) return "/";
-  if (raw.startsWith("//") || raw.startsWith("/\\")) return "/";
-  return raw;
-}
-
 function LoginForm() {
-  const router = useRouter();
   const params = useSearchParams();
   const reason = params.get("reason") || "";
-  const next = safeNext(params.get("next"));
+  const next = safeOperatorNext(params.get("next"));
 
   const [accessKey, setAccessKey] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -41,9 +25,15 @@ function LoginForm() {
     event.preventDefault();
     setSubmitting(true);
     setError(null);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12000);
     try {
       const res = await fetch("/api/auth/login", {
         method: "POST",
+        signal: controller.signal,
+        cache: "no-store",
+        credentials: "same-origin",
+        redirect: "error",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ access_key: accessKey }),
       });
@@ -53,16 +43,16 @@ function LoginForm() {
         return;
       }
       const body = await res.json().catch(() => ({}));
-      setError(
-        body?.detail === "operator_auth_not_configured"
-          ? REASONS.operator_auth_not_configured
-          : "That access key was not recognized."
-      );
+      setError(body?.detail === "operator_auth_not_configured" ? REASONS.operator_auth_not_configured
+        : body?.detail === "operator_origin_not_configured" ? "This deployment has not configured its trusted operator origins."
+        : body?.detail === "operator_origin_rejected" ? "Sign-in was rejected by the origin security policy."
+        : res.status === 401 ? "That access key was not recognized."
+        : "Sign-in was not completed. Verify the deployment configuration and try again.");
     } catch {
       setError("Could not reach the sign-in service. Check your connection and try again.");
     } finally {
+      clearTimeout(timer);
       setSubmitting(false);
-      router.refresh();
     }
   }
 
