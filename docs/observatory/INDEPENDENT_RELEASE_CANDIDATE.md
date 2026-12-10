@@ -18,3 +18,6 @@ Production metadata: project brain, team harbourview, production deployment dpl_
 - [ ] Record evidence and approved release decision.
 
 No production deployment, secrets, scheduler, storage or memory changes authorized by this candidate. Never merge the broad experimental PR as an Observatory fix.
+
+## Candidate certification correction
+Initial exact candidate a284298 failed the zero-cost policy validator (runs 48676045511, 48676002038 and 48676002071): the legacy validator inspected inline BFF text, while the transplanted BFF delegates to runtime-authority.ts. Transplant the matching certified validator from 9e954c2. This verifies explicit mode and host allowlist, rejects Railway/Fly, forbids remote/production fixture and requires redirect rejection; no relaxation of policy or deployment safeguards. New exact-candidate CI required. No backend or production change.
