@@ -27,10 +27,11 @@ import type { ObservedGraphEdge, ObservatorySnapshot, RunnerStatus } from "@/typ
 
 const LIVE_POLL_MS = 5_000;
 const HIDDEN_POLL_MS = 20_000;
+const READ_DEADLINE_MS = 12_000;
 const MAX_SNAPSHOTS = 120;
 
-async function fetchBff<T>(path: string): Promise<T> {
-  const response = await fetch(`/api/brain${path}`, { cache: "no-store" });
+async function fetchBff<T>(path: string, signal: AbortSignal): Promise<T> {
+  const response = await fetch(`/api/brain${path}`, { cache: "no-store", signal });
   if (!response.ok) {
     const body = await response.text().catch(() => "");
     throw new Error(`${path} ${response.status}: ${body || response.statusText}`);
@@ -45,7 +46,48 @@ function valueOr<T>(result: PromiseSettledResult<T>, fallback: T, label: string,
 }
 
 function listOr<T>(result: PromiseSettledResult<ListResponse<T>>, fallback: T[], label: string, errors: string[]): T[] {
-  return valueOr(result, { items: fallback }, label, errors).items ?? fallback;
+  if (result.status === "rejected") return valueOr(result, { items: fallback }, label, errors).items;
+  const rows = result.value?.items;
+  if (!Array.isArray(rows)) {
+    errors.push(`${label}: invalid list response; retained last valid observation`);
+    return fallback;
+  }
+  return checkedRows(rows, fallback, label, errors);
+}
+
+// Runtime JSON is untrusted even when TypeScript declares its shape.
+function checkedRows<T>(rows: T[], fallback: T[], label: string, errors: string[]): T[] {
+  const stringFields: Record<string, string[]> = {
+    signals: ["source_id", "created_at"], evidence: ["claim", "source_id"],
+    beliefs: ["statement", "state"], sources: ["name"], outcomes: ["created_at"],
+    "learning events": ["occurred_at", "event_type"], curiosity: ["title"],
+    opportunities: ["title"],
+  };
+  const arrayFields: Record<string, string[]> = {
+    evidence: ["belief_ids"], contradictions: ["belief_ids", "supporting_evidence_ids", "contradicting_evidence_ids"],
+    opportunities: ["belief_ids"],
+  };
+  const numericFields: Record<string, string[]> = { signals: ["attention_score"], evidence: ["reliability"], outcomes: ["value_created"] };
+  const loose = ["edges", "organism curiosity", "organism agency", "organism quarantine"].includes(label);
+  const valid = rows.every((row) => {
+    if (!row || typeof row !== "object" || Array.isArray(row)) return false;
+    const r = row as Record<string, unknown>;
+    return (loose || typeof r.id === "string") &&
+      (label !== "learning events" || Boolean(r.payload && typeof r.payload === "object" && !Array.isArray(r.payload))) &&
+      (stringFields[label] ?? []).every((key) => typeof r[key] === "string") &&
+      (arrayFields[label] ?? []).every((key) => Array.isArray(r[key]) && (r[key] as unknown[]).every((v) => typeof v === "string")) &&
+      (numericFields[label] ?? []).every((key) => typeof r[key] === "number" && Number.isFinite(r[key]));
+  });
+  if (valid) return rows;
+  errors.push(`${label}: invalid record shape; retained last valid observation`);
+  return fallback;
+}
+
+function arrayOr<T>(result: PromiseSettledResult<T[]>, fallback: T[], label: string, errors: string[]): T[] {
+  const rows = valueOr(result, fallback, label, errors);
+  if (Array.isArray(rows)) return checkedRows(rows, fallback, label, errors);
+  errors.push(`${label}: invalid array response; retained last valid observation`);
+  return fallback;
 }
 
 function entityKey(value: unknown): string {
@@ -118,10 +160,13 @@ export function useBrainObservatory() {
   const [snapshot, setSnapshot] = useState<ObservatorySnapshot | null>(null);
   const [history, setHistory] = useState<ObservatorySnapshot[]>([]);
   const [loading, setLoading] = useState(true);
+  const [observationError, setObservationError] = useState<string | null>(null);
   const currentRef = useRef<ObservatorySnapshot | null>(null);
 
   useEffect(() => {
     let cancelled = false;
+    let inFlight = false;
+    let activeRead: AbortController | null = null;
     let timeout: ReturnType<typeof setTimeout> | null = null;
 
     const clearTimer = () => {
@@ -138,29 +183,35 @@ export function useBrainObservatory() {
     };
 
     const poll = async () => {
+      if (cancelled || inFlight) return;
+      inFlight = true;
+      const controller = new AbortController();
+      activeRead = controller;
+      const deadline = setTimeout(() => controller.abort(), READ_DEADLINE_MS);
+      try {
       const previous = currentRef.current;
       const reads = await Promise.allSettled([
-        getHealth(),
-        fetchBff<RunnerStatus>("/runner/status"),
-        listSignals(),
-        listEvidence(),
-        getWorkingMemoryObservation(),
-        listBeliefs(),
-        listPredictions(),
-        fetchBff<ListResponse<ObservedGraphEdge>>("/edges"),
-        listContradictions(),
-        listCuriosityTasks(),
-        listSources(),
-        listApprovals(),
-        listOpportunities(),
-        listOutcomes(),
-        listLearningEvents(),
-        getOrganismCockpit(),
-        getOrganismSelfState(),
-        listOrganismCuriosity(),
-        listOrganismAgencyActions(),
-        listOrganismQuarantine(),
-        getOrganismPersistenceStatus(),
+        getHealth(controller.signal),
+        fetchBff<RunnerStatus>("/runner/status", controller.signal),
+        listSignals(controller.signal),
+        listEvidence(controller.signal),
+        getWorkingMemoryObservation(controller.signal),
+        listBeliefs(controller.signal),
+        listPredictions(controller.signal),
+        fetchBff<ListResponse<ObservedGraphEdge>>("/edges", controller.signal),
+        listContradictions(controller.signal),
+        listCuriosityTasks(controller.signal),
+        listSources(controller.signal),
+        listApprovals(controller.signal),
+        listOpportunities(controller.signal),
+        listOutcomes(controller.signal),
+        listLearningEvents(controller.signal),
+        getOrganismCockpit(controller.signal),
+        getOrganismSelfState(controller.signal),
+        listOrganismCuriosity(controller.signal),
+        listOrganismAgencyActions(controller.signal),
+        listOrganismQuarantine(controller.signal),
+        getOrganismPersistenceStatus(controller.signal),
       ] as const);
 
       if (cancelled) return;
@@ -184,9 +235,9 @@ export function useBrainObservatory() {
         learningEvents: listOr(reads[14], previous?.learningEvents ?? [], "learning events", errors),
         organism: valueOr(reads[15], previous?.organism ?? null, "organism cockpit", errors),
         selfState: valueOr(reads[16], previous?.selfState ?? null, "organism self-state", errors),
-        organismCuriosity: valueOr(reads[17], previous?.organismCuriosity ?? [], "organism curiosity", errors),
-        agencyActions: valueOr(reads[18], previous?.agencyActions ?? [], "organism agency", errors),
-        quarantine: valueOr(reads[19], previous?.quarantine ?? [], "organism quarantine", errors),
+        organismCuriosity: arrayOr(reads[17], previous?.organismCuriosity ?? [], "organism curiosity", errors),
+        agencyActions: arrayOr(reads[18], previous?.agencyActions ?? [], "organism agency", errors),
+        quarantine: arrayOr(reads[19], previous?.quarantine ?? [], "organism quarantine", errors),
         persistence: valueOr(reads[20], previous?.persistence ?? null, "organism persistence", errors),
         errors,
       };
@@ -198,12 +249,31 @@ export function useBrainObservatory() {
       currentRef.current = next;
       setSnapshot(next);
       setHistory((existing) => {
-        if (existing.at(-1)?.signature === next.signature) return existing;
+        if (existing[existing.length - 1]?.signature === next.signature) return existing;
         return [...existing, next].slice(-MAX_SNAPSHOTS);
       });
+      setObservationError(next.health ? null : "Runtime health unavailable; observations may be incomplete.");
       setLoading(false);
 
-      schedule();
+      } catch {
+        // Never replace a valid observation with fabricated data.
+        if (!cancelled) {
+          setObservationError("Observation failed; no new runtime state verified.");
+          const last = currentRef.current;
+          if (last) {
+            const message = "Observation failed; retained last valid observation";
+            const degraded = { ...last, errors: [...new Set([...last.errors, message])] };
+            currentRef.current = degraded;
+            setSnapshot(degraded);
+          }
+          setLoading(false);
+        }
+      } finally {
+        clearTimeout(deadline);
+        activeRead = null;
+        inFlight = false;
+        schedule();
+      }
     };
 
     const onVisibility = () => {
@@ -217,10 +287,11 @@ export function useBrainObservatory() {
 
     return () => {
       cancelled = true;
+      activeRead?.abort();
       clearTimer();
       document.removeEventListener("visibilitychange", onVisibility);
     };
   }, []);
 
-  return { snapshot, history, loading };
+  return { snapshot, history, loading, observationError };
 }

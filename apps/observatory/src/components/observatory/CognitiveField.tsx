@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef } from "react";
 import type { CSSProperties } from "react";
-import { birthFlash, isStillBirthing, visualScale, type BirthMap } from "@/field/births";
+import { birthFlash, visualScale, type BirthMap } from "@/field/births";
 import { createCamera, projectPoint, resolveCameraTarget, stepCamera } from "@/field/camera";
 import type { FieldDiff } from "@/field/diffScene";
 import { flareColor, type FieldFlare } from "@/field/flares";
@@ -126,7 +126,7 @@ export function CognitiveField({
     const container = containerRef.current;
     if (!canvas || !container) return;
     const ctx = canvas.getContext("2d");
-    if (!ctx) return;
+    if (!ctx) throw new Error("cognitive_canvas_unavailable");
 
     let frame = 0;
     let width = 1;
@@ -134,16 +134,23 @@ export function CognitiveField({
     let dpr = 1;
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     const isMobile = window.matchMedia("(max-width: 760px)").matches;
-    // Always tick lightly so substrate breathes and births can complete.
-    const animate = !reduced;
+    // Touch and narrow screens use observation-driven frames, not an endless animation loop.
+    const touch = window.matchMedia("(pointer: coarse)").matches;
+    const animate = !reduced && !isMobile && !touch;
+    let disposed = false;
+    let lastPaint = -Infinity;
+    const frameInterval = 1000 / 30;
 
     const resize = () => {
       const bounds = container.getBoundingClientRect();
       width = Math.max(1, bounds.width);
       height = Math.max(1, bounds.height);
-      dpr = Math.min(window.devicePixelRatio || 1, isMobile ? 1.5 : 2);
-      canvas.width = Math.floor(width * dpr);
-      canvas.height = Math.floor(height * dpr);
+      const pixelBudget = 2_000_000;
+      dpr = Math.min(window.devicePixelRatio || 1, isMobile || touch ? 1 : 2, Math.sqrt(pixelBudget / (width * height)));
+      const pixelWidth = Math.max(1, Math.floor(width * dpr));
+      const pixelHeight = Math.max(1, Math.floor(height * dpr));
+      if (canvas.width !== pixelWidth) canvas.width = pixelWidth;
+      if (canvas.height !== pixelHeight) canvas.height = pixelHeight;
       canvas.style.width = `${width}px`;
       canvas.style.height = `${height}px`;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -526,8 +533,14 @@ export function CognitiveField({
     };
 
     const draw = (time = 0) => {
+      if (disposed || document.hidden) return;
+      if (animate && time - lastPaint < frameInterval) {
+        frame = requestAnimationFrame(draw);
+        return;
+      }
+      lastPaint = time;
       const now = Date.now();
-      const dt = Math.min(48, time - lastFrameRef.current || 16);
+      const dt = Math.max(0, Math.min(48, time - lastFrameRef.current || 16));
       lastFrameRef.current = time;
 
       const target = resolveCameraTarget(scene, selectedId, diff.cameraHintId);
@@ -542,25 +555,32 @@ export function CognitiveField({
       drawCoreText();
       drawLabels(now);
 
-      const stillMorphing = scene.nodes.some((node) => isStillBirthing(node.id, births, now));
-      if (animate && (scene.activity > 0 || stillMorphing || flares.length > 0 || selectedId)) {
-        frame = requestAnimationFrame(draw);
-      } else if (animate) {
-        // Quiet field still breathes slowly.
-        frame = requestAnimationFrame(draw);
-      }
+      if (animate) frame = requestAnimationFrame(draw);
     };
 
     resize();
     lastFrameRef.current = performance.now();
     draw(performance.now());
     const observer = new ResizeObserver(() => {
+      if (disposed) return;
       resize();
       if (!animate) draw(performance.now());
     });
     observer.observe(container);
+    const onVisibility = () => {
+      if (frame) cancelAnimationFrame(frame);
+      frame = 0;
+      if (!document.hidden && !disposed) {
+        lastPaint = -Infinity;
+        lastFrameRef.current = performance.now();
+        draw(performance.now());
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
 
     return () => {
+      disposed = true;
+      document.removeEventListener("visibilitychange", onVisibility);
       observer.disconnect();
       if (frame) cancelAnimationFrame(frame);
     };

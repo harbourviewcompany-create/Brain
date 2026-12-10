@@ -25,7 +25,7 @@ export function status() {
     version: KERNEL_VERSION,
     persistence: persist.mode,
     persist,
-    continuous_daemon: true as const,
+    continuous_daemon: false as const,
   };
 }
 

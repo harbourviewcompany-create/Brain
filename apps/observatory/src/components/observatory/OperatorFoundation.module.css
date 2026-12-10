@@ -1,0 +1,15 @@
+.shell{max-width:900px;margin:0 auto;padding:24px 16px 40px;font:16px/1.5 system-ui,sans-serif;color:#eef4fa;background:#080d14;min-height:100vh;overflow-wrap:anywhere}
+.header{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;flex-wrap:wrap;padding-bottom:16px}
+.kicker{font-size:12px;letter-spacing:.12em;color:#a6bbd0}
+.shell h1{font-size:clamp(24px,5vw,36px);font-weight:700;margin:4px 0}
+.shell h2{font-size:21px;font-weight:650;margin:0 0 12px}.shell h3{font-size:18px;font-weight:600}.shell p{margin:8px 0}
+.panel{border:1px solid #33445a;border-radius:12px;padding:16px;margin:0 0 16px;background:#101925}
+.panel form{display:grid;gap:10px}.shell label{display:block;font-weight:600}
+.shell button,.shell select,.shell textarea{font:inherit;color:#eef4fa;background:#17283a;border:1px solid #526b82;border-radius:8px;padding:10px 12px;min-height:44px}
+.shell button{cursor:pointer}.shell button:disabled{opacity:.55;cursor:not-allowed}.shell button[aria-pressed=true]{border-color:#91d9ff;background:#203e55}
+.shell textarea{width:100%;resize:vertical}.shell :focus-visible{outline:3px solid #8bdcff;outline-offset:3px}
+.nav{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px}.row{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+.shell dl{margin:8px 0}.shell dt{font-size:13px;color:#afc4d5;font-weight:600}.shell dd{margin:0 0 10px;white-space:pre-wrap}
+.records{list-style:none;margin:0;padding:0}.records li{border-top:1px solid #33445a;padding:12px 0}.shell code{font-size:12px}
+.shell a{color:#a2dcff;text-decoration:underline}.footer{padding:4px}
+@media(max-width:480px){.shell{padding:16px 12px 32px}.panel{padding:12px}.nav button{flex:1 1 40%}}
