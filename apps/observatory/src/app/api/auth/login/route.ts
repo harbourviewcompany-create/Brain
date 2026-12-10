@@ -7,6 +7,8 @@ import {
   sessionCookieOptions,
 } from "@/lib/operator-session";
 
+import { readBoundedUtf8, declaredBodyTooLarge, BodyLimitError, jsonFailure, MAX_LOGIN_BODY } from "@/lib/bounded-http";
+
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
@@ -26,15 +28,11 @@ export async function POST(request: Request) {
     );
   }
 
+  if (declaredBodyTooLarge(request.headers, MAX_LOGIN_BODY)) return jsonFailure("request_body_too_large", 413);
+  if (!/^application\/json(?:\s*;|$)/i.test(request.headers.get("content-type") || "")) return jsonFailure("json_content_type_required", 415);
   let body: LoginBody;
-  try {
-    body = (await request.json()) as LoginBody;
-  } catch {
-    return Response.json(
-      { detail: "invalid_request_body" },
-      { status: 400, headers: { "cache-control": "no-store" } }
-    );
-  }
+  try { body = JSON.parse(await readBoundedUtf8(request.body, MAX_LOGIN_BODY)) as LoginBody; }
+  catch (error) { return jsonFailure(error instanceof BodyLimitError ? "request_body_too_large" : "invalid_request_body", error instanceof BodyLimitError ? 413 : 400); }
 
   const submitted = body && typeof body.access_key === "string" && body.access_key.length <= 4096 ? body.access_key : "";
   if (!submitted || !(await accessKeyMatches(config, submitted))) {

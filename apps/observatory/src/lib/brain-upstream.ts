@@ -2,6 +2,7 @@ import { getVercelOidcToken } from "@vercel/oidc";
 import { handleSovereign } from "@/lib/sovereign-brain";
 import { resolveRuntimeAuthority } from "@/lib/runtime-authority";
 import { safeRuntimeSegments } from "@/lib/operator-session";
+import { readBoundedUtf8, declaredBodyTooLarge, jsonFailure, MAX_UPSTREAM_BODY, UPSTREAM_DEADLINE_MS } from "@/lib/bounded-http";
 
 export function runtimeAuthority() { return resolveRuntimeAuthority(process.env); }
 export function upstreamBase(): string {
@@ -40,7 +41,7 @@ export function isAllowedUpstreamPath(pathSegments: string[]): boolean {
 
 export async function proxyToBrain(
   pathSegments: string[],
-  init: { method: string; headers?: Headers; body?: string | null; search?: string },
+  init: { method: string; headers?: Headers; body?: string | null; search?: string; signal?: AbortSignal },
 ): Promise<Response> {
   if (!isAllowedUpstreamPath(pathSegments)) {
     return Response.json({ detail: "path_not_allowed" }, { status: 404 });
@@ -67,11 +68,34 @@ export async function proxyToBrain(
   if (contentType) headers["content-type"] = contentType;
   if (oidcToken) headers.authorization = `Bearer ${oidcToken}`;
   if (key) headers["X-Brain-Api-Key"] = key;
-  const upstream = await fetch(url, { method: init.method, headers, body: init.method === "GET" || init.method === "HEAD" ? undefined : init.body, cache: "no-store", redirect: "error" });
-  const text = await upstream.text();
-  const outHeaders = new Headers();
-  const ct = upstream.headers.get("content-type");
-  if (ct) outHeaders.set("content-type", ct);
-  outHeaders.set("cache-control", "no-store");
-  return new Response(text, { status: upstream.status, statusText: upstream.statusText, headers: outHeaders });
+  // A failed or timed-out mutation may have reached the runtime. Never retry it here.
+  const deadline = AbortSignal.timeout(UPSTREAM_DEADLINE_MS);
+  const signal = init.signal ? AbortSignal.any([deadline, init.signal]) : deadline;
+  try {
+    const upstream = await fetch(url, { method: init.method, headers, body: init.method === "GET" || init.method === "HEAD" ? undefined : init.body, cache: "no-store", redirect: "error", signal });
+    if (upstream.status >= 500) {
+      void upstream.body?.cancel().catch(() => {});
+      return jsonFailure("brain_runtime_error", 502);
+    }
+    if (declaredBodyTooLarge(upstream.headers, MAX_UPSTREAM_BODY)) {
+      void upstream.body?.cancel().catch(() => {});
+      return jsonFailure("brain_response_limit_exceeded", 502);
+    }
+    if (upstream.status === 204 || upstream.status === 205 || upstream.status === 304 || init.method === "HEAD") {
+      void upstream.body?.cancel().catch(() => {});
+      return new Response(null, { status: upstream.status, headers: { "cache-control": "no-store" } });
+    }
+    const ct = upstream.headers.get("content-type") || "";
+    if (!/^application\/(?:json|[a-z0-9.+-]+\+json)(?:\s*;|$)/i.test(ct)) {
+      void upstream.body?.cancel().catch(() => {});
+      return jsonFailure("brain_response_not_json", 502);
+    }
+    const text = await readBoundedUtf8(upstream.body, MAX_UPSTREAM_BODY);
+    try { JSON.parse(text); } catch { return jsonFailure("brain_response_invalid_json", 502); }
+    return new Response(text, { status: upstream.status, headers: {
+      "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff",
+    } });
+  } catch {
+    return jsonFailure(signal.aborted ? "brain_request_interrupted" : "brain_transport_failed", signal.aborted ? 504 : 502);
+  }
 }

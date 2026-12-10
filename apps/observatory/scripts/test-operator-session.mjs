@@ -25,6 +25,7 @@ execFileSync(
     path.join("node_modules", "typescript", "bin", "tsc"),
     "src/lib/operator-session.ts",
     "src/lib/runtime-authority.ts",
+    "src/lib/bounded-http.ts",
     "--outDir", outDir,
     "--module", "esnext",
     "--target", "es2022",
@@ -162,3 +163,17 @@ assert.equal(safeRuntimeSegments(["beliefs","id-123"]), true);
 for (const segments of [[], ["beliefs",".."], ["beliefs","%2f"], ["beliefs","a/b"], ["beliefs","a\\b"], ["beliefs",""]])
   assert.equal(safeRuntimeSegments(segments), false);
 console.log("Independent route security contracts: PASS");
+
+const boundedFile = path.join(outDir, "bounded-http.mjs");
+await rename(path.join(outDir, "bounded-http.js"), boundedFile);
+const { readBoundedUtf8, declaredBodyTooLarge, BodyLimitError } = await import(pathToFileURL(boundedFile).href);
+assert.equal(await readBoundedUtf8(null, 10), "");
+const encoded = new TextEncoder().encode("a€b");
+const split = new ReadableStream({start(controller) { controller.enqueue(encoded.slice(0,2)); controller.enqueue(encoded.slice(2)); controller.close(); }});
+assert.equal(await readBoundedUtf8(split, 5), "a€b");
+await assert.rejects(readBoundedUtf8(new Response("123456").body,5), BodyLimitError);
+await assert.rejects(readBoundedUtf8(new Response(new Uint8Array([0xff])).body,5));
+assert.equal(declaredBodyTooLarge(new Headers({"content-length":"6"}),5),true);
+assert.equal(declaredBodyTooLarge(new Headers({"content-length":"5"}),5),false);
+assert.equal(declaredBodyTooLarge(new Headers(),5),false);
+console.log("Bounded UTF-8 transport: PASS");
