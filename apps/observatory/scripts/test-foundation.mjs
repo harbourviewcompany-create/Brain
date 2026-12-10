@@ -21,6 +21,8 @@ try {
   const large = decodeObservation("beliefs", { items: Array.from({ length: 60 }, (_, i) => ({ ...row, id: String(i) })), total: 70 });
   assert.equal(large.rows.length, 50); assert.equal(large.truncated, true); assert.equal(large.total,70);
   assert.equal(decodeObservation("working-memory", { size: null, capacity: null }).fields[0].value, "Not reported");
+  assert.throws(() => decodeObservation("beliefs", { items: [{ ...row, confidence: 1.1 }] }));
+  assert.throws(() => decodeReceipt({ id: "x".repeat(257), status: "accepted" }));
   assert.throws(() => decodeReceipt({ status: "accepted" }));
   assert.throws(() => decodeReceipt({ id:"1", status:"invented" }));
   assert.deepEqual(decodeReceipt({ id:"1",status:"pending" }), { id:"1",status:"pending" });

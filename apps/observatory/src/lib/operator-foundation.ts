@@ -15,6 +15,14 @@ function text(value: unknown): string {
   if (typeof value !== "string" || !value.trim()) throw new Error("Invalid observation text");
   return value.length > MAX_TEXT ? value.slice(0, MAX_TEXT) + "…" : value;
 }
+function identity(value: unknown): string {
+  if (typeof value !== "string" || !value.trim() || value.length > 256) throw new Error("Invalid observation identity");
+  return value;
+}
+function probability(value: unknown): string {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > 1) throw new Error("Invalid probability");
+  return String(value);
+}
 function num(value: unknown): string {
   if (typeof value !== "number" || !Number.isFinite(value)) throw new Error("Invalid observation number");
   return String(value);
@@ -47,14 +55,14 @@ export function decodeObservation(surface: Surface, payload: unknown): Observati
   const seen = new Set<string>();
   const rows = data.items.slice(0, MAX_ROWS).map((value: unknown) => {
     const row = object(value);
-    const id = text(row.id);
+    const id = identity(row.id);
     if (seen.has(id)) throw new Error("Duplicate observation identity");
     seen.add(id);
     let fields: Field[];
     switch (surface) {
-      case "beliefs": fields = [field("Statement", text(row.statement)), field("Confidence", num(row.confidence)), field("State", text(row.state))]; break;
-      case "evidence": fields = [field("Claim", text(row.claim)), field("Source", text(row.source_id)), field("Reliability", num(row.reliability))]; break;
-      case "predictions": fields = [field("Statement", optional(row.statement, text)), field("Probability", num(row.forecast_probability)), field("State", optional(row.status, text))]; break;
+      case "beliefs": fields = [field("Statement", text(row.statement)), field("Confidence", probability(row.confidence)), field("State", text(row.state))]; break;
+      case "evidence": fields = [field("Claim", text(row.claim)), field("Source", text(row.source_id)), field("Reliability", probability(row.reliability))]; break;
+      case "predictions": fields = [field("Statement", optional(row.statement, text)), field("Probability", probability(row.forecast_probability)), field("State", optional(row.status, text))]; break;
       case "outcomes": fields = [field("Value created", num(row.value_created)), field("Prediction accuracy", optional(row.prediction_accuracy, num)), field("Prediction ID", optional(row.prediction_id, text))]; break;
       case "learning-events": fields = [field("Event", text(row.event_type)), field("Occurred", text(row.occurred_at)), field("Aggregate ID", optional(row.aggregate_id, text))]; break;
       case "signals": fields = [field("Source", optional(row.source_id ?? row.source_key, text)), field("Status", optional(row.status, text)), field("Content", optional(row.content ?? row.claim ?? (row.metadata && typeof row.metadata === "object" ? object(row.metadata).content : null), text))]; break;
@@ -69,7 +77,7 @@ export function decodeObservation(surface: Surface, payload: unknown): Observati
 export type Receipt = { id: string; status: string };
 export function decodeReceipt(payload: unknown): Receipt {
   const data = object(payload);
-  const id = text(data.inbox_id ?? data.id);
+  const id = identity(data.inbox_id ?? data.id);
   const status = text(data.status);
   if (!["accepted", "pending", "queued", "processing", "completed", "failed"].includes(status)) throw new Error("Unknown command status");
   return { id, status };

@@ -47,7 +47,7 @@ jobs:
         run: npm run test:observatory
       - name: Foundation contract tests
         working-directory: apps/observatory
-        run: node scripts/test-foundation.mjs
+        run: npm run test:foundation
       - name: Operator and scheduler authorization tests
         working-directory: apps/observatory
         run: npm run test:session
@@ -118,7 +118,8 @@ jobs:
           advanced_status=0
           node scripts/foundation-smoke.mjs http://127.0.0.1:3000 /tmp/brain-operator-state.json || foundation_status=$?
           DEBUG=pw:browser node scripts/browser-smoke.mjs http://127.0.0.1:3000 /tmp/brain-operator-state.json || advanced_status=$?
-          test "$foundation_status" = "0" && test "$advanced_status" = "0"
+          test "$foundation_status" = "0"
+          test "$advanced_status" = "0"
           npx --yes playwright@1.55.0 screenshot \
             --browser chromium \
             --viewport-size="1440,1000" \
