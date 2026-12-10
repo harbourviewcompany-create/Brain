@@ -109,7 +109,18 @@ jobs:
           body=$(curl -s -b "brain_operator=$cookie" http://127.0.0.1:3000/api/brain/not-an-allowed-path)
           echo "$body" | grep -q 'path_not_allowed' || { echo "allowlist did not reject an unlisted path: $body"; exit 1; }
 
-          echo "BFF boundary: unauthenticated 401, authenticated reaches proxy, allowlist enforced"
+          # Denied mutation requests must not reach the fixture runtime.
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -b "brain_operator=$cookie" -H 'Origin: https://untrusted.example' -H 'Content-Type: application/json' -d '{"content":"must not execute"}' http://127.0.0.1:3000/api/brain/signals)
+          test "$code" = "403"
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -b "brain_operator=$cookie" -H 'Content-Type: application/json' -d '{"content":"must not execute"}' http://127.0.0.1:3000/api/brain/signals)
+          test "$code" = "403"
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Origin: https://untrusted.example' -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:3000/api/auth/login)
+          test "$code" = "403"
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Origin: https://untrusted.example' http://127.0.0.1:3000/api/auth/logout)
+          test "$code" = "403"
+          code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/api/brain-status)
+          test "$code" = "401"
+          echo "BFF boundary: unauthenticated 401, authenticated reaches proxy, allowlist and mutation origin enforced"
 
           npm install --no-save --package-lock=false --no-audit --no-fund playwright@1.55.0
           npx playwright install --with-deps chromium webkit firefox

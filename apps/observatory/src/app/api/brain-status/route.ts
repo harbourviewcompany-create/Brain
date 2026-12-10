@@ -1,9 +1,13 @@
 import { proxyToBrain, runtimeAuthority, upstreamKeyConfigured } from "@/lib/brain-upstream";
 
+import { authorizeOperatorRequest } from "@/lib/operator-session";
+
 export const dynamic = "force-dynamic";
 
 /** Diagnostic reads use the same authenticated, non-redirecting BFF boundary. */
-export async function GET() {
+export async function GET(request: Request) {
+  const denied = await authorizeOperatorRequest(request);
+  if (denied) return denied;
   const authority = runtimeAuthority();
   const keyConfigured = upstreamKeyConfigured();
   const hdr = { "cache-control": "no-store" };

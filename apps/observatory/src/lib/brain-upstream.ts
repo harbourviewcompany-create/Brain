@@ -1,6 +1,7 @@
 import { getVercelOidcToken } from "@vercel/oidc";
 import { handleSovereign } from "@/lib/sovereign-brain";
 import { resolveRuntimeAuthority } from "@/lib/runtime-authority";
+import { safeRuntimeSegments } from "@/lib/operator-session";
 
 export function runtimeAuthority() { return resolveRuntimeAuthority(process.env); }
 export function upstreamBase(): string {
@@ -33,7 +34,7 @@ const ALLOWED_PREFIXES = [
 ] as const;
 
 export function isAllowedUpstreamPath(pathSegments: string[]): boolean {
-  if (pathSegments.length === 0) return false;
+  if (!safeRuntimeSegments(pathSegments)) return false;
   return ALLOWED_PREFIXES.some((p) => p === pathSegments[0]);
 }
 

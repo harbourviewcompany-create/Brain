@@ -1,6 +1,7 @@
 import {
   OPERATOR_COOKIE,
   accessKeyMatches,
+  authorizeMutationOrigin,
   issueSession,
   operatorSessionConfig,
   sessionCookieOptions,
@@ -12,6 +13,8 @@ export const runtime = "nodejs";
 type LoginBody = { access_key?: unknown };
 
 export async function POST(request: Request) {
+  const rejected = authorizeMutationOrigin(request);
+  if (rejected) return rejected;
   const config = operatorSessionConfig();
   if (!config) {
     return Response.json(
@@ -33,7 +36,7 @@ export async function POST(request: Request) {
     );
   }
 
-  const submitted = typeof body.access_key === "string" ? body.access_key : "";
+  const submitted = body && typeof body.access_key === "string" && body.access_key.length <= 4096 ? body.access_key : "";
   if (!submitted || !(await accessKeyMatches(config, submitted))) {
     return Response.json(
       { detail: "invalid_access_key" },

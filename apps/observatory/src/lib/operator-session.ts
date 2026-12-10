@@ -132,3 +132,52 @@ export function cronAuthorizationStatus(
   if (!configured) return 503;
   return timingSafeEqual(authorization || "", `Bearer ${configured}`) ? 200 : 401;
 }
+
+
+/** Independent route authorization; middleware is not the sole security boundary. */
+export function readOperatorCookie(headers: Headers): string | undefined {
+  const matches = (headers.get("cookie") || "").split(";").map(part => part.trim())
+    .filter(part => part.startsWith(OPERATOR_COOKIE + "="));
+  return matches.length === 1 ? matches[0].slice(OPERATOR_COOKIE.length + 1) : undefined;
+}
+
+export async function authorizeOperatorRequest(request: Request): Promise<Response | null> {
+  const status = await operatorAuthorizationStatus(operatorSessionConfig(), readOperatorCookie(request.headers));
+  if (status === 200) return null;
+  return Response.json({ detail: status === 503 ? "operator_auth_not_configured" : "operator_session_required" },
+    { status, headers: { "cache-control": "no-store" } });
+}
+
+/** Explicit origin configuration, never trust a forwarded Host to select trusted origins.
+ * Loopback is permitted only inside the isolated, non-production fixture.
+ */
+export function mutationOriginStatus(headers: Headers, env: Record<string, string | undefined>): 200 | 403 | 503 {
+  const origins = new Set<string>();
+  for (const value of (env.OBSERVATORY_ALLOWED_ORIGINS || "").split(",")) {
+    const raw = value.trim();
+    if (!raw) continue;
+    try {
+      const url = new URL(raw);
+      if (url.protocol !== "https:" || url.origin !== raw) return 503;
+      origins.add(raw);
+    } catch { return 503; }
+  }
+  if (env.BRAIN_RUNTIME_MODE === "sovereign_fixture" && env.VERCEL_ENV !== "production" &&
+      !env.VERCEL && !env.DATABASE_URL && !env.BLOB_READ_WRITE_TOKEN) origins.add("http://127.0.0.1:3000");
+  if (!origins.size) return 503;
+  const origin = headers.get("origin");
+  const site = headers.get("sec-fetch-site");
+  if (!origin || !origins.has(origin) || (site !== null && site !== "same-origin")) return 403;
+  return 200;
+}
+export function authorizeMutationOrigin(request: Request): Response | null {
+  const status = mutationOriginStatus(request.headers, process.env);
+  return status === 200 ? null : Response.json({ detail: status === 503 ? "operator_origin_not_configured" : "operator_origin_rejected" },
+    { status, headers: { "cache-control": "no-store" } });
+}
+
+/** Only unambiguous path segments may be forwarded to the runtime. */
+export function safeRuntimeSegments(segments: string[]): boolean {
+  return segments.length > 0 && segments.length <= 12 &&
+    segments.every(segment => /^[A-Za-z0-9][A-Za-z0-9_.-]{0,255}$/.test(segment) && segment !== "." && segment !== "..");
+}

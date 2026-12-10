@@ -1,10 +1,17 @@
 import { proxyToBrain } from "@/lib/brain-upstream";
+import { authorizeOperatorRequest, authorizeMutationOrigin } from "@/lib/operator-session";
 
 export const dynamic = "force-dynamic";
 
 type Ctx = { params: Promise<{ path: string[] }> };
 
 async function handle(request: Request, context: Ctx) {
+  const denied = await authorizeOperatorRequest(request);
+  if (denied) return denied;
+  if (request.method !== "GET" && request.method !== "HEAD") {
+    const rejected = authorizeMutationOrigin(request);
+    if (rejected) return rejected;
+  }
   const { path } = await context.params;
   const segments = Array.isArray(path) ? path : [path];
   const url = new URL(request.url);

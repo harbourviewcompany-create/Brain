@@ -48,6 +48,9 @@ const {
   operatorAuthorizationStatus,
   cronAuthorizationStatus,
   verifySession,
+  readOperatorCookie,
+  mutationOriginStatus,
+  safeRuntimeSegments,
 } = await import(pathToFileURL(loadable).href);
 
 const config = { accessKey: "correct-horse", sessionSecret: "signing-secret" };
@@ -141,3 +144,21 @@ for (const env of [
 ]) assert.equal(resolveRuntimeAuthority(env).kind, "unavailable");
 assert.deepEqual(resolveRuntimeAuthority({ BRAIN_RUNTIME_MODE: "sovereign_fixture" }), { kind: "sovereign_fixture" });
 console.log("Explicit runtime authority: PASS");
+
+const h = (origin, site) => new Headers({ ...(origin ? { origin } : {}), ...(site ? { "sec-fetch-site": site } : {}) });
+const production = { VERCEL_ENV: "production", OBSERVATORY_ALLOWED_ORIGINS: "https://brain.example" };
+assert.equal(mutationOriginStatus(h("https://brain.example", "same-origin"), production), 200);
+assert.equal(mutationOriginStatus(h("https://brain.example"), production), 200);
+for (const origin of [undefined, "null", "https://brain.example.evil.test", "http://brain.example", "https://brain.example:444"])
+  assert.equal(mutationOriginStatus(h(origin), production), 403);
+assert.equal(mutationOriginStatus(h("https://brain.example", "same-site"), production), 403);
+assert.equal(mutationOriginStatus(h("https://brain.example"), {}), 503);
+assert.equal(mutationOriginStatus(h("https://brain.example"), { OBSERVATORY_ALLOWED_ORIGINS: "https://brain.example/path" }), 503);
+assert.equal(mutationOriginStatus(h("http://127.0.0.1:3000"), { BRAIN_RUNTIME_MODE: "sovereign_fixture" }), 200);
+assert.equal(mutationOriginStatus(h("http://127.0.0.1:3000"), { BRAIN_RUNTIME_MODE: "sovereign_fixture", VERCEL_ENV: "production" }), 503);
+assert.equal(readOperatorCookie(new Headers({cookie:"other=x; brain_operator=token"})), "token");
+assert.equal(readOperatorCookie(new Headers({cookie:"brain_operator=a; brain_operator=b"})), undefined);
+assert.equal(safeRuntimeSegments(["beliefs","id-123"]), true);
+for (const segments of [[], ["beliefs",".."], ["beliefs","%2f"], ["beliefs","a/b"], ["beliefs","a\\b"], ["beliefs",""]])
+  assert.equal(safeRuntimeSegments(segments), false);
+console.log("Independent route security contracts: PASS");
