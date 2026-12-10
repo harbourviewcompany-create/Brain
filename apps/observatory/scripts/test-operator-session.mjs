@@ -26,6 +26,7 @@ execFileSync(
     "src/lib/operator-session.ts",
     "src/lib/runtime-authority.ts",
     "src/lib/bounded-http.ts",
+    "src/lib/operator-navigation.ts",
     "--outDir", outDir,
     "--module", "esnext",
     "--target", "es2022",
@@ -177,3 +178,11 @@ assert.equal(declaredBodyTooLarge(new Headers({"content-length":"6"}),5),true);
 assert.equal(declaredBodyTooLarge(new Headers({"content-length":"5"}),5),false);
 assert.equal(declaredBodyTooLarge(new Headers(),5),false);
 console.log("Bounded UTF-8 transport: PASS");
+
+const navigationFile = path.join(outDir,"operator-navigation.mjs");
+await rename(path.join(outDir,"operator-navigation.js"),navigationFile);
+const { safeOperatorNext } = await import(pathToFileURL(navigationFile).href);
+assert.equal(safeOperatorNext("/visualization?mode=live#graph"),"/visualization?mode=live#graph");
+for (const unsafe of [null,"https://evil.example","//evil.example","/\\evil.example","/\n/evil.example","/\t/evil.example","/login","/api/brain/health"])
+  assert.equal(safeOperatorNext(unsafe),"/");
+console.log("Operator navigation safety: PASS");

@@ -25,9 +25,12 @@ export function OperatorFoundation() {
   const [receipt, setReceipt] = useState<Receipt | null>(null);
   const [commandState, setCommandState] = useState<"idle" | "sending" | "acknowledged" | "unknown" | "rejected">("idle");
   const [logoutError, setLogoutError] = useState(false);
+  const [sessionLost, setSessionLost] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
   const sending = useRef(false);
 
   useEffect(() => {
+    if (sessionLost) return;
     const controller = new AbortController();
     let active = true;
     const timer = setTimeout(() => controller.abort(), READ_MS);
@@ -43,14 +46,14 @@ export function OperatorFoundation() {
         detail: status === 401 ? "Your session has expired or is not authorized." :
           status === 503 ? "The runtime or operator configuration is unavailable." :
           controller.signal.aborted ? "Observation timed out." : "The response was unavailable or invalid." });
-      if (status === 401) setCache({});
+      if (status === 401) { setCache({}); setSessionLost(true); setReceipt(null); }
     }).finally(() => clearTimeout(timer));
     return () => { active = false; clearTimeout(timer); controller.abort(); };
-  }, [surface, revision]);
+  }, [surface, revision, sessionLost]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (sending.current || !command.trim() || commandState === "unknown") return;
+    if (sending.current || signingOut || sessionLost || !command.trim() || commandState === "unknown") return;
     sending.current = true;
     setCommandState("sending");
     setReceipt(null);
@@ -63,7 +66,8 @@ export function OperatorFoundation() {
         body: JSON.stringify({ content: command.trim(), claim: command.trim(), source_key: "operator",
           metadata: { operator_command: true, command_mode: mode, ui_surface: "operator_foundation" }, process_now: false }),
       });
-      if ([400, 401, 403, 422].includes(response.status)) { setCommandState("rejected"); return; }
+      if (response.status === 401) { setCache({}); setSessionLost(true); setCommandState("rejected"); return; }
+      if ([400, 403, 422].includes(response.status)) { setCommandState("rejected"); return; }
       if (!response.ok) throw new Error("Command outcome unconfirmed");
       setReceipt(decodeReceipt(await response.json()));
       setCommandState("acknowledged");
@@ -72,23 +76,28 @@ export function OperatorFoundation() {
     finally { clearTimeout(timer); sending.current = false; }
   }
   async function signOut() {
+    if (signingOut || sending.current) return;
     setLogoutError(false);
+    setSigningOut(true);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12000);
     try {
-      const response = await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin", redirect: "error" });
+      const response = await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin", redirect: "error", signal: controller.signal, cache: "no-store" });
       if (!response.ok) throw new Error("Sign-out unconfirmed");
       setCache({});
       window.location.assign("/login");
     } catch { setLogoutError(true); }
+    finally { clearTimeout(timer); setSigningOut(false); }
   }
   const current = cache[surface];
-  const status = read.surface === surface ? read.status : "loading";
+  const status = sessionLost ? "session" : read.surface === surface ? read.status : "loading";
   const selected = SECTIONS.find((item) => item.id === surface);
   const unavailable = status === "unavailable" || status === "session";
   return (
     <main className={styles.shell}>
       <header className={styles.header}>
         <div><p className={styles.kicker}>BRAIN / OPERATOR CONSOLE</p><h1>Brain Observatory</h1><p>Essential controls · observed runtime data</p></div>
-        <button type="button" onClick={signOut}>Sign out</button>
+        <button type="button" onClick={signOut} disabled={signingOut || commandState === "sending"}>{signingOut ? "Signing out" : "Sign out"}</button>
       </header>
       {logoutError && <p role="alert">Sign-out could not be confirmed. Try again.</p>}
       <section className={styles.panel} aria-labelledby="command-heading">
@@ -102,7 +111,7 @@ export function OperatorFoundation() {
             <option value="solve">Solve</option><option value="teach">Teach</option><option value="inspect">Inspect</option>
             <option value="challenge">Challenge</option><option value="build_capability">Build capability</option><option value="explain_change">Explain change</option>
           </select>
-          <button type="submit" disabled={!command.trim() || commandState === "sending" || commandState === "unknown" || status === "session"}>Submit command</button>
+          <button type="submit" disabled={!command.trim() || commandState === "sending" || commandState === "unknown" || status === "session" || signingOut}>Submit command</button>
         </form>
         <div aria-live="polite">
           {commandState === "sending" && <p>Submitting; execution is not confirmed.</p>}
@@ -116,10 +125,10 @@ export function OperatorFoundation() {
       <section className={styles.panel} aria-labelledby="observations-heading">
         <h2 id="observations-heading">Runtime observations</h2>
         <nav aria-label="Observation surfaces" className={styles.nav}>
-          {SECTIONS.map((item) => <button key={item.id} type="button" aria-pressed={surface === item.id} onClick={() => setSurface(item.id)}>{item.name}</button>)}
+          {SECTIONS.map((item) => <button key={item.id} type="button" aria-pressed={surface === item.id} disabled={sessionLost} onClick={() => setSurface(item.id)}>{item.name}</button>)}
         </nav>
-        <div className={styles.row}><h3>{selected?.name}</h3><button type="button" onClick={() => setRevision((value) => value + 1)} disabled={status === "loading"}>Refresh observation</button></div>
-        <p role="status">{status === "loading" ? "Loading observation" : status === "current" ? "Observation received" : read.detail}</p>
+        <div className={styles.row}><h3>{selected?.name}</h3><button type="button" onClick={() => setRevision((value) => value + 1)} disabled={status === "loading" || sessionLost}>Refresh observation</button></div>
+        <p role="status">{status === "loading" ? "Loading observation" : status === "current" ? "Observation received" : status === "session" ? "Your session has expired or is not authorized." : read.detail}</p>
         {status === "session" && <Link href="/login" prefetch={false}>Return to sign-in</Link>}
         {current && status !== "session" && <div>
           <p>{unavailable || status === "loading" ? "Previous observation · not current" : "Point-in-time observation · refresh for current data"}: <time dateTime={current.at}>{current.at}</time></p>
