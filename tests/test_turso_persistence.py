@@ -326,3 +326,80 @@ def test_concurrent_compaction_cannot_archive_stale_selection(tmp_path, monkeypa
     assert b.compact_before(cutoff)["compacted"] == 0
     first.close()
     second.close()
+
+
+def test_recent_replay_includes_newer_archived_events_even_when_hot_limit_is_full(db):
+    store = TursoEventStore(db)
+    newest = event(2, seconds=20)
+    store.append(newest)
+    store.compact_before(BASE + timedelta(seconds=30))
+    # A backdated observation can arrive after compaction.
+    older = event(1, seconds=10)
+    store.append(older)
+    assert store.read_recent(event_types=[newest.event_type], limit=1) == [newest]
+
+
+@pytest.mark.parametrize("reader", ["read_all", "read_after", "read_recent"])
+def test_replay_uses_one_snapshot_during_compaction(tmp_path, monkeypatch, reader):
+    path = str(tmp_path / "replay-race.sqlite")
+    first, second = TursoDatabase(path), TursoDatabase(path)
+    a, b = TursoEventStore(first), TursoEventStore(second)
+    original = event(1, seconds=1)
+    a.append(original)
+    fetch = first.fetchall
+    calls = []
+
+    def race(sql, params=()):
+        rows = fetch(sql, params)
+        calls.append(sql)
+        if len(calls) == 1:
+            assert b.compact_before(BASE + timedelta(seconds=2))["compacted"] == 1
+        return rows
+
+    monkeypatch.setattr(first, "fetchall", race)
+    if reader == "read_recent":
+        result = a.read_recent(event_types=[original.event_type], limit=10)
+    elif reader == "read_after":
+        result = a.read_after(BASE, uid(0))
+    else:
+        result = a.read_all()
+    assert result == [original]
+    assert len(calls) == 1
+    assert b.read_all() == [original]
+    first.close()
+    second.close()
+
+
+def test_replay_rejects_duplicate_hot_archive_identity(db):
+    store = TursoEventStore(db)
+    original = event(1)
+    store.append(original)
+    store.compact_before(BASE + timedelta(seconds=1))
+    db.execute(
+        "INSERT INTO brain_events(id,event_type,aggregate_type,aggregate_id,causation_id,correlation_id,payload,occurred_at) "
+        "VALUES (?,?,?,?,?,?,?,?)", store._event_values(original),
+    )
+    db.commit()
+    with pytest.raises(RuntimeError, match="duplicate canonical event identity"):
+        store.read_all()
+
+
+def test_replay_rejects_archive_count_mismatch(db):
+    store = TursoEventStore(db)
+    store.append(event(1))
+    store.compact_before(BASE + timedelta(seconds=1))
+    db.execute("UPDATE brain_event_segments SET event_count=2")
+    db.commit()
+    with pytest.raises(RuntimeError, match="segment count mismatch"):
+        store.read_all()
+
+
+def test_replay_rejects_malformed_payload_instead_of_empty_object(db):
+    import json
+
+    store = TursoEventStore(db)
+    store.append(event(1))
+    db.execute("UPDATE brain_events SET payload=?", ("not-json",))
+    db.commit()
+    with pytest.raises((json.JSONDecodeError, RuntimeError)):
+        store.read_all()
