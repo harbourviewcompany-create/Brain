@@ -167,7 +167,7 @@ console.log("Independent route security contracts: PASS");
 
 const boundedFile = path.join(outDir, "bounded-http.mjs");
 await rename(path.join(outDir, "bounded-http.js"), boundedFile);
-const { readBoundedUtf8, declaredBodyTooLarge, BodyLimitError } = await import(pathToFileURL(boundedFile).href);
+const { readBoundedUtf8, declaredBodyTooLarge, BodyLimitError, upstreamFailure } = await import(pathToFileURL(boundedFile).href);
 assert.equal(await readBoundedUtf8(null, 10), "");
 const encoded = new TextEncoder().encode("a€b");
 const split = new ReadableStream({start(controller) { controller.enqueue(encoded.slice(0,2)); controller.enqueue(encoded.slice(2)); controller.close(); }});
@@ -177,7 +177,13 @@ await assert.rejects(readBoundedUtf8(new Response(new Uint8Array([0xff])).body,5
 assert.equal(declaredBodyTooLarge(new Headers({"content-length":"6"}),5),true);
 assert.equal(declaredBodyTooLarge(new Headers({"content-length":"5"}),5),false);
 assert.equal(declaredBodyTooLarge(new Headers(),5),false);
-console.log("Bounded UTF-8 transport: PASS");
+const rejectedIdentity = upstreamFailure(401);
+assert.equal(rejectedIdentity.status,502);
+assert.deepEqual(await rejectedIdentity.json(),{detail:"brain_upstream_identity_rejected"});
+assert.equal(upstreamFailure(503).status,502);
+assert.equal(upstreamFailure(403),null);
+assert.equal(upstreamFailure(200),null);
+console.log("Bounded UTF-8 transport and upstream identity separation: PASS");
 
 const navigationFile = path.join(outDir,"operator-navigation.mjs");
 await rename(path.join(outDir,"operator-navigation.js"),navigationFile);

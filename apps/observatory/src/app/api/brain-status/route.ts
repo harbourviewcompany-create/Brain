@@ -31,8 +31,10 @@ export async function GET(request: Request) {
     // Do not disclose credentials, URLs from exceptions, or response bodies.
     upstreamHealthOk = false;
   }
+  const protectedReadOk = sampleAuthed !== null && sampleAuthed.status >= 200 && sampleAuthed.status < 300;
+  const ready = upstreamHealthOk && protectedReadOk;
   return Response.json({
-    bff: upstreamHealthOk ? "ok" : "degraded",
+    bff: ready ? "ok" : "degraded",
     mode: authority.kind === "python" ? "upstream" : "sovereign",
     runtime_authority: authority.kind,
     upstream_base: authority.kind === "python" ? authority.base : "",
@@ -40,6 +42,6 @@ export async function GET(request: Request) {
     upstream_health_ok: upstreamHealthOk,
     upstream_health: upstreamHealth,
     sample_authed_beliefs: sampleAuthed,
-    fix: upstreamHealthOk ? null : "Verify the explicitly selected runtime and identity.",
+    fix: ready ? null : "Verify the explicitly selected runtime and protected API identity.",
   }, { headers: hdr });
 }
