@@ -296,3 +296,12 @@ PR #218 initial CI: main suite, container persistence, tenant RLS passed; migrat
 - REQ-14-004: archive selection and deletion must occur in a single transaction, with exact removed identities verified before commit. Stale or ignored deletion fails closed.
 - Four regression cases: two append fault points, ignored archive deletion and deterministic WAL concurrent compaction.
 - Isolated dependent branch control/brain14-wp02-ledger-atomicity-20261210; WP01 head preserved. CI pending. Remote libSQL transaction semantics, global writer fencing, historical ownership and post-cycle learning remain uncertified. Production HOLD.
+
+
+## Brain 14.0 — WP03 replay integrity (2026-12-10)
+- SOURCE: WP02 exact head 62e2733e56647db513403265d66ef6f85a38839c. WP01 exact head 793773730a601a19ecf7f5bc290891424169c67c all six workflow categories passed (1179 Python tests); WP02 all six latest workflow categories passed (1183 Python tests, corrected policy run 48706605891).
+- APPROVED: Brain 14.0 sections 2, 3, 5, 8, 10, 15, 17 and user continuation.
+- REQ-14-005: hot and archived events must be observed in one statement snapshot, including recent and cursor-based replay. Late backdated observations must not conceal newer archived events.
+- REQ-14-006: reject duplicate replay identities, malformed canonical payloads and archive count mismatches instead of silently normalizing evidence.
+- Seven regression cases; test evidence pending. Existing read-only snapshot adapter remains compatible (fetchall only). No runtime schema or external infrastructure changes.
+- Limits: recent replay scans archived segments, performance needs measurement; remote libSQL snapshot semantics, archived provenance, global writer fencing and learning continuity remain uncertified. Production HOLD.

@@ -234,6 +234,12 @@ class TursoEventStore:
 
     @staticmethod
     def _row_to_event(row: dict[str, Any]) -> BrainEvent:
+        # Canonical evidence must never silently become an empty object.
+        payload = row["payload"]
+        if isinstance(payload, (str, bytes)):
+            payload = json.loads(payload)
+        if not isinstance(payload, dict):
+            raise RuntimeError("canonical event payload is not an object")
         return BrainEvent(
             id=UUID(str(row["id"])),
             event_type=str(row["event_type"]),
@@ -241,36 +247,51 @@ class TursoEventStore:
             aggregate_id=UUID(str(row["aggregate_id"])),
             causation_id=_uuid(row.get("causation_id")),
             correlation_id=_uuid(row.get("correlation_id")),
-            payload=dict(_json_loads(row.get("payload"), {})),
+            payload=payload,
             occurred_at=_dt(row["occurred_at"]),
         )
 
-    def _archived_events(self) -> list[BrainEvent]:
+    def _snapshot_events(self, hot_query: str, params: tuple[Any, ...] = ()) -> list[BrainEvent]:
+        """Read hot and archived history in one database statement.
+
+        The caller supplies only internal SQL. A single statement prevents
+        compaction between two independently observed source snapshots.
+        This also works inside the staged cycle's existing transaction.
+        """
         rows = self.db.fetchall(
-            "SELECT payload,sha256 FROM brain_event_segments ORDER BY first_occurred_at,first_event_id"
+            f"""SELECT 'hot' AS row_kind,id,event_type,aggregate_type,aggregate_id,
+                       causation_id,correlation_id,payload,occurred_at,
+                       NULL AS segment_sha256,NULL AS segment_payload,NULL AS segment_count
+                FROM ({hot_query})
+                UNION ALL
+                SELECT 'archive',NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,
+                       sha256,payload,event_count FROM brain_event_segments""",
+            params,
         )
         events: list[BrainEvent] = []
         for row in rows:
-            payload = bytes(row["payload"])
-            if hashlib.sha256(payload).hexdigest() != str(row["sha256"]):
+            if row["row_kind"] == "hot":
+                events.append(self._row_to_event(row))
+                continue
+            payload = bytes(row["segment_payload"])
+            if hashlib.sha256(payload).hexdigest() != str(row["segment_sha256"]):
                 raise RuntimeError("event segment integrity check failed")
-            for line in gzip.decompress(payload).decode("utf-8").splitlines():
-                if line:
-                    events.append(self._row_to_event(json.loads(line)))
+            archived = [
+                self._row_to_event(json.loads(line))
+                for line in gzip.decompress(payload).decode("utf-8").splitlines()
+                if line
+            ]
+            if len(archived) != int(row["segment_count"]):
+                raise RuntimeError("event segment count mismatch")
+            events.extend(archived)
+        if len({event.id for event in events}) != len(events):
+            raise RuntimeError("duplicate canonical event identity in replay")
         return events
 
     def read_all(self, *, limit: int | None = None) -> list[BrainEvent]:
         if limit is not None and limit <= 0:
             return []
-        events = self._archived_events()
-        rows = self.db.fetchall(
-            """
-            SELECT id,event_type,aggregate_type,aggregate_id,causation_id,
-                   correlation_id,payload,occurred_at
-            FROM brain_events ORDER BY occurred_at,id
-            """
-        )
-        events.extend(self._row_to_event(row) for row in rows)
+        events = self._snapshot_events("SELECT * FROM brain_events")
         events.sort(key=lambda event: (event.occurred_at, str(event.id)))
         return events if limit is None else events[:limit]
 
@@ -286,39 +307,23 @@ class TursoEventStore:
         if not wanted:
             return []
         placeholders = ",".join("?" for _ in wanted)
-        rows = self.db.fetchall(
-            f"""
-            SELECT id,event_type,aggregate_type,aggregate_id,causation_id,
-                   correlation_id,payload,occurred_at
-            FROM brain_events WHERE event_type IN ({placeholders})
-            ORDER BY occurred_at DESC,id DESC LIMIT ?
-            """,
+        events = self._snapshot_events(
+            f"""SELECT * FROM brain_events WHERE event_type IN ({placeholders})
+                ORDER BY occurred_at DESC,id DESC LIMIT ?""",
             tuple(wanted) + (limit,),
         )
-        events = [self._row_to_event(row) for row in rows]
-        if len(events) < limit:
-            archived = [event for event in self._archived_events() if event.event_type in wanted]
-            events.extend(archived)
+        events = [event for event in events if event.event_type in wanted]
         events.sort(key=lambda event: (event.occurred_at, str(event.id)), reverse=True)
         return events[:limit]
 
     def read_after(self, occurred_at: datetime, event_id: UUID) -> list[BrainEvent]:
         cursor = (occurred_at, str(event_id))
-        events = [
-            event
-            for event in self._archived_events()
-            if (event.occurred_at, str(event.id)) > cursor
-        ]
-        rows = self.db.fetchall(
-            """
-            SELECT id,event_type,aggregate_type,aggregate_id,causation_id,
-                   correlation_id,payload,occurred_at FROM brain_events
-            WHERE occurred_at > ? OR (occurred_at = ? AND id > ?)
-            ORDER BY occurred_at,id
-            """,
+        events = self._snapshot_events(
+            """SELECT * FROM brain_events
+               WHERE occurred_at > ? OR (occurred_at = ? AND id > ?)""",
             (_iso(occurred_at), _iso(occurred_at), str(event_id)),
         )
-        events.extend(self._row_to_event(row) for row in rows)
+        events = [event for event in events if (event.occurred_at, str(event.id)) > cursor]
         events.sort(key=lambda event: (event.occurred_at, str(event.id)))
         return events
 
