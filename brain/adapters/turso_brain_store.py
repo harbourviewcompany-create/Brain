@@ -164,7 +164,9 @@ class TursoBrainStore(InMemoryBrainStore):
                 )
             )
 
-    def cognition_counters(self) -> dict[str, int]:
+    def cognition_counters(self, max_age_seconds: float = 0.0) -> dict[str, int]:
+        # Turso reads permanent indexed counts directly; no process-local cache.
+        del max_age_seconds
         return self.event_store.count_by_type(self.COGNITION_EVENT_TYPES)
 
     def refresh_if_stale(self, max_age_seconds: float) -> bool:
