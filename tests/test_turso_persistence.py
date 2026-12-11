@@ -266,3 +266,63 @@ def test_turso_cognition_counters_accept_shared_api_refresh_budget(db):
     store.event_store.append(event(3, event_type="cycle.completed"))
     assert store.cognition_counters(5.0)["cycle.completed"] == 2
     assert store.cognition_counters()["cycle.completed"] == 2
+
+
+@pytest.mark.parametrize("table", ["brain_events", "brain_event_type_counts"])
+def test_single_append_failure_rolls_back_identity_and_allows_retry(db, table):
+    store = TursoEventStore(db)
+    original = event(1)
+    db.execute(f"CREATE TRIGGER reject_append BEFORE INSERT ON {table} "
+               "BEGIN SELECT RAISE(ABORT,'append fault'); END")
+    db.commit()
+    with pytest.raises(Exception, match="append fault"):
+        store.append(original)
+    assert db.fetchone("SELECT count(*) AS n FROM brain_event_ids")["n"] == 0
+    assert store.read_all() == []
+    db.execute("DROP TRIGGER reject_append")
+    db.commit()
+    store.append(original)
+    assert store.read_all() == [original]
+    assert store.count_by_type([original.event_type]) == {original.event_type: 1}
+
+
+def test_compaction_ignored_delete_rolls_back_segment(db):
+    store = TursoEventStore(db)
+    original = event(1)
+    store.append(original)
+    db.execute("CREATE TRIGGER ignore_delete BEFORE DELETE ON brain_events "
+               "BEGIN SELECT RAISE(IGNORE); END")
+    db.commit()
+    with pytest.raises(RuntimeError, match="source changed"):
+        store.compact_before(BASE + timedelta(seconds=1))
+    assert db.fetchone("SELECT count(*) AS n FROM brain_event_segments")["n"] == 0
+    assert store.read_all() == [original]
+
+
+def test_concurrent_compaction_cannot_archive_stale_selection(tmp_path, monkeypatch):
+    import sqlite3
+
+    path = str(tmp_path / "compaction-race.sqlite")
+    first, second = TursoDatabase(path), TursoDatabase(path)
+    first.execute("PRAGMA journal_mode=WAL").fetchone()
+    a, b = TursoEventStore(first), TursoEventStore(second)
+    original = event(1)
+    a.append(original)
+    cutoff = BASE + timedelta(seconds=1)
+    fetch = first.fetchall
+
+    def race(sql, params=()):
+        rows = fetch(sql, params)
+        if "WHERE occurred_at < ?" in sql:
+            assert b.compact_before(cutoff)["compacted"] == 1
+        return rows
+
+    monkeypatch.setattr(first, "fetchall", race)
+    with pytest.raises((sqlite3.OperationalError, RuntimeError)):
+        a.compact_before(cutoff)
+    assert b.read_all() == [original]
+    assert second.fetchone("SELECT count(*) AS n FROM brain_event_segments")["n"] == 1
+    assert second.fetchone("SELECT count(*) AS n FROM brain_events")["n"] == 0
+    assert b.compact_before(cutoff)["compacted"] == 0
+    first.close()
+    second.close()

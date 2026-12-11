@@ -192,39 +192,16 @@ class TursoEventStore:
         )
 
     def append(self, event: BrainEvent) -> None:
-        with self.db._lock:
-            cur = self.db.connection.execute(
-                "INSERT OR IGNORE INTO brain_event_ids(id, occurred_at) VALUES (?, ?)",
-                (str(event.id), _iso(event.occurred_at)),
-            )
-            if int(cur.rowcount or 0) == 0:
-                self.db.connection.rollback()
-                return
-            self.db.connection.execute(
-                """
-                INSERT INTO brain_events(
-                    id,event_type,aggregate_type,aggregate_id,causation_id,
-                    correlation_id,payload,occurred_at
-                ) VALUES (?,?,?,?,?,?,?,?)
-                """,
-                self._event_values(event),
-            )
-            self.db.connection.execute(
-                """
-                INSERT INTO brain_event_type_counts(event_type,event_count) VALUES (?,1)
-                ON CONFLICT(event_type) DO UPDATE SET event_count=event_count+1
-                """,
-                (event.event_type,),
-            )
-            self.db.connection.commit()
+        # Single and batch writes must share the same rollback boundary.
+        self.append_many((event,))
 
     def append_many(self, events: Iterable[BrainEvent]) -> int:
         materialized = list(events)
         if not materialized:
             return 0
         with self.db._lock:
+            self.db.connection.execute("BEGIN")
             try:
-                self.db.connection.execute("BEGIN")
                 for event in materialized:
                     cur = self.db.connection.execute(
                         "INSERT OR IGNORE INTO brain_event_ids(id, occurred_at) VALUES (?, ?)",
@@ -249,7 +226,7 @@ class TursoEventStore:
                         (event.event_type,),
                     )
                 self.db.connection.commit()
-            except Exception:
+            except BaseException:
                 self.db.connection.rollback()
                 raise
         # Match PostgresEventStore: report submitted count, not inserted count.
@@ -365,27 +342,28 @@ class TursoEventStore:
         """
         if max_events <= 0:
             raise ValueError("max_events must be positive")
-        rows = self.db.fetchall(
-            """
-            SELECT id,event_type,aggregate_type,aggregate_id,causation_id,
-                   correlation_id,payload,occurred_at FROM brain_events
-            WHERE occurred_at < ? ORDER BY occurred_at,id LIMIT ?
-            """,
-            (_iso(cutoff), max_events),
-        )
-        if not rows:
-            return {"compacted": 0, "segment_id": None}
-        canonical = b"".join(
-            (_json_dumps(row) + "\n").encode("utf-8") for row in rows
-        )
-        compressed = gzip.compress(canonical, compresslevel=9, mtime=0)
-        digest = hashlib.sha256(compressed).hexdigest()
-        segment_id = str(uuid4())
-        event_types = sorted({str(row["event_type"]) for row in rows})
-        created_at = _iso(datetime.now(timezone.utc))
         with self.db._lock:
+            self.db.connection.execute("BEGIN")
             try:
-                self.db.connection.execute("BEGIN")
+                rows = self.db.fetchall(
+                    """
+                    SELECT id,event_type,aggregate_type,aggregate_id,causation_id,
+                           correlation_id,payload,occurred_at FROM brain_events
+                    WHERE occurred_at < ? ORDER BY occurred_at,id LIMIT ?
+                    """,
+                    (_iso(cutoff), max_events),
+                )
+                if not rows:
+                    self.db.connection.commit()
+                    return {"compacted": 0, "segment_id": None}
+                canonical = b"".join(
+                    (_json_dumps(row) + "\n").encode("utf-8") for row in rows
+                )
+                compressed = gzip.compress(canonical, compresslevel=9, mtime=0)
+                digest = hashlib.sha256(compressed).hexdigest()
+                segment_id = str(uuid4())
+                event_types = sorted({str(row["event_type"]) for row in rows})
+                created_at = _iso(datetime.now(timezone.utc))
                 self.db.connection.execute(
                     """
                     INSERT INTO brain_event_segments(
@@ -413,12 +391,20 @@ class TursoEventStore:
                 ).fetchone()
                 if not check or str(check[0]) != digest or int(check[1]) != len(compressed):
                     raise RuntimeError("event segment verification failed before hot delete")
-                self.db.connection.executemany(
-                    "DELETE FROM brain_events WHERE id=?",
-                    [(str(row["id"]),) for row in rows],
-                )
+                # Verify the exact rows removed; a stale selection or ignored
+                # delete must never publish an overlapping archive segment.
+                ids = [str(row["id"]) for row in rows]
+                for offset in range(0, len(ids), 200):
+                    chunk = ids[offset:offset + 200]
+                    placeholders = ",".join("?" for _ in chunk)
+                    removed = self.db.connection.execute(
+                        f"DELETE FROM brain_events WHERE id IN ({placeholders}) RETURNING id",
+                        tuple(chunk),
+                    ).fetchall()
+                    if len(removed) != len(chunk) or {str(row[0]) for row in removed} != set(chunk):
+                        raise RuntimeError("event compaction source changed before deletion")
                 self.db.connection.commit()
-            except Exception:
+            except BaseException:
                 self.db.connection.rollback()
                 raise
         return {
