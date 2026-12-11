@@ -14,6 +14,7 @@ import json
 import os
 import sqlite3
 import sys
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, time, timezone
 from decimal import Decimal
@@ -309,6 +310,18 @@ def ensure_runtime_schema(connection: sqlite3.Connection) -> None:
             raise RuntimeError(f"runtime table {table} missing required columns: {missing}")
 
 
+def initialize_legacy_ledger(connection: sqlite3.Connection, original_tables: set[str]) -> None:
+    """Derive new indexes only during conversion, never during verification."""
+    indexes = {"brain_event_ids", "brain_event_type_counts"}
+    if indexes <= original_tables:
+        return
+    if indexes & original_tables or "brain_event_segments" in original_tables:
+        raise RuntimeError("partial or archived legacy ledger requires explicit reconciliation")
+    connection.execute("INSERT INTO brain_event_ids(id,occurred_at) SELECT id,occurred_at FROM brain_events")
+    connection.execute("INSERT INTO brain_event_type_counts(event_type,event_count) SELECT event_type,count(*) FROM brain_events GROUP BY event_type")
+    connection.commit()
+
+
 def convert(postgres_dsn: str, sqlite_path: Path, evidence_dir: Path) -> dict[str, Any]:
     try:
         import psycopg
@@ -385,7 +398,9 @@ def convert(postgres_dsn: str, sqlite_path: Path, evidence_dir: Path) -> dict[st
                 if source_manifest[table.sqlite_name] != destination_manifest[table.sqlite_name]:
                     raise RuntimeError(f"source/destination integrity mismatch for {table.sqlite_name}")
 
+            legacy_tables = set(sqlite_tables(destination))
             ensure_runtime_schema(destination)
+            initialize_legacy_ledger(destination, legacy_tables)
             destination.execute("VACUUM")
             destination.commit()
         finally:
@@ -582,26 +597,67 @@ def import_to_turso(sqlite_path: Path, evidence_dir: Path) -> dict[str, Any]:
             local.close()
 
 
-def verify_existing_sqlite(sqlite_path: Path, evidence_dir: Path) -> dict[str, Any]:
-    connection = sqlite3.connect(sqlite_path)
-    writer = EvidenceWriter(evidence_dir)
+@contextmanager
+def open_immutable_sqlite(sqlite_path: Path) -> Iterator[sqlite3.Connection]:
+    """Inspect only a complete, owner-supplied offline snapshot; never bootstrap."""
+    path = sqlite_path.resolve(strict=True)
+    if not path.is_file():
+        raise RuntimeError("snapshot must be a regular file")
+
+    def check_sidecars() -> None:
+        if any(Path(str(path) + suffix).exists() for suffix in ("-wal", "-shm", "-journal")):
+            raise RuntimeError("snapshot has sidecars; obtain a complete offline SQLite backup")
+
+    def digest() -> str:
+        with path.open("rb") as handle:
+            return hashlib.file_digest(handle, "sha256").hexdigest()
+
+    check_sidecars()
+    before = digest()
+    connection = sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True)
     try:
-        ensure_runtime_schema(connection)
-        manifest = {
-            table: digest_sqlite_table(connection, table, sqlite_columns(connection, table))
-            for table in sqlite_tables(connection)
-        }
-        verification = {
-            "verified": True,
-            "table_count": len(manifest),
-            "row_count": sum(item["row_count"] for item in manifest.values()),
-        }
-        writer.write_json("sqlite_full_integrity.json", manifest)
-        writer.write_json("sqlite_full_verification.json", verification)
-        writer.finalize_hashes(sqlite_path)
-        return verification
+        connection.execute("PRAGMA query_only=ON")
+        if connection.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+            raise RuntimeError("snapshot integrity check failed")
+        yield connection
     finally:
         connection.close()
+        check_sidecars()
+        if digest() != before:
+            raise RuntimeError("snapshot bytes changed during verification")
+
+
+def reject_snapshot_output(sqlite_path: Path, output: Path) -> None:
+    if output.resolve() == sqlite_path.resolve() or (
+        output.exists() and os.path.samefile(sqlite_path, output)
+    ):
+        raise RuntimeError("evidence output must not overwrite the source snapshot")
+
+
+def verify_existing_sqlite(sqlite_path: Path, evidence_dir: Path) -> dict[str, Any]:
+    for name in ("sqlite_full_integrity.json", "sqlite_full_verification.json", "artifact_sha256.json"):
+        reject_snapshot_output(sqlite_path, evidence_dir / name)
+    with open_immutable_sqlite(sqlite_path) as connection:
+        existing = set(sqlite_tables(connection))
+        for table, required in REQUIRED_RUNTIME_COLUMNS.items():
+            if table not in existing:
+                raise RuntimeError(f"required runtime table missing: {table}")
+            if not required <= set(sqlite_columns(connection, table)):
+                raise RuntimeError(f"runtime table {table} missing required columns")
+        manifest = {
+            table: digest_sqlite_table(connection, table, sqlite_columns(connection, table))
+            for table in sorted(existing)
+        }
+    verification = {
+        "verified": True,
+        "table_count": len(manifest),
+        "row_count": sum(item["row_count"] for item in manifest.values()),
+    }
+    writer = EvidenceWriter(evidence_dir)
+    writer.write_json("sqlite_full_integrity.json", manifest)
+    writer.write_json("sqlite_full_verification.json", verification)
+    writer.finalize_hashes(sqlite_path)
+    return verification
 
 
 def parse_args(argv: Sequence[str]) -> argparse.Namespace:

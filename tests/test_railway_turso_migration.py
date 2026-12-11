@@ -10,11 +10,13 @@ from uuid import UUID
 import pytest
 
 from brain.adapters.turso_schema import TURSO_SCHEMA
+from tools.verify_event_replay_equivalence import snapshot_replay
 from tools.railway_turso_migration import (
     MultisetDigest,
     canonical_row,
     ensure_runtime_schema,
     import_to_turso,
+    initialize_legacy_ledger,
     normalize,
     verify_existing_sqlite,
 )
@@ -176,3 +178,74 @@ def test_nonempty_non_equivalent_remote_fails_before_importing_local_rows(tmp_pa
         assert ids == ["00000000-0000-0000-0000-000000000999"]
     finally:
         remote.close()
+
+
+def test_snapshot_verifiers_preserve_exact_bytes(tmp_path):
+    database = tmp_path / "brain.sqlite"
+    make_runtime_sqlite(database)
+    before = database.read_bytes()
+    result = verify_existing_sqlite(database, tmp_path / "evidence")
+    assert result["verified"]
+    assert snapshot_replay(database)[0] == 1
+    assert database.read_bytes() == before
+
+
+def test_incomplete_snapshot_is_not_bootstrapped(tmp_path):
+    database = tmp_path / "incomplete.sqlite"
+    with sqlite3.connect(database) as connection:
+        connection.execute("CREATE TABLE unrelated (id INTEGER)")
+    before = database.read_bytes()
+    with pytest.raises(RuntimeError, match="required runtime table missing"):
+        verify_existing_sqlite(database, tmp_path / "evidence")
+    assert database.read_bytes() == before
+    assert not (tmp_path / "evidence").exists()
+
+
+def test_snapshot_with_missing_permanent_identity_fails_without_repair(tmp_path):
+    database = tmp_path / "brain.sqlite"
+    make_runtime_sqlite(database)
+    with sqlite3.connect(database) as connection:
+        connection.execute("DELETE FROM brain_event_ids")
+    before = database.read_bytes()
+    with pytest.raises(RuntimeError, match="permanent counts do not match replay"):
+        snapshot_replay(database)
+    assert database.read_bytes() == before
+
+
+def test_snapshot_with_sidecar_is_rejected_without_writes(tmp_path):
+    database = tmp_path / "brain.sqlite"
+    make_runtime_sqlite(database)
+    sidecar = Path(str(database) + "-wal")
+    sidecar.write_bytes(b"unverified WAL")
+    before = database.read_bytes()
+    with pytest.raises(RuntimeError, match="snapshot has sidecars"):
+        verify_existing_sqlite(database, tmp_path / "evidence")
+    assert database.read_bytes() == before
+    assert sidecar.read_bytes() == b"unverified WAL"
+
+
+def test_snapshot_evidence_output_cannot_overwrite_snapshot(tmp_path):
+    database = tmp_path / "sqlite_full_integrity.json"
+    make_runtime_sqlite(database)
+    before = database.read_bytes()
+    with pytest.raises(RuntimeError, match="must not overwrite"):
+        verify_existing_sqlite(database, tmp_path)
+    assert database.read_bytes() == before
+
+
+def test_legacy_conversion_derives_indexes_only_when_both_absent(tmp_path):
+    database = tmp_path / "brain.sqlite"
+    make_runtime_sqlite(database)
+    with sqlite3.connect(database) as connection:
+        connection.execute("DELETE FROM brain_event_ids")
+        connection.execute("DELETE FROM brain_event_type_counts")
+        initialize_legacy_ledger(connection, {"brain_events"})
+    assert snapshot_replay(database)[0] == 1
+
+
+def test_partial_legacy_indexes_require_reconciliation(tmp_path):
+    database = tmp_path / "brain.sqlite"
+    make_runtime_sqlite(database)
+    with sqlite3.connect(database) as connection:
+        with pytest.raises(RuntimeError, match="explicit reconciliation"):
+            initialize_legacy_ledger(connection, {"brain_events", "brain_event_ids"})
