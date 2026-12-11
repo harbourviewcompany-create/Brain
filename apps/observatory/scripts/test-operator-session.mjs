@@ -10,6 +10,7 @@
  * its types stripped by hand, so what is exercised here is what ships.
  */
 import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import { rename } from "node:fs/promises";
@@ -95,14 +96,26 @@ assert.equal(await verifySession(config, `${now + 999}.`, now), false);
 assert.equal(await verifySession(config, `${now + 999}.deadbeef`, now), false, "a bad signature must be rejected");
 
 // Extending the expiry without re-signing must not validate.
-const [, signature] = session.value.split(".");
-const extended = `${now + SESSION_TTL_SECONDS * 10}.${signature}`;
+const [version, expiry, nonce, signature] = session.value.split(".");
+const extended = `${version}.${now + SESSION_TTL_SECONDS * 10}.${nonce}.${signature}`;
 assert.equal(await verifySession(config, extended, now), false, "expiry is covered by the signature");
 
 // A session signed with a different secret must not validate.
 const other = await issueSession({ accessKey: "k", sessionSecret: "different-secret" }, now);
 assert.equal(await verifySession(config, other.value, now), false, "sessions must not be portable across secrets");
 
+// An access-key rotation must revoke sessions even when the signing secret is unchanged.
+assert.equal(await verifySession({...config,accessKey:"rotated-access-key"},session.value,now),false);
+const second = await issueSession(config,now);
+assert.notEqual(second.value,session.value,"same-second logins must mint distinct sessions");
+assert.equal(await verifySession(config,second.value,now),true);
+assert.equal(await verifySession(config,`${version}.${expiry}.${second.value.split(".")[2]}.${signature}`,now),false);
+assert.equal(await verifySession(config,session.value,now+SESSION_TTL_SECONDS),false);
+assert.equal(await verifySession(config,session.value,now-61),false,"future validity must be bounded");
+assert.equal(await verifySession(config,session.value,now-60),true,"allow bounded clock skew");
+assert.equal(await verifySession(config,"x".repeat(129),now),false);
+const oldSignature = createHmac("sha256",config.sessionSecret).update(`v1:${expiry}`).digest("base64url");
+assert.equal(await verifySession(config,`${expiry}.${oldSignature}`,now),false,"legacy unbound sessions must be invalidated");
 assert.equal(OPERATOR_COOKIE, "brain_operator");
 
 console.log("Operator session verification: PASS");
