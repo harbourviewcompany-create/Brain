@@ -74,9 +74,9 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p evidence
-          npm run start -- -H 127.0.0.1 -p 3000 >/tmp/brain-observatory-next.log 2>&1 &
+          node node_modules/next/dist/bin/next start -H 127.0.0.1 -p 3000 >/tmp/brain-observatory-next.log 2>&1 &
           server_pid=$!
-          trap 'kill "$server_pid" >/dev/null 2>&1 || true' EXIT
+          trap 'kill "$server_pid" >/dev/null 2>&1 || true; wait "$server_pid" 2>/dev/null || true' EXIT
 
           ready=0
           for attempt in $(seq 1 40); do

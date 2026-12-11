@@ -13,7 +13,7 @@ import { pathToFileURL } from "node:url";
 const root = path.resolve("../..");
 const temp = mkdtempSync(path.join(tmpdir(), "brain-canonical-fixture-"));
 const python = process.env.PYTHON_EXECUTABLE || "python";
-const browserBase = "http://127.0.0.1:3000";
+const browserBase = "http://127.0.0.1:3001";
 const origin = "https://observatory.fixture";
 const apiBase = "https://127.0.0.1/api";
 const apiKey = "synthetic-canonical-api-key";
@@ -64,7 +64,7 @@ function startPython() {
     { ...baseEnv, BRAIN_STORAGE_BACKEND:"turso", TURSO_DATABASE_URL:path.join(temp,"fixture.sqlite"), BRAIN_INLINE_COGNITION:"0" });
 }
 function startNext(key=apiKey) {
-  return launch(process.execPath,["node_modules/next/dist/bin/next","start","-H","127.0.0.1","-p","3000"],process.cwd(),
+  return launch(process.execPath,["node_modules/next/dist/bin/next","start","-H","127.0.0.1","-p","3001"],process.cwd(),
     { ...safeEnv, NODE_ENV:"production", NODE_EXTRA_CA_CERTS:path.join(temp,"cert.pem"),
       BRAIN_RUNTIME_MODE:"python", BRAIN_API_URL:apiBase, BRAIN_API_ALLOWED_HOSTS:"127.0.0.1",
       BRAIN_API_KEY:key, BRAIN_UPSTREAM_ACCEPTS_OIDC:"false", OBSERVATORY_ALLOWED_ORIGINS:origin,
@@ -75,7 +75,11 @@ async function response(route, options={}) {
 }
 async function login() {
   const r=await response("/api/auth/login",{method:"POST",headers:{"origin":origin,"content-type":"application/json"},body:JSON.stringify({access_key:operatorKey})});
-  assert.equal(r.status,200,"operator login");
+  if (!r.ok) {
+    const payload=await r.json().catch(()=>null);
+    const detail=typeof payload?.detail==="string"&&/^[a-z_]{1,80}$/.test(payload.detail)?payload.detail:"unclassified";
+    throw Error("canonical operator login failed: "+r.status+" "+detail);
+  }
   const cookie = r.headers.get("set-cookie")?.split(";")[0];
   assert.ok(cookie?.startsWith("brain_operator="));
   return cookie;
@@ -119,6 +123,8 @@ try {
   assert.equal(health.persistence,"turso");
   assert.equal(health.database,"connected");
   assert.equal(health.continuous_daemon,false);
+  const runner=await read("runner/status",cookie);
+  assert.equal(runner.source,"durable","counters must come from the durable ledger");
   const before=health.heartbeat.ticks;
   for(const surface of SURFACES) decodeObservation(surface,await read(surface,cookie));
   const diagnostic=await response("/api/brain-status",{headers:{cookie}});
@@ -138,6 +144,9 @@ try {
   steps.push("Real canonical mutation accepted once; forged origin denied; durable signal event observable");
   await stop(backend); backend=startPython(); await waitBackend(backend);
   const restarted=await read("signals",cookie);
+  const restartedRunner=await read("runner/status",cookie);
+  assert.equal(restartedRunner.source,"durable");
+  assert.equal(restartedRunner.signals_enqueued,1,"canonical enqueue counter survives restart");
   assert.equal(restarted.items.filter(x=>x.id===receipt.id).length,1);
   assert.equal(restarted.items.length,listed.items.length);
   decodeObservation("signals",restarted);
@@ -147,6 +156,7 @@ try {
   assert.equal(wrong.status,502);
   assert.equal((await wrong.json()).detail,"brain_upstream_identity_rejected");
   steps.push("Upstream credential failure distinguished from operator expiry");
+  assert.ok(!backend.getLog().includes("durable cognition counters unavailable"),"durable counter fallback is forbidden in this gate");
   await stop(frontend); frontend=null;
   await stop(backend); backend=null;
   console.log("Canonical HTTPS Python/BFF integration: PASS");
