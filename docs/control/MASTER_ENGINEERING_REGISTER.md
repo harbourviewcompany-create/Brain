@@ -305,3 +305,20 @@ PR #218 initial CI: main suite, container persistence, tenant RLS passed; migrat
 - REQ-14-006: reject duplicate replay identities, malformed canonical payloads and archive count mismatches instead of silently normalizing evidence.
 - Seven regression cases; test evidence pending. Existing read-only snapshot adapter remains compatible (fetchall only). No runtime schema or external infrastructure changes.
 - Limits: recent replay scans archived segments, performance needs measurement; remote libSQL snapshot semantics, archived provenance, global writer fencing and learning continuity remain uncertified. Production HOLD.
+
+
+## Brain 15.0 — GOV01 permanent engineering operating standard (2026-12-10)
+- SOURCE: latest PR #220 exact head 185739a7013d330021dff14c4b2327059e90e4c5; all six latest workflow categories passed, test run 48706752254 (1190 Python tests, one warning), canonical HTTPS integration and restart run 48706752246 job 149719749880 passed. PRs #215/#217/#218/#219 latest six categories passed; no production certification.
+- APPROVED: Brain 15.0 proposed directive accepted by user continuation. Operational translation, not verbatim source archive; full conversation import remains a provenance gap.
+- REQ-15-001: root AGENTS.md must link to existing authoritative controls, standard and integration register; existing control validator requires these artifacts and reference markers.
+- REQ-15-002: permanent engineering lifecycle, priority, scoped evidence, failure classification, blockers, source preservation and production HOLD; integrate with existing governance rather than parallel registers.
+- Validation: static control checks and exact-head CI pending. Governance text cannot prove actual compliance or certify runtime. Complete architectural inventory and requirement coverage remain open. No runtime changes.
+- Next: verify GOV01 CI, then continue global canonical writer ownership and durable learning. Production HOLD; historical exports and isolated remote libSQL still blocked.
+
+
+## Brain 15.0 — WP04 canonical identity conflict enforcement (2026-12-11)
+- SOURCE: exact GOV01 head fd51f45c6701db5e0cef023a9c872acdc452b3cc; all six workflow categories passed, test run 48707443970 job 149722092061 (1190 Python tests, one warning), control run 48707458435. APPROVED: Brain 14.0 canonical integrity and Brain 15.0 sections 2–4, user build continuation.
+- REQ-15-003: canonical append may acknowledge a reused event ID only when all persisted canonical fields and identity timestamp agree. Conflicts and orphan identities fail closed; atomic batch rollback preserves prior evidence.
+- Root cause: INSERT OR IGNORE skipped existing IDs regardless of contents and could hide other constraint failures. Change to explicit conflict-targeted INSERT ... RETURNING and verify exact identity and replayed canonical fields within the same write transaction. Reuse verified hot/archive replay rather than add a new digest schema or reconstruct missing records.
+- Sixteen regression cases: seven field conflicts across hot and archived history, conflicting batch rollback, orphan identity. Exact-head CI pending; prior baseline preserved. Archive duplicate lookup may be expensive; benchmark before certification. Direct writers and post-cycle learning still require global fencing; remote libSQL and historical ownership remain BLOCKED.
+- Rollback: revert isolated code/tests only, never alter historical data. Production HOLD. Next: exact-head CI, writer ownership inventory and transaction integration.

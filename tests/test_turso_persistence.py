@@ -403,3 +403,53 @@ def test_replay_rejects_malformed_payload_instead_of_empty_object(db):
     db.commit()
     with pytest.raises((json.JSONDecodeError, RuntimeError)):
         store.read_all()
+
+
+@pytest.mark.parametrize("archived", [False, True])
+@pytest.mark.parametrize("field", ["payload", "event_type", "aggregate_id", "causation_id", "correlation_id", "occurred_at", "aggregate_type"])
+def test_duplicate_identity_requires_full_canonical_equivalence(db, archived, field):
+    from dataclasses import replace
+
+    store = TursoEventStore(db)
+    original = event(1, causation=91, correlation=92)
+    store.append(original)
+    if archived:
+        store.compact_before(BASE + timedelta(seconds=1))
+    differences = {
+        "payload": {"value": 999},
+        "event_type": "contradictory.event",
+        "aggregate_id": uid(999),
+        "causation_id": uid(999),
+        "correlation_id": uid(999),
+        "occurred_at": BASE + timedelta(seconds=1),
+        "aggregate_type": "different",
+    }
+    store.append(original)
+    with pytest.raises(RuntimeError, match="identity conflicts"):
+        store.append(replace(original, **{field: differences[field]}))
+    assert store.read_all() == [original]
+    assert store.count_by_type([original.event_type]) == {original.event_type: 1}
+
+
+def test_conflicting_batch_rolls_back_other_new_events(db):
+    from dataclasses import replace
+
+    store = TursoEventStore(db)
+    original = event(1)
+    store.append(original)
+    with pytest.raises(RuntimeError, match="identity conflicts"):
+        store.append_many([event(2), replace(original, payload={"different": True})])
+    assert store.read_all() == [original]
+    assert db.fetchone("SELECT count(*) AS n FROM brain_event_ids")["n"] == 1
+
+
+def test_orphan_identity_is_not_acknowledged_as_success(db):
+    store = TursoEventStore(db)
+    original = event(1)
+    store.append(original)
+    db.execute("DELETE FROM brain_events WHERE id=?", (str(original.id),))
+    db.commit()
+    with pytest.raises(RuntimeError, match="no unique historical record"):
+        store.append(original)
+    assert store.read_all() == []
+    assert db.fetchone("SELECT count(*) AS n FROM brain_event_ids")["n"] == 1

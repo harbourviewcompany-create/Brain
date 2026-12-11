@@ -203,11 +203,13 @@ class TursoEventStore:
             self.db.connection.execute("BEGIN")
             try:
                 for event in materialized:
-                    cur = self.db.connection.execute(
-                        "INSERT OR IGNORE INTO brain_event_ids(id, occurred_at) VALUES (?, ?)",
+                    inserted = self.db.connection.execute(
+                        "INSERT INTO brain_event_ids(id, occurred_at) VALUES (?, ?) "
+                        "ON CONFLICT(id) DO NOTHING RETURNING id",
                         (str(event.id), _iso(event.occurred_at)),
-                    )
-                    if int(cur.rowcount or 0) == 0:
+                    ).fetchall()
+                    if not inserted:
+                        self._verify_duplicate(event)
                         continue
                     self.db.connection.execute(
                         """
@@ -231,6 +233,29 @@ class TursoEventStore:
                 raise
         # Match PostgresEventStore: report submitted count, not inserted count.
         return len(materialized)
+
+    def _verify_duplicate(self, event: BrainEvent) -> None:
+        """A retry is successful only if its complete canonical record agrees.
+
+        Called after the conditional identity write, inside the same transaction.
+        Search both storage tiers; a missing record or divergent identity is
+        evidence of an unresolved conflict, not permission to repair history.
+        """
+        identity = self.db.fetchone(
+            "SELECT occurred_at FROM brain_event_ids WHERE id=?", (str(event.id),),
+        )
+        if identity is None or _iso(_dt(identity["occurred_at"])) != _iso(event.occurred_at):
+            raise RuntimeError("canonical event identity conflicts with existing record")
+        matches = [
+            item for item in self._snapshot_events(
+                "SELECT * FROM brain_events WHERE id=?", (str(event.id),),
+            )
+            if item.id == event.id
+        ]
+        if len(matches) != 1:
+            raise RuntimeError("canonical event identity has no unique historical record")
+        if self._event_values(matches[0]) != self._event_values(event):
+            raise RuntimeError("canonical event identity conflicts with existing record")
 
     @staticmethod
     def _row_to_event(row: dict[str, Any]) -> BrainEvent:
