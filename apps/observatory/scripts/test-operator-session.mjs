@@ -205,3 +205,10 @@ assert.equal(safeOperatorNext("/visualization?mode=live#graph"),"/visualization?
 for (const unsafe of [null,"https://evil.example","//evil.example","/\\evil.example","/\n/evil.example","/\t/evil.example","/login","/api/brain/health"])
   assert.equal(safeOperatorNext(unsafe),"/");
 console.log("Operator navigation safety: PASS");
+
+// A path that is local before normalization must remain local after normalization.
+for (const unsafe of ["/a/..//evil.example","/%2e%2e//evil.example","/a/%2E%2E//evil.example","/api","/login/","/a/../api","/a/../login/"])
+  assert.equal(safeOperatorNext(unsafe),"/", "normalized redirect must remain safe");
+for (const safe of ["/a/../visualization?mode=live#graph","/visualization?next=//example.com"])
+  assert.equal(new URL(safeOperatorNext(safe),"https://observatory.invalid").origin,"https://observatory.invalid");
+console.log("Normalized navigation safety: PASS");
