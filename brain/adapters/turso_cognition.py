@@ -217,9 +217,10 @@ class TursoSensoryInbox:
             )
         return item_id, "pending"
 
-    def claim_next(self) -> dict[str, Any] | None:
+    def claim_next(self, reservation: tuple[str, int] | None = None) -> dict[str, Any] | None:
         now = self._now()
         with self._transaction() as conn:
+            self._guard_transition(conn, reservation)
             # Single conditional database write; no process-local select/claim gap.
             rows = _rows(conn.execute(
                 """UPDATE brain_sensory_inbox SET status='processing', attempts=attempts+1, claimed_at=?
@@ -252,6 +253,20 @@ class TursoSensoryInbox:
         ).fetchall()
         if len(rows) != 1:
             raise SensoryClaimConflict("stale cognitive execution owner")
+
+    @classmethod
+    def _guard_transition(cls, conn, reservation: tuple[str, int] | None) -> None:
+        if reservation is not None:
+            cls._fence(conn, reservation)
+            return
+        # Legacy queue callers are only allowed when no fenced owner exists.
+        # A conditional write serializes this check with owner acquisition.
+        rows = conn.execute(
+            """UPDATE brain_cognition_owner SET generation=generation
+               WHERE singleton=1 AND owner IS NULL RETURNING generation"""
+        ).fetchall()
+        if len(rows) != 1:
+            raise SensoryClaimConflict("queue transition requires the active execution owner")
 
     def stage_cycle(self, reservation: tuple[str, int]) -> StagedCycleEvents:
         # Short database snapshot, not the computation transaction.
@@ -364,9 +379,11 @@ class TursoSensoryInbox:
                 (item_id, str(result.cycle_id), attempt, _json_dumps(result), now))
 
     def complete_cycle(self, item: dict[str, Any], result: Any) -> None:
+        # Legacy completion cannot bypass the staged bundle of a fenced owner.
         now = self._now()
         item_id, attempt = str(item["id"]), int(item["attempts"])
         with self._transaction() as conn:
+            self._guard_transition(conn, None)
             changed = conn.execute(
                 """UPDATE brain_sensory_inbox SET status='completed', completed_at=?,last_error=NULL
                    WHERE id=? AND attempts=? AND status='processing' RETURNING id""",
@@ -380,10 +397,12 @@ class TursoSensoryInbox:
                 (item_id, str(result.cycle_id), attempt, _json_dumps(result), now),
             )
 
-    def fail_claim(self, item: dict[str, Any], error: str) -> None:
+    def fail_claim(self, item: dict[str, Any], error: str,
+                   reservation: tuple[str, int] | None = None) -> None:
         # The cycle may have appended events before failing. Retain the item
         # and refuse implicit reprocessing until event reconciliation exists.
         with self._transaction() as conn:
+            self._guard_transition(conn, reservation)
             conn.execute(
                 """UPDATE brain_sensory_inbox SET status='failed',completed_at=?,last_error=?
                    WHERE id=? AND attempts=? AND status='processing'""",

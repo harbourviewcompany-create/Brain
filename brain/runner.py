@@ -34,7 +34,30 @@ class ContinuousCognitionRunner:
     execution_reservation: tuple[str, int] | None = None
 
     def run_once(self) -> bool:
-        item = self.inbox.claim_next()
+        acquire = getattr(self.inbox, "acquire_execution", None)
+        if self.execution_reservation is None and callable(acquire):
+            reservation = acquire()
+            if reservation is None:
+                return False
+            self.execution_reservation = reservation
+            try:
+                self.cycle._belief_cache.clear()
+                self.cycle.hydrate_beliefs(from_checkpoint=False)
+                result = self._run_once_owned()
+                self.inbox.release_execution(reservation)
+                return result
+            finally:
+                # On failure retain durable ownership for reconciliation.
+                self.execution_reservation = None
+        return self._run_once_owned()
+
+    def _claim_next(self) -> dict[str, Any] | None:
+        if self.execution_reservation is not None:
+            return self.inbox.claim_next(self.execution_reservation)
+        return self.inbox.claim_next()
+
+    def _run_once_owned(self) -> bool:
+        item = self._claim_next()
         if item is None:
             if not self.enable_endogenous:
                 return False
@@ -105,7 +128,10 @@ class ContinuousCognitionRunner:
             if callable(durable_completion):
                 # Preserve any partially committed cognitive effects for audit;
                 # never repeat an ambiguous claim. A completed row is immutable.
-                self.inbox.fail_claim(item, type(exc).__name__)
+                if self.execution_reservation is not None:
+                    self.inbox.fail_claim(item, type(exc).__name__, self.execution_reservation)
+                else:
+                    self.inbox.fail_claim(item, type(exc).__name__)
                 log.exception("durable cognitive claim failed", extra={"inbox_id": str(item["id"])})
                 # Do not let the enclosing heartbeat release ownership or
                 # continue another cycle after ambiguous effects.
@@ -142,7 +168,7 @@ class ContinuousCognitionRunner:
                 source_key=thought.source_key, content=thought.content,
                 claim=thought.claim, payload=thought.as_inbox_payload(),
             )
-            item = self.inbox.claim_next()
+            item = self._claim_next()
             return self._process_inbox_item(item) if item is not None else False
 
         inbox_id = self._enqueue_thought(thought)

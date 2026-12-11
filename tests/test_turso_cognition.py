@@ -241,7 +241,7 @@ def test_interrupted_owner_blocks_cold_restart_without_replay(tmp_path):
     inbox = TursoSensoryInbox(db)
     reservation = inbox.acquire_execution()
     inbox.enqueue(source_key="fixture", content="report", claim="claim")
-    assert inbox.claim_next()
+    assert inbox.claim_next(reservation)
     db.close()
     db = TursoDatabase(path)
     inbox = TursoSensoryInbox(db)
@@ -287,9 +287,9 @@ def test_reconciliation_report_preserves_ambiguous_completed_cycle(tmp_path):
     path = str(tmp_path / "reconcile.sqlite")
     db = TursoDatabase(path)
     inbox = TursoSensoryInbox(db)
-    inbox.acquire_execution()
+    reservation = inbox.acquire_execution()
     item = inbox.enqueue(source_key="fixture", content="private content", claim="claim")
-    claim = inbox.claim_next()
+    claim = inbox.claim_next(reservation)
     cycle = CognitiveCycle(TursoEventStore(db))
     from brain.cycle import CognitiveStimulus
     result = cycle.process(CognitiveStimulus(content="report", claim="claim", source_id="fixture",
@@ -335,7 +335,7 @@ def test_staged_core_commit_is_atomic_and_fenced(tmp_path):
     inbox = TursoSensoryInbox(db)
     reservation = inbox.acquire_execution()
     item_id = inbox.enqueue(source_key="fixture", content="report", claim="claim")
-    item = inbox.claim_next()
+    item = inbox.claim_next(reservation)
     before = TursoEventStore(db).read_all()
     staged = inbox.stage_cycle(reservation)
     result = CognitiveCycle(staged).process(CognitiveStimulus(
@@ -396,7 +396,7 @@ def test_staged_core_rejects_changed_history_but_allows_new_ingress(tmp_path):
     inbox = TursoSensoryInbox(a)
     reservation = inbox.acquire_execution()
     item_id = inbox.enqueue(source_key="fixture", content="report", claim="claim")
-    item = inbox.claim_next()
+    item = inbox.claim_next(reservation)
     staged = inbox.stage_cycle(reservation)
     result = CognitiveCycle(staged).process(CognitiveStimulus(
         content="report", source_id="fixture", claim="claim",
@@ -433,7 +433,7 @@ from brain.cycle import CognitiveCycle, CognitiveStimulus
 db = TursoDatabase(sys.argv[1])
 inbox = TursoSensoryInbox(db)
 owner = inbox.acquire_execution()
-item = inbox.claim_next()
+item = inbox.claim_next(owner)
 staged = inbox.stage_cycle(owner)
 result = CognitiveCycle(staged).process(CognitiveStimulus(
     content=item["content"], claim=item["claim"], source_id=item["source_key"],
@@ -465,7 +465,7 @@ def test_staged_commit_allows_new_signal_without_invalidating_revision(tmp_path)
     inbox = TursoSensoryInbox(a)
     owner = inbox.acquire_execution()
     item_id = inbox.enqueue(source_key="fixture", content="report", claim="claim")
-    item = inbox.claim_next()
+    item = inbox.claim_next(owner)
     staged = inbox.stage_cycle(owner)
     result = CognitiveCycle(staged).process(CognitiveStimulus(
         content="report", source_id="fixture", claim="claim",
@@ -486,7 +486,7 @@ def test_staged_projection_failure_rolls_back_events_and_journal(tmp_path, table
     inbox = TursoSensoryInbox(db)
     owner = inbox.acquire_execution()
     item_id = inbox.enqueue(source_key="fixture", content="report", claim="claim")
-    item = inbox.claim_next()
+    item = inbox.claim_next(owner)
     staged = inbox.stage_cycle(owner)
     result = CognitiveCycle(staged).process(CognitiveStimulus(
         content="report", source_id="fixture", claim="claim",
@@ -560,7 +560,7 @@ def test_staged_projection_rejects_out_of_band_row_change(tmp_path, monkeypatch)
     inbox = api.heartbeat.inbox
     owner = inbox.acquire_execution()
     item_id = inbox.enqueue(source_key="fixture", content="next", claim="next")
-    item = inbox.claim_next()
+    item = inbox.claim_next(owner)
     staged = inbox.stage_cycle(owner)
     cycle = CognitiveCycle(staged)
     cycle.hydrate_beliefs(from_checkpoint=False)
@@ -677,3 +677,53 @@ def test_keyed_acceptance_audit_fault_rolls_back_key_mapping(tmp_path):
     assert inbox.enqueue_idempotent(idempotency_key=key, source_key="operator", content="c", claim="x").status == "pending"
     assert inbox.stats()["total"] == 1
     db.close()
+
+
+def test_owned_queue_rejects_unfenced_and_stale_transitions(tmp_path):
+    path = str(tmp_path / "fenced-queue.sqlite")
+    a, b = TursoDatabase(path), TursoDatabase(path)
+    first, second = TursoSensoryInbox(a), TursoSensoryInbox(b)
+    previous = first.acquire_execution()
+    first.release_execution(previous)
+    owner = first.acquire_execution()
+    item_id = second.enqueue(source_key="fixture", content="report", claim="claim")
+    for token in (None, previous, (str(uuid4()), owner[1])):
+        with pytest.raises(SensoryClaimConflict):
+            second.claim_next(token)
+    assert first.stats()["pending"] == 1
+    item = first.claim_next(owner)
+    assert item["id"] == item_id and item["attempts"] == 1
+    with pytest.raises(SensoryClaimConflict):
+        second.complete_cycle(item, result())
+    for token in (None, previous):
+        with pytest.raises(SensoryClaimConflict):
+            second.fail_claim(item, "not authorized", token)
+    assert first.stats()["processing"] == 1
+    assert first.get_cycle(item_id) is None
+    first.fail_claim(item, "authorized failure", owner)
+    assert first.stats()["failed"] == 1
+    assert second.acquire_execution() is None
+    a.close()
+    b.close()
+
+
+def test_standalone_runner_cannot_bypass_owner_and_stages_core(tmp_path):
+    path = str(tmp_path / "standalone.sqlite")
+    a, b = TursoDatabase(path), TursoDatabase(path)
+    first, second = TursoSensoryInbox(a), TursoSensoryInbox(b)
+    owner = first.acquire_execution()
+    item_id = first.enqueue(source_key="fixture", content="report", claim="claim")
+    runner = ContinuousCognitionRunner(
+        CognitiveCycle(TursoEventStore(b)), second,
+        SimpleNamespace(save=lambda *args: None), auto_predict=False,
+    )
+    assert not runner.run_once()
+    assert first.stats()["pending"] == 1
+    first.release_execution(owner)
+    assert runner.run_once()
+    assert second.get_cycle(item_id) is not None
+    assert second.stats()["completed"] == 1
+    assert not second.execution_status()["held"]
+    assert b.fetchone("SELECT count(*) AS n FROM beliefs")["n"] == 1
+    a.close()
+    b.close()
