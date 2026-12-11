@@ -8,6 +8,10 @@ on:
       - "apps/observatory/scripts/browser-smoke.mjs"
       - "apps/observatory/scripts/foundation-smoke.mjs"
       - "apps/observatory/scripts/test-foundation.mjs"
+      - "apps/observatory/scripts/canonical-integration.mjs"
+      - "api/**"
+      - "apps/api/**"
+      - "brain/**"
       - "apps/observatory/package.json"
       - "apps/observatory/package-lock.json"
       - "apps/observatory/eslint.config.mjs"
@@ -157,6 +161,19 @@ jobs:
           test -s evidence/brain-observatory-tablet.png
           test -s evidence/brain-observatory-mobile.png
           file evidence/*.png
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install canonical Python runtime
+        run: pip install -c constraints.txt -e '.[dev]'
+      - name: Canonical Python HTTPS integration and restart
+        working-directory: apps/observatory
+        shell: bash
+        run: |
+          # Ephemeral hosted runner only: permit unprivileged binding of the
+          # standard TLS port. Do not weaken TLS or change production settings.
+          sudo sysctl -w net.ipv4.ip_unprivileged_port_start=443
+          node scripts/canonical-integration.mjs
       - name: Upload visual evidence
         if: always() && steps.browser_evidence.outcome != 'skipped' && steps.browser_evidence.outcome != ''
         uses: actions/upload-artifact@v4
