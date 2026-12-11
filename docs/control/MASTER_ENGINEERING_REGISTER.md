@@ -288,3 +288,11 @@ PR #218 initial CI: main suite, container persistence, tenant RLS passed; migrat
 - Implementation: brain/adapters/turso_cognition.py and brain/runner.py; regressions in tests/test_turso_cognition.py (two independent connections, stale owner, legacy bypass, standalone staged path). Existing owned test fixtures now supply their actual reservations.
 - Limits: direct event writers, unowned legacy callers, post-core learning, remote durability, historical exports and backup restoration remain separate HOLD gates. No production mutation or automatic takeover.
 - Validation: exact new-head CI pending; do not claim pass before job evidence. Production HOLD.
+
+
+## Brain 14.0 — WP02 canonical ledger atomicity (2026-12-10)
+- SOURCE: WP01 exact head 793773730a601a19ecf7f5bc290891424169c67c; pending full CI at investigation time. APPROVED: Brain 14.0 sections 3, 6, 10, 15, 17 and continuation.
+- REQ-14-003: single event append must share the batch rollback boundary; no orphan identity or counter after an aborted write.
+- REQ-14-004: archive selection and deletion must occur in a single transaction, with exact removed identities verified before commit. Stale or ignored deletion fails closed.
+- Four regression cases: two append fault points, ignored archive deletion and deterministic WAL concurrent compaction.
+- Isolated dependent branch control/brain14-wp02-ledger-atomicity-20261210; WP01 head preserved. CI pending. Remote libSQL transaction semantics, global writer fencing, historical ownership and post-cycle learning remain uncertified. Production HOLD.
