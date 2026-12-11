@@ -11,6 +11,7 @@ from brain.adapters.turso import (
     TursoProjectionCheckpointStore,
     TursoTelemetryStore,
 )
+from brain.adapters.turso_brain_store import TursoBrainStore
 from brain.events import BrainEvent
 from brain.storage_policy import StoragePolicy, StoragePressure
 
@@ -254,3 +255,14 @@ def test_storage_pressure_thresholds_are_machine_deterministic():
     assert policy.pressure(85) is StoragePressure.REFUSE_OPTIONAL
     assert policy.optional_writes_allowed(84)
     assert not policy.optional_writes_allowed(85)
+
+
+def test_turso_cognition_counters_accept_shared_api_refresh_budget(db):
+    store = TursoBrainStore(db=db)
+    store.event_store.append(event(1, event_type="cycle.completed"))
+    store.event_store.append(event(2, event_type="signal.enqueued"))
+    assert store.cognition_counters(5.0)["cycle.completed"] == 1
+    assert store.cognition_counters(5.0)["signal.enqueued"] == 1
+    store.event_store.append(event(3, event_type="cycle.completed"))
+    assert store.cognition_counters(5.0)["cycle.completed"] == 2
+    assert store.cognition_counters()["cycle.completed"] == 2

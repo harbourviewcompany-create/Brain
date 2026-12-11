@@ -1,0 +1,176 @@
+/**
+ * Canonical Python API / BFF integration. All state, identities and certificates
+ * are synthetic; the process environment is constructed rather than inherited.
+ * Runs only against loopback and a fresh temporary database.
+ */
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { mkdtempSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+
+const root = path.resolve("../..");
+const temp = mkdtempSync(path.join(tmpdir(), "brain-canonical-fixture-"));
+const python = process.env.PYTHON_EXECUTABLE || "python";
+const browserBase = "http://127.0.0.1:3001";
+const origin = "https://observatory.fixture";
+const apiBase = "https://127.0.0.1/api";
+const apiKey = "synthetic-canonical-api-key";
+const operatorKey = "synthetic-canonical-operator-key";
+const steps = [];
+let backend, frontend;
+const processes = new Set();
+const safeEnv = Object.fromEntries(["PATH", "HOME", "LANG", "LC_ALL", "SYSTEMROOT"].filter(k => process.env[k]).map(k => [k, process.env[k]]));
+function launch(command, args, cwd, env) {
+  const child = spawn(command, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+  let log = "";
+  const collect = chunk => { log = (log + chunk.toString()).slice(-12000); };
+  child.stdout.on("data", collect); child.stderr.on("data", collect);
+  const state = { child, getLog: () => log, spawnError: null };
+  child.on("error", err => { state.spawnError = err; });
+  processes.add(state);
+  return state;
+}
+async function stop(state) {
+  if (!state) return;
+  if (state.child.exitCode === null && state.child.signalCode === null && state.child.pid) {
+    const exited = new Promise(resolve => state.child.once("exit", resolve));
+    state.child.kill("SIGTERM");
+    let timer;
+    await Promise.race([exited, new Promise(resolve => { timer = setTimeout(resolve, 3000); })]);
+    clearTimeout(timer);
+    if (state.child.exitCode === null && state.child.signalCode === null) {
+      state.child.kill("SIGKILL"); await exited;
+    }
+  }
+  processes.delete(state);
+}
+async function waitFor(url, state) {
+  for (let i=0; i<80; i++) {
+    if (state.spawnError || state.child.exitCode !== null || state.child.signalCode !== null) throw Error("fixture service exited");
+    try {
+      const r = await fetch(url, { signal: AbortSignal.timeout(1000), redirect:"error" });
+      if (r.ok) return;
+    } catch { /* startup race */ }
+    await new Promise(resolve => setTimeout(resolve, 250));
+  }
+  throw Error("fixture startup timed out");
+}
+const baseEnv = { ...safeEnv, BRAIN_ENV:"production", BRAIN_API_KEY:apiKey, BRAIN_EXTERNAL_ACTIONS_ENABLED:"false" };
+function startPython() {
+  return launch(python, ["-m","uvicorn","api.index:app","--host","127.0.0.1","--port","443",
+    "--ssl-keyfile",path.join(temp,"key.pem"),"--ssl-certfile",path.join(temp,"cert.pem")],root,
+    { ...baseEnv, BRAIN_STORAGE_BACKEND:"turso", TURSO_DATABASE_URL:path.join(temp,"fixture.sqlite"), BRAIN_INLINE_COGNITION:"0" });
+}
+function startNext(key=apiKey) {
+  return launch(process.execPath,["node_modules/next/dist/bin/next","start","-H","127.0.0.1","-p","3001"],process.cwd(),
+    { ...safeEnv, NODE_ENV:"production", NODE_EXTRA_CA_CERTS:path.join(temp,"cert.pem"),
+      BRAIN_RUNTIME_MODE:"python", BRAIN_API_URL:apiBase, BRAIN_API_ALLOWED_HOSTS:"127.0.0.1",
+      BRAIN_API_KEY:key, BRAIN_UPSTREAM_ACCEPTS_OIDC:"false", OBSERVATORY_ALLOWED_ORIGINS:origin,
+      OBSERVATORY_ACCESS_KEY:operatorKey, OBSERVATORY_SESSION_SECRET:"synthetic-integration-session-secret-32-bytes" });
+}
+async function response(route, options={}) {
+  return fetch(browserBase+route, { ...options, redirect:"manual", signal:AbortSignal.timeout(15000) });
+}
+async function login() {
+  const r=await response("/api/auth/login",{method:"POST",headers:{"origin":origin,"content-type":"application/json"},body:JSON.stringify({access_key:operatorKey})});
+  if (!r.ok) {
+    const payload=await r.json().catch(()=>null);
+    const detail=typeof payload?.detail==="string"&&/^[a-z_]{1,80}$/.test(payload.detail)?payload.detail:"unclassified";
+    throw Error("canonical operator login failed: "+r.status+" "+detail);
+  }
+  const cookie = r.headers.get("set-cookie")?.split(";")[0];
+  assert.ok(cookie?.startsWith("brain_operator="));
+  return cookie;
+}
+async function read(route,cookie) {
+  const r=await response("/api/brain/"+route,{headers:{cookie}});
+  assert.equal(r.status,200,"canonical read "+route);
+  // Both no-store and private, no-store prohibit cache storage; middleware intentionally adds private.
+  const directives = (r.headers.get("cache-control") || "").split(",").map(v=>v.trim().toLowerCase());
+  assert.ok(directives.includes("no-store"), "canonical protected response must prohibit storage: "+route);
+  assert.ok(!directives.some(v=>v==="public"||v.startsWith("s-maxage=")||v.startsWith("max-age=")), "conflicting cache directives: "+route);
+  const body=await r.text();
+  assert.ok(!body.includes(apiKey)&&!body.includes(operatorKey),"credential leaked");
+  return JSON.parse(body);
+}
+async function command(cookie, requestOrigin=origin) {
+  return response("/api/brain/signals",{method:"POST",headers:{cookie,origin:requestOrigin,"content-type":"application/json"},
+    body:JSON.stringify({content:"Synthetic canonical integration",claim:"Synthetic durable signal",source_key:"operator",process_now:false})});
+}
+try {
+  // Readiness checks use the generated certificate; the Next process trusts only that additional CA.
+  execFileSync("openssl",["req","-x509","-newkey","rsa:2048","-nodes","-days","1","-subj","/CN=127.0.0.1",
+    "-addext","subjectAltName=IP:127.0.0.1","-keyout",path.join(temp,"key.pem"),"-out",path.join(temp,"cert.pem")],{stdio:"ignore"});
+  const waitBackend=async state=>{
+    for(let i=0;i<80;i++){
+      if(state.spawnError||state.child.exitCode!==null||state.child.signalCode!==null) throw Error("Python fixture exited");
+      try {
+        execFileSync(python,["-c","import ssl,urllib.request,sys; c=ssl.create_default_context(cafile=sys.argv[1]); r=urllib.request.urlopen('https://127.0.0.1/api/health',context=c,timeout=1); assert r.status==200",path.join(temp,"cert.pem")],{stdio:"ignore",env:safeEnv,timeout:3000});
+        return;
+      } catch { await new Promise(resolve=>setTimeout(resolve,250)); }
+    }
+    throw Error("Python fixture readiness timed out");
+  };
+  const compiled=path.join(temp,"contracts");
+  mkdirSync(compiled);
+  execFileSync(process.execPath,["node_modules/typescript/bin/tsc","src/lib/operator-foundation.ts","--outDir",compiled,"--module","esnext","--target","es2022","--moduleResolution","bundler","--strict"],{stdio:"inherit",env:safeEnv});
+  renameSync(path.join(compiled,"operator-foundation.js"),path.join(compiled,"operator-foundation.mjs"));
+  const {SURFACES,decodeObservation,decodeReceipt}=await import(pathToFileURL(path.join(compiled,"operator-foundation.mjs")).href);
+  backend=startPython(); await waitBackend(backend);
+  frontend=startNext(); await waitFor(browserBase+"/login",frontend);
+  assert.equal((await response("/api/brain/beliefs")).status,401);
+  const cookie=await login();
+  const health=await read("health",cookie);
+  assert.equal(health.persistence,"turso");
+  assert.equal(health.database,"connected");
+  assert.equal(health.continuous_daemon,false);
+  const runner=await read("runner/status",cookie);
+  assert.equal(runner.source,"durable","counters must come from the durable ledger");
+  const before=health.heartbeat.ticks;
+  for(const surface of SURFACES) decodeObservation(surface,await read(surface,cookie));
+  const diagnostic=await response("/api/brain-status",{headers:{cookie}});
+  assert.equal(diagnostic.status,200);
+  assert.equal((await diagnostic.json()).bff,"ok");
+  assert.equal((await read("health",cookie)).heartbeat.ticks,before);
+  steps.push("Actual canonical Python health and all eight observation contracts; reads do not advance cycles");
+  const denied=await command(cookie,"https://untrusted.example");
+  assert.equal(denied.status,403);
+  const accepted=await command(cookie);
+  assert.equal(accepted.status,200);
+  const receipt=decodeReceipt(await accepted.json());
+  assert.equal(receipt.status,"pending");
+  const listed=await read("signals",cookie);
+  assert.equal(listed.items.filter(x=>x.id===receipt.id).length,1);
+  decodeObservation("signals",listed);
+  steps.push("Real canonical mutation accepted once; forged origin denied; durable signal event observable");
+  await stop(backend); backend=startPython(); await waitBackend(backend);
+  const restarted=await read("signals",cookie);
+  const restartedRunner=await read("runner/status",cookie);
+  assert.equal(restartedRunner.source,"durable");
+  assert.equal(restartedRunner.signals_enqueued,1,"canonical enqueue counter survives restart");
+  assert.equal(restarted.items.filter(x=>x.id===receipt.id).length,1);
+  assert.equal(restarted.items.length,listed.items.length);
+  decodeObservation("signals",restarted);
+  steps.push("Signal history preserved across independent Python process restart (not proof of durable pending inbox)");
+  await stop(frontend); frontend=startNext("synthetic-invalid-upstream-key"); await waitFor(browserBase+"/login",frontend);
+  const wrong=await response("/api/brain/beliefs",{headers:{cookie}});
+  assert.equal(wrong.status,502);
+  assert.equal((await wrong.json()).detail,"brain_upstream_identity_rejected");
+  steps.push("Upstream credential failure distinguished from operator expiry");
+  assert.ok(!backend.getLog().includes("durable cognition counters unavailable"),"durable counter fallback is forbidden in this gate");
+  await stop(frontend); frontend=null;
+  await stop(backend); backend=null;
+  console.log("Canonical HTTPS Python/BFF integration: PASS");
+} catch(error) {
+  // Service logs can contain synthetic fixture data only. Never upload DB, key or cookies.
+  console.error("Canonical integration failed:",String(error));
+  for(const state of processes) console.error(state.getLog());
+  process.exitCode=1;
+} finally {
+  await Promise.all([...processes].map(stop));
+  mkdirSync("evidence",{recursive:true});
+  writeFileSync("evidence/canonical-integration.json",JSON.stringify({steps,passed:!process.exitCode},null,2));
+  rmSync(temp,{recursive:true,force:true});
+}

@@ -164,7 +164,11 @@ class TursoBrainStore(InMemoryBrainStore):
                 )
             )
 
-    def cognition_counters(self) -> dict[str, int]:
+    def cognition_counters(self, max_age_seconds: float = 0.0) -> dict[str, int]:
+        # The shared API passes a refresh budget, as it does for Postgres.
+        # Turso uses permanent indexed counters; read them directly, without
+        # caching or substituting process-local cycle counts.
+        del max_age_seconds
         return self.event_store.count_by_type(self.COGNITION_EVENT_TYPES)
 
     def refresh_if_stale(self, max_age_seconds: float) -> bool:

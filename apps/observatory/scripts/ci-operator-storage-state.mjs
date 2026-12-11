@@ -29,7 +29,7 @@ if (!accessKey) {
 
 const response = await fetch(new URL("/api/auth/login", baseUrl), {
   method: "POST",
-  headers: { "content-type": "application/json" },
+  headers: { "content-type": "application/json", origin: new URL(baseUrl).origin },
   body: JSON.stringify({ access_key: accessKey }),
 });
 

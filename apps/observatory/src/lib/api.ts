@@ -62,26 +62,19 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 /** Soft request: null on 404 only. Auth errors still throw so cockpit shows them. */
-async function requestOptional<T>(path: string): Promise<T | null> {
-  try {
-    const res = await fetch(`${BFF}${path}`, {
-      headers: { "content-type": "application/json" },
-      cache: "no-store",
-    });
-    if (res.status === 404) return null;
-    if (!res.ok) {
-      const body = await res.text().catch(() => "");
-      throw new Error(`Brain API ${res.status}: ${body || res.statusText}`);
-    }
-    return res.json() as Promise<T>;
-  } catch (e) {
-    if (e instanceof Error && e.message.includes("404")) return null;
-    throw e;
-  }
+async function requestOptional<T>(path: string, signal?: AbortSignal): Promise<T | null> {
+  const res = await fetch(`${BFF}${path}`, {
+    headers: { "content-type": "application/json" },
+    signal,
+    cache: "no-store",
+  });
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`Brain API ${res.status}`);
+  return res.json() as Promise<T>;
 }
 
-export async function getHealth(): Promise<HealthResponse> {
-  return request<HealthResponse>("/health");
+export async function getHealth(signal?: AbortSignal): Promise<HealthResponse> {
+  return request<HealthResponse>("/health", { signal });
 }
 
 export async function createBelief(statement: string, confidence = 0.5) {
@@ -160,56 +153,56 @@ export async function createPrediction(body: {
   });
 }
 
-export async function listBeliefs(): Promise<ListResponse<Belief> & { source?: string }> {
-  return request<ListResponse<Belief> & { source?: string }>("/beliefs");
+export async function listBeliefs(signal?: AbortSignal): Promise<ListResponse<Belief> & { source?: string }> {
+  return request<ListResponse<Belief> & { source?: string }>("/beliefs", { signal });
 }
 
 export async function getBelief(id: string): Promise<Belief> {
   return request<Belief>(`/beliefs/${id}`);
 }
 
-export async function listPredictions(): Promise<ListResponse<Prediction>> {
-  return request<ListResponse<Prediction>>("/predictions");
+export async function listPredictions(signal?: AbortSignal): Promise<ListResponse<Prediction>> {
+  return request<ListResponse<Prediction>>("/predictions", { signal });
 }
 
-export async function listSignals(): Promise<ListResponse<Signal>> {
-  return request<ListResponse<Signal>>("/signals");
+export async function listSignals(signal?: AbortSignal): Promise<ListResponse<Signal>> {
+  return request<ListResponse<Signal>>("/signals", { signal });
 }
 
-export async function listEvidence(): Promise<ListResponse<ObservedEvidence>> {
-  return request<ListResponse<ObservedEvidence>>("/evidence");
+export async function listEvidence(signal?: AbortSignal): Promise<ListResponse<ObservedEvidence>> {
+  return request<ListResponse<ObservedEvidence>>("/evidence", { signal });
 }
 
-export async function listLearningEvents(): Promise<ListResponse<LearningEvent>> {
-  return request<ListResponse<LearningEvent>>("/learning-events");
+export async function listLearningEvents(signal?: AbortSignal): Promise<ListResponse<LearningEvent>> {
+  return request<ListResponse<LearningEvent>>("/learning-events", { signal });
 }
 
-export async function getWorkingMemoryObservation(): Promise<WorkingMemoryObservation> {
-  return request<WorkingMemoryObservation>("/working-memory");
+export async function getWorkingMemoryObservation(signal?: AbortSignal): Promise<WorkingMemoryObservation> {
+  return request<WorkingMemoryObservation>("/working-memory", { signal });
 }
 
-export async function listOpportunities(): Promise<ListResponse<Opportunity>> {
-  return request<ListResponse<Opportunity>>("/opportunities");
+export async function listOpportunities(signal?: AbortSignal): Promise<ListResponse<Opportunity>> {
+  return request<ListResponse<Opportunity>>("/opportunities", { signal });
 }
 
-export async function listApprovals(): Promise<ListResponse<ApprovalRequest>> {
-  return request<ListResponse<ApprovalRequest>>("/approvals");
+export async function listApprovals(signal?: AbortSignal): Promise<ListResponse<ApprovalRequest>> {
+  return request<ListResponse<ApprovalRequest>>("/approvals", { signal });
 }
 
-export async function listContradictions(): Promise<ListResponse<Contradiction>> {
-  return request<ListResponse<Contradiction>>("/contradictions");
+export async function listContradictions(signal?: AbortSignal): Promise<ListResponse<Contradiction>> {
+  return request<ListResponse<Contradiction>>("/contradictions", { signal });
 }
 
-export async function listCuriosityTasks(): Promise<ListResponse<CuriosityTask>> {
-  return request<ListResponse<CuriosityTask>>("/curiosity");
+export async function listCuriosityTasks(signal?: AbortSignal): Promise<ListResponse<CuriosityTask>> {
+  return request<ListResponse<CuriosityTask>>("/curiosity", { signal });
 }
 
-export async function listSources(): Promise<ListResponse<Source>> {
-  return request<ListResponse<Source>>("/sources");
+export async function listSources(signal?: AbortSignal): Promise<ListResponse<Source>> {
+  return request<ListResponse<Source>>("/sources", { signal });
 }
 
-export async function listOutcomes(): Promise<ListResponse<Outcome>> {
-  return request<ListResponse<Outcome>>("/outcomes");
+export async function listOutcomes(signal?: AbortSignal): Promise<ListResponse<Outcome>> {
+  return request<ListResponse<Outcome>>("/outcomes", { signal });
 }
 
 export async function listFormulaRuns(): Promise<ListResponse<FormulaRun>> {
@@ -220,21 +213,21 @@ export async function listAcceptanceReports(): Promise<ListResponse<AcceptanceRe
   return request<ListResponse<AcceptanceReport>>("/acceptance-reports");
 }
 
-export async function getOrganismCockpit(): Promise<OrganismCockpit | null> {
-  return requestOptional<OrganismCockpit>("/organism/cockpit");
+export async function getOrganismCockpit(signal?: AbortSignal): Promise<OrganismCockpit | null> {
+  return requestOptional<OrganismCockpit>("/organism/cockpit", signal);
 }
 
-export async function getOrganismSelfState(): Promise<OrganismSelfState | null> {
-  return requestOptional<OrganismSelfState>("/organism/self-state");
+export async function getOrganismSelfState(signal?: AbortSignal): Promise<OrganismSelfState | null> {
+  return requestOptional<OrganismSelfState>("/organism/self-state", signal);
 }
 
-export async function listOrganismCuriosity(): Promise<OrganismCuriosityTask[]> {
-  const data = await requestOptional<{ items: OrganismCuriosityTask[] }>("/organism/curiosity");
+export async function listOrganismCuriosity(signal?: AbortSignal): Promise<OrganismCuriosityTask[]> {
+  const data = await requestOptional<{ items: OrganismCuriosityTask[] }>("/organism/curiosity", signal);
   return data?.items ?? [];
 }
 
-export async function listOrganismAgencyActions(): Promise<OrganismAgencyAction[]> {
-  const data = await requestOptional<{ items: OrganismAgencyAction[] }>("/organism/agency-actions");
+export async function listOrganismAgencyActions(signal?: AbortSignal): Promise<OrganismAgencyAction[]> {
+  const data = await requestOptional<{ items: OrganismAgencyAction[] }>("/organism/agency-actions", signal);
   return data?.items ?? [];
 }
 
@@ -245,13 +238,13 @@ export async function approveOrganismAgencyAction(actionId: string, approvedBy: 
   });
 }
 
-export async function listOrganismQuarantine(): Promise<OrganismQuarantineItem[]> {
-  const data = await requestOptional<{ items: OrganismQuarantineItem[] }>("/organism/quarantine");
+export async function listOrganismQuarantine(signal?: AbortSignal): Promise<OrganismQuarantineItem[]> {
+  const data = await requestOptional<{ items: OrganismQuarantineItem[] }>("/organism/quarantine", signal);
   return data?.items ?? [];
 }
 
-export async function getOrganismPersistenceStatus(): Promise<OrganismPersistenceStatus | null> {
-  return requestOptional<OrganismPersistenceStatus>("/organism/persistence/status");
+export async function getOrganismPersistenceStatus(signal?: AbortSignal): Promise<OrganismPersistenceStatus | null> {
+  return requestOptional<OrganismPersistenceStatus>("/organism/persistence/status", signal);
 }
 
 export async function getBffStatus(): Promise<{
