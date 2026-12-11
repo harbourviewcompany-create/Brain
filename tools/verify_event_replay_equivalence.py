@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import argparse
+import sqlite3
+from collections import Counter
 import hashlib
 import json
 from datetime import date, datetime, timezone
@@ -9,8 +11,9 @@ from pathlib import Path
 from typing import Any, Iterable, Sequence
 from uuid import UUID
 
-from brain.adapters.turso import TursoDatabase, TursoEventStore
+from brain.adapters.turso import TursoEventStore
 from brain.events import BrainEvent
+from tools.railway_turso_migration import open_immutable_sqlite, reject_snapshot_output
 
 UTC = timezone.utc
 
@@ -113,6 +116,30 @@ def turso_payloads(events: Iterable[BrainEvent]) -> Iterable[bytes]:
         )
 
 
+class ReadOnlyEventRows:
+    """Minimal read boundary for canonical replay, without adapter bootstrap."""
+
+    def __init__(self, connection: sqlite3.Connection) -> None:
+        self.connection = connection
+
+    def fetchall(self, sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
+        cursor = self.connection.execute(sql, params)
+        columns = [column[0] for column in cursor.description]
+        return [dict(zip(columns, row, strict=True)) for row in cursor.fetchall()]
+
+
+def snapshot_replay(sqlite_path: Path) -> tuple[int, str, str | None, str | None]:
+    with open_immutable_sqlite(sqlite_path) as connection:
+        events = TursoEventStore(ReadOnlyEventRows(connection)).read_all()
+        ids = {str(event.id) for event in events}
+        stored_ids = {row[0] for row in connection.execute("SELECT id FROM brain_event_ids")}
+        counts = Counter(event.event_type for event in events)
+        stored_counts = dict(connection.execute("SELECT event_type,event_count FROM brain_event_type_counts"))
+        if len(ids) != len(events) or ids != stored_ids or dict(counts) != stored_counts:
+            raise RuntimeError("snapshot ledger identities or permanent counts do not match replay")
+        return digest_payloads(turso_payloads(events))
+
+
 def verify(postgres_dsn: str, sqlite_path: Path, output: Path) -> dict[str, Any]:
     try:
         import psycopg
@@ -124,11 +151,8 @@ def verify(postgres_dsn: str, sqlite_path: Path, output: Path) -> dict[str, Any]
         source.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
         source_result = digest_payloads(postgres_payloads(source))
 
-    database = TursoDatabase(str(sqlite_path))
-    try:
-        destination_result = digest_payloads(turso_payloads(TursoEventStore(database).read_all()))
-    finally:
-        database.close()
+    reject_snapshot_output(sqlite_path, output)
+    destination_result = snapshot_replay(sqlite_path)
 
     names = ("event_count", "sha256_replay", "first_event_id", "last_event_id")
     source_payload = dict(zip(names, source_result, strict=True))
