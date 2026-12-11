@@ -26,5 +26,15 @@ try {
   assert.throws(() => decodeReceipt({ status: "accepted" }));
   assert.throws(() => decodeReceipt({ id:"1", status:"invented" }));
   assert.deepEqual(decodeReceipt({ id:"1",status:"pending" }), { id:"1",status:"pending" });
+  // Canonical apps/api/main.py::_serialize_prediction emits confidence, not forecast_probability.
+  const canonicalPrediction = {id:"prediction-1",statement:"Synthetic canonical prediction",confidence:0.7,expected_value:42,status:"open"};
+  const predictionFields = decodeObservation("predictions",{items:[canonicalPrediction]}).rows[0].fields;
+  assert.deepEqual(predictionFields.find(f=>f.label==="Forecast probability"),{label:"Forecast probability",value:"Not reported"});
+  assert.deepEqual(predictionFields.find(f=>f.label==="Confidence"),{label:"Confidence",value:"0.7"});
+  const explicitProbability = decodeObservation("predictions",{items:[{...canonicalPrediction,forecast_probability:0.2}]}).rows[0].fields;
+  assert.equal(explicitProbability.find(f=>f.label==="Forecast probability").value,"0.2");
+  assert.equal(explicitProbability.find(f=>f.label==="Confidence").value,"0.7");
+  assert.throws(()=>decodeObservation("predictions",{items:[{...canonicalPrediction,confidence:1.1}]}));
+  assert.throws(()=>decodeObservation("predictions",{items:[{...canonicalPrediction,confidence:null}]}));
   console.log("Foundation runtime contract tests passed");
 } finally { await rm(dir, { recursive: true, force: true }); }

@@ -2,7 +2,7 @@ import { getVercelOidcToken } from "@vercel/oidc";
 import { handleSovereign } from "@/lib/sovereign-brain";
 import { resolveRuntimeAuthority } from "@/lib/runtime-authority";
 import { safeRuntimeSegments } from "@/lib/operator-session";
-import { readBoundedUtf8, declaredBodyTooLarge, jsonFailure, MAX_UPSTREAM_BODY, UPSTREAM_DEADLINE_MS } from "@/lib/bounded-http";
+import { readBoundedUtf8, declaredBodyTooLarge, jsonFailure, MAX_UPSTREAM_BODY, UPSTREAM_DEADLINE_MS, upstreamFailure } from "@/lib/bounded-http";
 
 export function runtimeAuthority() { return resolveRuntimeAuthority(process.env); }
 export function upstreamBase(): string {
@@ -73,9 +73,10 @@ export async function proxyToBrain(
   const signal = init.signal ? AbortSignal.any([deadline, init.signal]) : deadline;
   try {
     const upstream = await fetch(url, { method: init.method, headers, body: init.method === "GET" || init.method === "HEAD" ? undefined : init.body, cache: "no-store", redirect: "error", signal });
-    if (upstream.status >= 500) {
+    const failure = upstreamFailure(upstream.status);
+    if (failure) {
       void upstream.body?.cancel().catch(() => {});
-      return jsonFailure("brain_runtime_error", 502);
+      return failure;
     }
     if (declaredBodyTooLarge(upstream.headers, MAX_UPSTREAM_BODY)) {
       void upstream.body?.cancel().catch(() => {});

@@ -62,7 +62,15 @@ export function decodeObservation(surface: Surface, payload: unknown): Observati
     switch (surface) {
       case "beliefs": fields = [field("Statement", text(row.statement)), field("Confidence", probability(row.confidence)), field("State", text(row.state))]; break;
       case "evidence": fields = [field("Claim", text(row.claim)), field("Source", text(row.source_id)), field("Reliability", probability(row.reliability))]; break;
-      case "predictions": fields = [field("Statement", optional(row.statement, text)), field("Probability", probability(row.forecast_probability)), field("State", optional(row.status, text))]; break;
+      case "predictions": {
+        // The canonical Python serializer reports confidence, not necessarily a calibrated probability.
+        if (row.forecast_probability == null && row.confidence == null) throw new Error("Prediction uncertainty not reported");
+        fields = [field("Statement", optional(row.statement, text)),
+          field("Forecast probability", optional(row.forecast_probability, probability)),
+          field("Confidence", optional(row.confidence, probability)),
+          field("State", optional(row.status, text))];
+        break;
+      }
       case "outcomes": fields = [field("Value created", num(row.value_created)), field("Prediction accuracy", optional(row.prediction_accuracy, num)), field("Prediction ID", optional(row.prediction_id, text))]; break;
       case "learning-events": fields = [field("Event", text(row.event_type)), field("Occurred", text(row.occurred_at)), field("Aggregate ID", optional(row.aggregate_id, text))]; break;
       case "signals": fields = [field("Source", optional(row.source_id ?? row.source_key, text)), field("Status", optional(row.status, text)), field("Content", optional(row.content ?? row.claim ?? (row.metadata && typeof row.metadata === "object" ? object(row.metadata).content : null), text))]; break;

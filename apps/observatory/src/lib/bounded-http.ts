@@ -38,6 +38,15 @@ export function jsonFailure(detail: string, status: number): Response {
   return Response.json({ detail }, { status, headers: { "cache-control": "no-store" } });
 }
 
+/** Keep operator authorization distinct from server-to-server credentials.
+ * A Python upstream 401 must not be returned as an operator session failure.
+ */
+export function upstreamFailure(status: number): Response | null {
+  if (status === 401) return jsonFailure("brain_upstream_identity_rejected", 502);
+  if (status >= 500) return jsonFailure("brain_runtime_error", 502);
+  return null;
+}
+
 export const MAX_OPERATOR_BODY = 256 * 1024;
 export const MAX_LOGIN_BODY = 16 * 1024;
 export const MAX_UPSTREAM_BODY = 4 * 1024 * 1024;
