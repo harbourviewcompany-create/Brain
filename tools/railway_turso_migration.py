@@ -310,6 +310,18 @@ def ensure_runtime_schema(connection: sqlite3.Connection) -> None:
             raise RuntimeError(f"runtime table {table} missing required columns: {missing}")
 
 
+def initialize_legacy_ledger(connection: sqlite3.Connection, original_tables: set[str]) -> None:
+    """Derive new indexes only during conversion, never during verification."""
+    indexes = {"brain_event_ids", "brain_event_type_counts"}
+    if indexes <= original_tables:
+        return
+    if indexes & original_tables or "brain_event_segments" in original_tables:
+        raise RuntimeError("partial or archived legacy ledger requires explicit reconciliation")
+    connection.execute("INSERT INTO brain_event_ids(id,occurred_at) SELECT id,occurred_at FROM brain_events")
+    connection.execute("INSERT INTO brain_event_type_counts(event_type,event_count) SELECT event_type,count(*) FROM brain_events GROUP BY event_type")
+    connection.commit()
+
+
 def convert(postgres_dsn: str, sqlite_path: Path, evidence_dir: Path) -> dict[str, Any]:
     try:
         import psycopg
@@ -386,7 +398,9 @@ def convert(postgres_dsn: str, sqlite_path: Path, evidence_dir: Path) -> dict[st
                 if source_manifest[table.sqlite_name] != destination_manifest[table.sqlite_name]:
                     raise RuntimeError(f"source/destination integrity mismatch for {table.sqlite_name}")
 
+            legacy_tables = set(sqlite_tables(destination))
             ensure_runtime_schema(destination)
+            initialize_legacy_ledger(destination, legacy_tables)
             destination.execute("VACUUM")
             destination.commit()
         finally:

@@ -13,7 +13,10 @@ from uuid import UUID
 
 from brain.adapters.turso import TursoEventStore
 from brain.events import BrainEvent
-from tools.railway_turso_migration import open_immutable_sqlite, reject_snapshot_output
+if __package__:
+    from tools.railway_turso_migration import open_immutable_sqlite, reject_snapshot_output
+else:
+    from railway_turso_migration import open_immutable_sqlite, reject_snapshot_output
 
 UTC = timezone.utc
 

@@ -16,6 +16,7 @@ from tools.railway_turso_migration import (
     canonical_row,
     ensure_runtime_schema,
     import_to_turso,
+    initialize_legacy_ledger,
     normalize,
     verify_existing_sqlite,
 )
@@ -230,3 +231,21 @@ def test_snapshot_evidence_output_cannot_overwrite_snapshot(tmp_path):
     with pytest.raises(RuntimeError, match="must not overwrite"):
         verify_existing_sqlite(database, tmp_path)
     assert database.read_bytes() == before
+
+
+def test_legacy_conversion_derives_indexes_only_when_both_absent(tmp_path):
+    database = tmp_path / "brain.sqlite"
+    make_runtime_sqlite(database)
+    with sqlite3.connect(database) as connection:
+        connection.execute("DELETE FROM brain_event_ids")
+        connection.execute("DELETE FROM brain_event_type_counts")
+        initialize_legacy_ledger(connection, {"brain_events"})
+    assert snapshot_replay(database)[0] == 1
+
+
+def test_partial_legacy_indexes_require_reconciliation(tmp_path):
+    database = tmp_path / "brain.sqlite"
+    make_runtime_sqlite(database)
+    with sqlite3.connect(database) as connection:
+        with pytest.raises(RuntimeError, match="explicit reconciliation"):
+            initialize_legacy_ledger(connection, {"brain_events", "brain_event_ids"})
