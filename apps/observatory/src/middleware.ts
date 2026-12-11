@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 
 import {
-  OPERATOR_COOKIE,
+  readOperatorCookie,
   operatorSessionConfig,
   operatorAuthorizationStatus,
 } from "@/lib/operator-session";
@@ -34,7 +34,9 @@ function unauthorized(request: NextRequest, reason: string, status: number): Nex
   login.search = "";
   login.searchParams.set("reason", reason);
   if (pathname !== "/") login.searchParams.set("next", `${pathname}${search}`);
-  return NextResponse.redirect(login);
+  const response = NextResponse.redirect(login);
+  response.headers.set("cache-control", "no-store");
+  return response;
 }
 
 export async function middleware(request: NextRequest) {
@@ -42,12 +44,15 @@ export async function middleware(request: NextRequest) {
   if (isPublic(pathname) || pathname === "/api/cron/think") return NextResponse.next();
 
   const config = operatorSessionConfig();
-  const cookie = request.cookies.get(OPERATOR_COOKIE)?.value;
+  // Match the independent API route boundary: duplicate cookie names fail closed.
+  const cookie = readOperatorCookie(request.headers);
   const access = await operatorAuthorizationStatus(config, cookie);
   if (access === 503) return unauthorized(request, "operator_auth_not_configured", 503);
   if (access !== 200) return unauthorized(request, "operator_session_required", 401);
 
-  return NextResponse.next();
+  const response = NextResponse.next();
+  response.headers.set("cache-control", "private, no-store");
+  return response;
 }
 
 export const config = {

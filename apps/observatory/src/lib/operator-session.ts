@@ -12,7 +12,8 @@ export const OPERATOR_COOKIE = "brain_operator";
 /** Sessions are deliberately short. Re-entering the access key is cheap. */
 export const SESSION_TTL_SECONDS = 60 * 60 * 12;
 
-const SESSION_VERSION = "v1";
+const SESSION_VERSION = "v2";
+const MAX_CLOCK_SKEW_SECONDS = 60;
 const encoder = new TextEncoder();
 
 export type SessionConfig = {
@@ -73,15 +74,23 @@ export async function accessKeyMatches(config: SessionConfig, submitted: string)
   return timingSafeEqual(expected, candidate);
 }
 
+/** Bind sessions to the current access key as well as the signing secret.
+ * Key rotation invalidates old sessions without storing an extra credential.
+ * JSON framing avoids ambiguous concatenation of the secret-dependent fields.
+ */
+function sessionPayload(config: SessionConfig, expiresAt: number, nonce: string): string {
+  return JSON.stringify([SESSION_VERSION, expiresAt, nonce, config.accessKey]);
+}
+
 /** Mint a cookie value that expires `SESSION_TTL_SECONDS` from `nowSeconds`. */
 export async function issueSession(
   config: SessionConfig,
   nowSeconds: number = Math.floor(Date.now() / 1000)
 ): Promise<{ value: string; maxAge: number }> {
   const expiresAt = nowSeconds + SESSION_TTL_SECONDS;
-  const payload = `${SESSION_VERSION}:${expiresAt}`;
-  const signature = await sign(config.sessionSecret, payload);
-  return { value: `${expiresAt}.${signature}`, maxAge: SESSION_TTL_SECONDS };
+  const nonce = base64url(crypto.getRandomValues(new Uint8Array(16)));
+  const signature = await sign(config.sessionSecret, sessionPayload(config, expiresAt, nonce));
+  return { value: `${SESSION_VERSION}.${expiresAt}.${nonce}.${signature}`, maxAge: SESSION_TTL_SECONDS };
 }
 
 /** Return true only for a well-formed, correctly signed, unexpired session. */
@@ -90,18 +99,18 @@ export async function verifySession(
   value: string | undefined,
   nowSeconds: number = Math.floor(Date.now() / 1000)
 ): Promise<boolean> {
-  if (!value) return false;
-  const separator = value.lastIndexOf(".");
-  if (separator <= 0) return false;
-
-  const rawExpiry = value.slice(0, separator);
-  const signature = value.slice(separator + 1);
-  if (!/^\d+$/.test(rawExpiry) || !signature) return false;
+  if (!value || value.length > 128) return false;
+  const parts = value.split(".");
+  if (parts.length !== 4) return false;
+  const [version, rawExpiry, nonce, signature] = parts;
+  if (version !== SESSION_VERSION || !/^[1-9]\d{0,15}$/.test(rawExpiry) ||
+      !/^[A-Za-z0-9_-]{22}$/.test(nonce) || !/^[A-Za-z0-9_-]{43}$/.test(signature)) return false;
 
   const expiresAt = Number(rawExpiry);
-  if (!Number.isSafeInteger(expiresAt) || expiresAt <= nowSeconds) return false;
+  if (!Number.isSafeInteger(expiresAt) || expiresAt <= nowSeconds ||
+      expiresAt > nowSeconds + SESSION_TTL_SECONDS + MAX_CLOCK_SKEW_SECONDS) return false;
 
-  const expected = await sign(config.sessionSecret, `${SESSION_VERSION}:${expiresAt}`);
+  const expected = await sign(config.sessionSecret, sessionPayload(config, expiresAt, nonce));
   return timingSafeEqual(expected, signature);
 }
 
