@@ -239,16 +239,21 @@ class LearningService:
         for pred in self.predictions.list_open():  # type: ignore[attr-defined]
             updated = self.prediction_engine.expire(pred, now=now)
             if updated.status is PredictionStatus.EXPIRED and pred.status is PredictionStatus.OPEN:
-                self.predictions.save(updated)
-                self.event_store.append(
-                    BrainEvent(
-                        "prediction.expired",
-                        "prediction",
-                        updated.id,
-                        _prediction_payload(updated),
+                atomic_expire = getattr(self.predictions, "expire_with_event", None)
+                if callable(atomic_expire):
+                    if atomic_expire(pred, updated, self.event_store, _prediction_payload(updated)):
+                        expired.append(updated)
+                else:
+                    self.predictions.save(updated)
+                    self.event_store.append(
+                        BrainEvent(
+                            "prediction.expired",
+                            "prediction",
+                            updated.id,
+                            _prediction_payload(updated),
+                        )
                     )
-                )
-                expired.append(updated)
+                    expired.append(updated)
         return expired
 
     def _emit_learning_events(self, outcome: Outcome, result: LearningResult) -> None:

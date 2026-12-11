@@ -80,25 +80,76 @@ class TursoPredictionStore:
                         """SELECT id,statement,expected_value,confidence,horizon_seconds,belief_id,action_id,
                            edge_ids,source_keys,status,created_at,resolve_by,resolved_at,metadata
                            FROM predictions WHERE id=?""", (str(prediction.id),)).fetchone()
-                    existing = conn.execute(
-                        """SELECT event_type,aggregate_type,aggregate_id,payload FROM brain_events WHERE id=?""",
-                        (str(event.id),)).fetchone()
-                    if (row is None or tuple(row) != values or existing is None
-                            or tuple(existing) != ("prediction.created", "prediction", str(prediction.id),
-                                                   _json_dumps(payload))):
+                    matches = [
+                        item for item in event_store._snapshot_events(
+                            "SELECT * FROM brain_events WHERE id=?", (str(event.id),),
+                        ) if item.id == event.id
+                    ]
+                    identity = conn.execute(
+                        "SELECT occurred_at FROM brain_event_ids WHERE id=?", (str(event.id),),
+                    ).fetchone()
+                    if (row is None or tuple(row) != values or len(matches) != 1 or identity is None
+                            or _iso(_dt(identity[0])) != _iso(matches[0].occurred_at)
+                            or matches[0].event_type != event.event_type
+                            or matches[0].aggregate_type != event.aggregate_type
+                            or matches[0].aggregate_id != event.aggregate_id
+                            or matches[0].causation_id is not None or matches[0].correlation_id is not None
+                            or _json_dumps(matches[0].payload) != _json_dumps(payload)):
                         raise ValueError("prediction creation conflicts with existing record")
                     conn.commit()
                     return
-                conn.execute("INSERT INTO brain_event_ids(id,occurred_at) VALUES (?,?)",
-                             (str(event.id), _iso(event.occurred_at)))
-                conn.execute(
-                    """INSERT INTO brain_events(
-                       id,event_type,aggregate_type,aggregate_id,causation_id,correlation_id,payload,occurred_at
-                       ) VALUES (?,?,?,?,?,?,?,?)""", TursoEventStore._event_values(event))
-                conn.execute(
-                    """INSERT INTO brain_event_type_counts(event_type,event_count) VALUES (?,1)
-                       ON CONFLICT(event_type) DO UPDATE SET event_count=event_count+1""", (event.event_type,))
+                self._insert_event(conn, event)
                 conn.commit()
+            except BaseException:
+                conn.rollback()
+                raise
+
+    @staticmethod
+    def _insert_event(conn, event: BrainEvent) -> None:
+        conn.execute("INSERT INTO brain_event_ids(id,occurred_at) VALUES (?,?)",
+                     (str(event.id), _iso(event.occurred_at)))
+        conn.execute(
+            """INSERT INTO brain_events(
+               id,event_type,aggregate_type,aggregate_id,causation_id,correlation_id,payload,occurred_at
+               ) VALUES (?,?,?,?,?,?,?,?)""", TursoEventStore._event_values(event))
+        conn.execute(
+            """INSERT INTO brain_event_type_counts(event_type,event_count) VALUES (?,1)
+               ON CONFLICT(event_type) DO UPDATE SET event_count=event_count+1""", (event.event_type,))
+
+    def expire_with_event(self, before: Prediction, after: Prediction, event_store, payload: dict) -> bool:
+        """Compare-and-set the open record and commit its expiration audit atomically."""
+        if not isinstance(event_store, TursoEventStore) or event_store.db is not self.db:
+            raise ValueError("prediction and ledger must share a database")
+        if (before.status is not PredictionStatus.OPEN or after.status is not PredictionStatus.EXPIRED
+                or after.id != before.id or after.resolved_at is None or before.resolve_by is None
+                or after.resolved_at < before.resolve_by):
+            raise ValueError("invalid prediction expiration transition")
+        # Only status and resolved_at may change in an expiration.
+        old_values, new_values = self._values(before), self._values(after)
+        if any(old_values[i] != new_values[i] for i in range(len(old_values)) if i not in (9, 12)):
+            raise ValueError("prediction expiration changes immutable fields")
+        event = BrainEvent("prediction.expired", "prediction", after.id, payload,
+                           id=uuid5(NAMESPACE_URL, f"brain:prediction:expire:v1:{after.id}"),
+                           occurred_at=after.resolved_at)
+        with self.db._lock:
+            conn = self.db.connection
+            conn.execute("BEGIN")
+            try:
+                changed = conn.execute(
+                    """UPDATE predictions SET status='expired',resolved_at=?
+                       WHERE id IS ? AND statement IS ? AND expected_value IS ? AND confidence IS ?
+                       AND horizon_seconds IS ? AND belief_id IS ? AND action_id IS ?
+                       AND edge_ids IS ? AND source_keys IS ? AND status IS ?
+                       AND created_at IS ? AND resolve_by IS ? AND resolved_at IS ? AND metadata IS ?
+                       RETURNING id""",
+                    (_iso(after.resolved_at), *old_values),
+                ).fetchall()
+                if not changed:
+                    conn.commit()
+                    return False
+                self._insert_event(conn, event)
+                conn.commit()
+                return True
             except BaseException:
                 conn.rollback()
                 raise
