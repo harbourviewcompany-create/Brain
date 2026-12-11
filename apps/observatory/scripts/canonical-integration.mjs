@@ -87,7 +87,10 @@ async function login() {
 async function read(route,cookie) {
   const r=await response("/api/brain/"+route,{headers:{cookie}});
   assert.equal(r.status,200,"canonical read "+route);
-  assert.equal(r.headers.get("cache-control"),"no-store");
+  // Both no-store and private, no-store prohibit cache storage; middleware intentionally adds private.
+  const directives = (r.headers.get("cache-control") || "").split(",").map(v=>v.trim().toLowerCase());
+  assert.ok(directives.includes("no-store"), "canonical protected response must prohibit storage: "+route);
+  assert.ok(!directives.some(v=>v==="public"||v.startsWith("s-maxage=")||v.startsWith("max-age=")), "conflicting cache directives: "+route);
   const body=await r.text();
   assert.ok(!body.includes(apiKey)&&!body.includes(operatorKey),"credential leaked");
   return JSON.parse(body);
