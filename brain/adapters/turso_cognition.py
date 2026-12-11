@@ -8,12 +8,14 @@ and post-cycle learning remain outside that contract; no automatic retry.
 from __future__ import annotations
 
 from contextlib import contextmanager
+from hashlib import sha256
 from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID, uuid4
 
 from ..events import BrainEvent
 from ..projections import default_projection_engine
+from ..sensory_inbox import InboxItem, SignalIdempotencyConflict
 from .turso import TursoDatabase, TursoEventStore, _iso, _json_dumps, _json_loads, _rows
 
 
@@ -141,6 +143,23 @@ class TursoSensoryInbox:
         self, *, source_key: str, content: str, claim: str,
         payload: dict[str, Any] | None = None,
     ) -> UUID:
+        return self._enqueue(source_key=source_key, content=content, claim=claim, payload=payload)[0]
+
+    def enqueue_idempotent(
+        self, *, idempotency_key: UUID, source_key: str, content: str, claim: str,
+        payload: dict[str, Any] | None = None,
+    ) -> InboxItem:
+        if not isinstance(idempotency_key, UUID):
+            raise ValueError("idempotency key must be a UUID")
+        item_id, status = self._enqueue(source_key=source_key, content=content, claim=claim,
+                                        payload=payload, idempotency_key=idempotency_key)
+        return InboxItem(id=item_id, source_key=source_key, content=content, claim=claim,
+                         payload=dict(payload or {}), status=status)
+
+    def _enqueue(
+        self, *, source_key: str, content: str, claim: str,
+        payload: dict[str, Any] | None = None, idempotency_key: UUID | None = None,
+    ) -> tuple[UUID, str]:
         item_id = uuid4()
         now = self._now()
         payload = dict(payload or {})
@@ -148,13 +167,41 @@ class TursoSensoryInbox:
             "signal.enqueued", "sensory_inbox", item_id,
             {"source_key": source_key, "content": content, "claim": claim, "payload": payload},
         )
+        values = (str(item_id), source_key, content, claim, _json_dumps(payload), now, now)
         with self._transaction() as conn:
-            conn.execute(
-                """INSERT INTO brain_sensory_inbox
-                   (id,source_key,content,claim,payload,status,available_at,created_at)
-                   VALUES (?,?,?,?,?,'pending',?,?)""",
-                (str(item_id), source_key, content, claim, _json_dumps(payload), now, now),
-            )
+            if idempotency_key is None:
+                conn.execute(
+                    """INSERT INTO brain_sensory_inbox
+                       (id,source_key,content,claim,payload,status,available_at,created_at)
+                       VALUES (?,?,?,?,?,'pending',?,?)""", values,
+                )
+            else:
+                key = str(idempotency_key)
+                digest = sha256(_json_dumps(event.payload).encode("utf-8")).hexdigest()
+                # Start with a write, not a read-then-write upgrade. Concurrent
+                # connections serialize at this conditional insert.
+                inserted = conn.execute(
+                    """INSERT INTO brain_sensory_inbox
+                       (id,source_key,content,claim,payload,status,available_at,created_at)
+                       SELECT ?,?,?,?,?,'pending',?,?
+                       WHERE NOT EXISTS (SELECT 1 FROM brain_signal_idempotency WHERE idempotency_key=?)
+                       RETURNING id""", (*values, key),
+                ).fetchall()
+                if not inserted:
+                    existing = conn.execute(
+                        """SELECT k.inbox_id,k.request_sha256,i.status
+                           FROM brain_signal_idempotency k JOIN brain_sensory_inbox i ON i.id=k.inbox_id
+                           WHERE k.idempotency_key=?""", (key,),
+                    ).fetchone()
+                    if existing is None:
+                        raise SensoryClaimConflict("idempotency mapping has no durable inbox record")
+                    if existing[1] != digest:
+                        raise SignalIdempotencyConflict("signal idempotency key reused with different content")
+                    return UUID(str(existing[0])), str(existing[2])
+                conn.execute(
+                    "INSERT INTO brain_signal_idempotency(idempotency_key,inbox_id,request_sha256) VALUES (?,?,?)",
+                    (key, str(item_id), digest),
+                )
             conn.execute("INSERT INTO brain_event_ids(id,occurred_at) VALUES (?,?)",
                          (str(event.id), _iso(event.occurred_at)))
             conn.execute(
@@ -168,7 +215,7 @@ class TursoSensoryInbox:
                    ON CONFLICT(event_type) DO UPDATE SET event_count=event_count+1""",
                 (event.event_type,),
             )
-        return item_id
+        return item_id, "pending"
 
     def claim_next(self) -> dict[str, Any] | None:
         now = self._now()

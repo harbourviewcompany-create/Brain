@@ -166,6 +166,12 @@ CREATE TABLE IF NOT EXISTS brain_sensory_inbox (
 );
 CREATE INDEX IF NOT EXISTS brain_sensory_inbox_pending_idx
     ON brain_sensory_inbox(status, available_at, created_at, id);
+-- Permanent ingress identity mapping; no deletion or key reuse.
+CREATE TABLE IF NOT EXISTS brain_signal_idempotency (
+    idempotency_key TEXT PRIMARY KEY,
+    inbox_id TEXT NOT NULL UNIQUE REFERENCES brain_sensory_inbox(id),
+    request_sha256 TEXT NOT NULL
+);
 -- Exclusive bounded heartbeat ownership. No expiry-based takeover while
 -- cognitive writes and terminal state are not one atomic transaction.
 CREATE TABLE IF NOT EXISTS brain_cognition_owner (

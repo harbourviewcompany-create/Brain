@@ -625,3 +625,55 @@ def test_atomic_prediction_creation_requires_shared_database(tmp_path):
     assert TursoPredictionStore(b).get(pred.id) is None
     a.close()
     b.close()
+
+def test_keyed_acceptance_concurrent_retry_and_completed_receipt(tmp_path):
+    from brain.sensory_inbox import SignalIdempotencyConflict
+    path = str(tmp_path / "keyed.sqlite")
+    a, b = TursoDatabase(path), TursoDatabase(path)
+    first, second = TursoSensoryInbox(a), TursoSensoryInbox(b)
+    key = uuid4()
+
+    def submit(inbox):
+        return inbox.enqueue_idempotent(idempotency_key=key, source_key="operator",
+                                        content="report", claim="claim", payload={"b": 2, "a": 1})
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        receipts = list(pool.map(submit, [first, second]))
+    assert receipts[0].id == receipts[1].id
+    assert all(r.status == "pending" for r in receipts)
+    assert first.stats()["total"] == 1
+    assert len(TursoEventStore(a).read_all()) == 1
+    with pytest.raises(SignalIdempotencyConflict):
+        second.enqueue_idempotent(idempotency_key=key, source_key="operator",
+                                  content="changed", claim="claim", payload={"a": 1, "b": 2})
+    first.complete_cycle(first.claim_next(), result())
+    a.close()
+    b.close()
+    db = TursoDatabase(path)
+    inbox = TursoSensoryInbox(db)
+    receipt = inbox.enqueue_idempotent(idempotency_key=key, source_key="operator",
+                                       content="report", claim="claim", payload={"a": 1, "b": 2})
+    assert receipt.id == receipts[0].id and receipt.status == "completed"
+    assert inbox.stats()["total"] == 1 and inbox.stats()["completed"] == 1
+    assert sum(e.event_type == "signal.enqueued" for e in TursoEventStore(db).read_all()) == 1
+    db.close()
+
+
+def test_keyed_acceptance_audit_fault_rolls_back_key_mapping(tmp_path):
+    db = TursoDatabase(str(tmp_path / "key-fault.sqlite"))
+    inbox = TursoSensoryInbox(db)
+    key = uuid4()
+    db.execute("""CREATE TRIGGER reject_keyed_signal BEFORE INSERT ON brain_events
+                  WHEN NEW.event_type='signal.enqueued'
+                  BEGIN SELECT RAISE(ABORT, 'fixture audit failure'); END""")
+    db.commit()
+    with pytest.raises(Exception, match="fixture audit failure"):
+        inbox.enqueue_idempotent(idempotency_key=key, source_key="operator", content="c", claim="x")
+    assert inbox.stats()["total"] == 0
+    assert db.fetchone("SELECT count(*) AS n FROM brain_signal_idempotency")["n"] == 0
+    assert db.fetchone("SELECT count(*) AS n FROM brain_event_ids")["n"] == 0
+    db.execute("DROP TRIGGER reject_keyed_signal")
+    db.commit()
+    assert inbox.enqueue_idempotent(idempotency_key=key, source_key="operator", content="c", claim="x").status == "pending"
+    assert inbox.stats()["total"] == 1
+    db.close()

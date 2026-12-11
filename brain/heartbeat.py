@@ -15,7 +15,7 @@ from .learning import LearningService
 from .memory import InMemoryBrainStore
 from .prediction import Prediction
 from .runner import ContinuousCognitionRunner
-from .sensory_inbox import InMemorySensoryInbox, InboxItem
+from .sensory_inbox import InMemorySensoryInbox, InboxItem, SignalIdempotencyUnsupported
 
 
 def _postgres_pool_for(store: Any) -> Any | None:
@@ -129,6 +129,7 @@ class HeartbeatService:
         noise_probability: float = 0.2,
         operator_burden: float = 0.0,
         metadata: dict[str, Any] | None = None,
+        idempotency_key: UUID | None = None,
     ) -> InboxItem:
         payload = {
             "source_reliability": source_reliability,
@@ -145,6 +146,12 @@ class HeartbeatService:
             "operator_burden": operator_burden,
             "metadata": dict(metadata or {}),
         }
+        if idempotency_key is not None:
+            enqueue = getattr(self.inbox, "enqueue_idempotent", None)
+            if not callable(enqueue) or not getattr(self.inbox, "records_enqueue_event", False):
+                raise SignalIdempotencyUnsupported("durable keyed acceptance is unavailable")
+            return enqueue(idempotency_key=idempotency_key, source_key=source_key,
+                           content=content, claim=claim, payload=payload)
         queued = self.inbox.enqueue(
             source_key=source_key,
             content=content,

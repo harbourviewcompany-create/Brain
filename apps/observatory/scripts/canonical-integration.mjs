@@ -95,9 +95,10 @@ async function read(route,cookie) {
   assert.ok(!body.includes(apiKey)&&!body.includes(operatorKey),"credential leaked");
   return JSON.parse(body);
 }
-async function command(cookie, requestOrigin=origin) {
+const signalKey = "b4e1e240-6738-4be7-8974-c05a533d2d21";
+async function command(cookie, requestOrigin=origin, claim="Synthetic durable signal") {
   return response("/api/brain/signals",{method:"POST",headers:{cookie,origin:requestOrigin,"content-type":"application/json"},
-    body:JSON.stringify({content:"Synthetic canonical integration",claim:"Synthetic durable signal",source_key:"operator",process_now:false})});
+    body:JSON.stringify({content:"Synthetic canonical integration",claim,source_key:"operator",process_now:false,idempotency_key:signalKey})});
 }
 try {
   // Readiness checks use the generated certificate; the Next process trusts only that additional CA.
@@ -143,6 +144,12 @@ try {
   assert.equal(accepted.status,200);
   const receipt=decodeReceipt(await accepted.json());
   assert.equal(receipt.status,"pending");
+  const replay=await command(cookie);
+  assert.equal(replay.status,200);
+  assert.deepEqual(decodeReceipt(await replay.json()),receipt,"retry must return original receipt");
+  const conflict=await command(cookie,origin,"Conflicting signal");
+  assert.equal(conflict.status,409);
+  assert.equal((await conflict.json()).detail,"signal_idempotency_conflict");
   const acceptedRunner=await read("runner/status",cookie);
   assert.equal(acceptedRunner.inbox.pending,1,"exactly one durable pending command");
   assert.equal(acceptedRunner.inbox.total,1);
@@ -155,6 +162,9 @@ try {
   await stop(backend); backend=startPython(); await waitBackend(backend);
   const restarted=await read("signals",cookie);
   const restartedRunner=await read("runner/status",cookie);
+  const coldReplay=await command(cookie);
+  assert.equal(coldReplay.status,200);
+  assert.deepEqual(decodeReceipt(await coldReplay.json()),receipt,"cold retry must return original receipt");
   assert.equal(restartedRunner.source,"durable");
   assert.equal(restartedRunner.signals_enqueued,1,"canonical enqueue counter survives restart");
   assert.equal(restartedRunner.inbox.pending,1,"pending command survives independent API restart");
