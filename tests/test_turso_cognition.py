@@ -727,3 +727,87 @@ def test_standalone_runner_cannot_bypass_owner_and_stages_core(tmp_path):
     assert b.fetchone("SELECT count(*) AS n FROM beliefs")["n"] == 1
     a.close()
     b.close()
+
+
+def test_prediction_creation_retry_survives_archive_compaction(tmp_path):
+    from datetime import timedelta
+    from brain.adapters.turso_learning_store import TursoPredictionStore
+    from brain.domain import utcnow
+    from brain.learning import LearningService
+    from brain.prediction import Prediction
+
+    db = TursoDatabase(str(tmp_path / "prediction-archive.sqlite"))
+    events = TursoEventStore(db)
+    predictions = TursoPredictionStore(db)
+    learning = LearningService(events, predictions=predictions)
+    pred = Prediction(statement="forecast", expected_value=.5, confidence=.6, horizon=timedelta(hours=1))
+    learning.create_prediction(pred)
+    original = events.read_all()
+    assert events.compact_before(utcnow() + timedelta(seconds=1))["compacted"] == 1
+    learning.create_prediction(pred)
+    assert events.read_all() == original
+    pred.statement = "different"
+    with pytest.raises(ValueError, match="conflicts"):
+        learning.create_prediction(pred)
+    assert events.read_all() == original
+    db.close()
+
+
+@pytest.mark.parametrize("table", ["brain_events", "brain_event_type_counts"])
+def test_expiration_fault_rolls_back_prediction_and_ledger(tmp_path, table):
+    from datetime import timedelta
+    from brain.adapters.turso_learning_store import TursoPredictionStore
+    from brain.learning import LearningService
+    from brain.prediction import Prediction, PredictionStatus
+
+    db = TursoDatabase(str(tmp_path / "expiration.sqlite"))
+    events = TursoEventStore(db)
+    predictions = TursoPredictionStore(db)
+    learning = LearningService(events, predictions=predictions)
+    pred = Prediction(statement="forecast", expected_value=.5, confidence=.6, horizon=timedelta(hours=1))
+    learning.create_prediction(pred)
+    original = events.read_all()
+    db.execute(f"CREATE TRIGGER expire_fault BEFORE INSERT ON {table} "
+               "BEGIN SELECT RAISE(ABORT, 'expiration fault'); END")
+    db.commit()
+    with pytest.raises(Exception, match="expiration fault"):
+        learning.expire_due_predictions(now=pred.resolve_by)
+    assert predictions.get(pred.id).status is PredictionStatus.OPEN
+    assert events.read_all() == original
+    assert db.fetchone("SELECT count(*) AS n FROM brain_event_ids")["n"] == 1
+    db.execute("DROP TRIGGER expire_fault")
+    db.commit()
+    assert len(learning.expire_due_predictions(now=pred.resolve_by)) == 1
+    assert predictions.get(pred.id).status is PredictionStatus.EXPIRED
+    assert len(learning.expire_due_predictions(now=pred.resolve_by)) == 0
+    assert events.count_by_type(["prediction.expired"]) == {"prediction.expired": 1}
+    db.close()
+
+
+def test_expiration_compare_and_set_excludes_stale_concurrent_snapshot(tmp_path):
+    from datetime import timedelta
+    from brain.adapters.turso_learning_store import TursoPredictionStore
+    from brain.learning import LearningService, _prediction_payload
+    from brain.prediction import Prediction, PredictionEngine, PredictionStatus
+
+    path = str(tmp_path / "expiration-race.sqlite")
+    a, b = TursoDatabase(path), TursoDatabase(path)
+    first, second = TursoPredictionStore(a), TursoPredictionStore(b)
+    ea, eb = TursoEventStore(a), TursoEventStore(b)
+    pred = Prediction(statement="forecast", expected_value=.5, confidence=.6, horizon=timedelta(hours=1))
+    LearningService(ea, predictions=first).create_prediction(pred)
+    snapshots = [first.get(pred.id), second.get(pred.id)]
+    updated = [PredictionEngine().expire(p, now=pred.resolve_by) for p in snapshots]
+
+    def expire(index):
+        store, events = [(first, ea), (second, eb)][index]
+        return store.expire_with_event(snapshots[index], updated[index], events,
+                                       _prediction_payload(updated[index]))
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(expire, [0, 1]))
+    assert sum(results) == 1
+    assert second.get(pred.id).status is PredictionStatus.EXPIRED
+    assert eb.count_by_type(["prediction.expired"]) == {"prediction.expired": 1}
+    a.close()
+    b.close()
