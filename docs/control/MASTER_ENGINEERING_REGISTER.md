@@ -314,3 +314,11 @@ PR #218 initial CI: main suite, container persistence, tenant RLS passed; migrat
 - REQ-15-002: permanent engineering lifecycle, priority, scoped evidence, failure classification, blockers, source preservation and production HOLD; integrate with existing governance rather than parallel registers.
 - Validation: static control checks and exact-head CI pending. Governance text cannot prove actual compliance or certify runtime. Complete architectural inventory and requirement coverage remain open. No runtime changes.
 - Next: verify GOV01 CI, then continue global canonical writer ownership and durable learning. Production HOLD; historical exports and isolated remote libSQL still blocked.
+
+
+## Brain 15.0 — WP04 canonical identity conflict enforcement (2026-12-11)
+- SOURCE: exact GOV01 head fd51f45c6701db5e0cef023a9c872acdc452b3cc; all six workflow categories passed, test run 48707443970 job 149722092061 (1190 Python tests, one warning), control run 48707458435. APPROVED: Brain 14.0 canonical integrity and Brain 15.0 sections 2–4, user build continuation.
+- REQ-15-003: canonical append may acknowledge a reused event ID only when all persisted canonical fields and identity timestamp agree. Conflicts and orphan identities fail closed; atomic batch rollback preserves prior evidence.
+- Root cause: INSERT OR IGNORE skipped existing IDs regardless of contents and could hide other constraint failures. Change to explicit conflict-targeted INSERT ... RETURNING and verify exact identity and replayed canonical fields within the same write transaction. Reuse verified hot/archive replay rather than add a new digest schema or reconstruct missing records.
+- Sixteen regression cases: seven field conflicts across hot and archived history, conflicting batch rollback, orphan identity. Exact-head CI pending; prior baseline preserved. Archive duplicate lookup may be expensive; benchmark before certification. Direct writers and post-cycle learning still require global fencing; remote libSQL and historical ownership remain BLOCKED.
+- Rollback: revert isolated code/tests only, never alter historical data. Production HOLD. Next: exact-head CI, writer ownership inventory and transaction integration.
