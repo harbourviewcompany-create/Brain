@@ -30,6 +30,20 @@ jobs:
         run: python -m compileall -q api apps/api brain scripts tools tests
       - name: Targeted Turso and migration contracts
         run: pytest -q tests/test_turso_persistence.py tests/test_railway_turso_migration.py
+      - name: Evidence learning comparative benchmark
+        run: pytest -q -s tests/test_evidence_learning_benchmark.py
+      - name: Continual factual learning comparative benchmark
+        run: pytest -q -s tests/test_factual_source_learning.py
+      - name: Bounded active knowledge acquisition benchmark
+        run: pytest -q -s tests/test_active_research_benchmark.py
+      - name: Pinned external observations and robustness experiment
+        run: python tools/evaluate_external_learning.py
+      - name: Structural problem-solving transfer benchmark
+        run: pytest -q -s tests/test_procedural_transfer.py
+      - name: Verified constraint problem lifecycle benchmark
+        run: pytest -q -s tests/test_verified_selection.py
+      - name: Independent published knapsack benchmark
+        run: python tools/evaluate_external_selection.py
       - name: Full test suite
         run: pytest -q
       - name: Ruff static checks

@@ -342,3 +342,20 @@ def test_http_client_rejects_non_http():
     client = HttpClient()
     with pytest.raises(HttpClientError):
         client.get("ftp://example.com/x")
+
+
+def test_ingestion_uses_operator_configured_domain_reliability():
+    url = "https://example.com/feed.xml"
+    inbox = InMemorySensoryInbox()
+    svc = IngestService(
+        inbox=inbox, connectors=[RssConnector(client=FakeHttpClient({url: _resp(url, SAMPLE_RSS)}))],
+        factual_reliability=lambda source, domain: 0.91 if (source, domain) == ("reg", "licensing") else 0.4,
+        source_domains={"reg": "licensing"},
+    )
+    svc.register_source(ConnectorSource(source_key="reg", url=url, kind=ConnectorKind.RSS,
+                                        access=AccessDisposition.ALLOWED))
+    result = svc.ingest_source("reg")
+    assert result.enqueued == 2
+    item = inbox.claim_next()
+    assert item["payload"]["source_reliability"] == 0.91
+    assert item["payload"]["metadata"]["factual_domain"] == "licensing"

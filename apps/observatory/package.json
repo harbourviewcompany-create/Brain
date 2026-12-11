@@ -9,7 +9,8 @@
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "test:observatory": "node scripts/verify-observatory.mjs",
-    "verify": "npm run lint && npm run typecheck && npm run test:observatory && npm run test:session && npm run build",
+    "verify": "npm run lint && npm run typecheck && npm run test:observatory && npm run test:foundation && npm run test:session && npm run build",
+    "test:foundation": "node scripts/test-foundation.mjs",
     "test:session": "node scripts/test-operator-session.mjs"
   },
   "dependencies": {

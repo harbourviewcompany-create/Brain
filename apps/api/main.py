@@ -40,6 +40,7 @@ from brain.money_spine import (
 )
 from brain.prediction import PredictionEngine
 from brain.runtime import BrainRuntime
+from brain.sensory_inbox import SignalIdempotencyConflict, SignalIdempotencyUnsupported
 from brain.security import (
     SecurityConfig,
     api_key_fingerprint,
@@ -499,6 +500,8 @@ class RecordRevenueOutcomeRequest(BaseModel):
 class PerceiveRequest(BaseModel):
     content: str
     claim: str
+    # Explicit identity, never infer equivalence from similar text.
+    belief_id: UUID | None = None
     source_key: str = "operator"
     source_reliability: float = Field(default=0.7, ge=0, le=1)
     supports: bool = True
@@ -513,6 +516,7 @@ class PerceiveRequest(BaseModel):
     operator_burden: float = Field(default=0.0, ge=0, le=1)
     metadata: dict[str, Any] = Field(default_factory=dict)
     process_now: bool = False
+    idempotency_key: UUID | None = None
 
 
 class TickRequest(BaseModel):
@@ -697,23 +701,32 @@ def ready():
 
 @app.post("/signals")
 def enqueue_signal(body: PerceiveRequest):
-    item = heartbeat.perceive(
-        content=body.content,
-        claim=body.claim,
-        source_key=body.source_key,
-        source_reliability=body.source_reliability,
-        supports=body.supports,
-        belief_statement=body.belief_statement,
-        belief_confidence=body.belief_confidence,
-        novelty=body.novelty,
-        urgency=body.urgency,
-        commercial_upside=body.commercial_upside,
-        contradiction_value=body.contradiction_value,
-        uncertainty_reduction=body.uncertainty_reduction,
-        noise_probability=body.noise_probability,
-        operator_burden=body.operator_burden,
-        metadata=body.metadata,
-    )
+    if body.idempotency_key is not None and body.process_now:
+        raise HTTPException(status_code=422, detail="keyed_signal_requires_deferred_processing")
+    try:
+        item = heartbeat.perceive(
+            content=body.content,
+            claim=body.claim,
+            belief_id=body.belief_id,
+            source_key=body.source_key,
+            source_reliability=body.source_reliability,
+            supports=body.supports,
+            belief_statement=body.belief_statement,
+            belief_confidence=body.belief_confidence,
+            novelty=body.novelty,
+            urgency=body.urgency,
+            commercial_upside=body.commercial_upside,
+            contradiction_value=body.contradiction_value,
+            uncertainty_reduction=body.uncertainty_reduction,
+            noise_probability=body.noise_probability,
+            operator_burden=body.operator_burden,
+            metadata=body.metadata,
+            **({"idempotency_key": body.idempotency_key} if body.idempotency_key is not None else {}),
+        )
+    except SignalIdempotencyConflict as exc:
+        raise HTTPException(status_code=409, detail="signal_idempotency_conflict") from exc
+    except SignalIdempotencyUnsupported as exc:
+        raise HTTPException(status_code=503, detail="durable_signal_idempotency_unavailable") from exc
     tick_result = None
     if body.process_now:
         try:

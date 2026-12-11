@@ -1,17 +1,37 @@
 from __future__ import annotations
 
 from datetime import timedelta
-from uuid import UUID
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 from ..attribution import LearningResult
 from ..domain import Edge, utcnow
+from ..events import BrainEvent
 from ..prediction import Prediction, PredictionStatus
-from .turso import TursoDatabase, _dt, _iso, _json_dumps, _json_loads, _uuid
+from .turso import TursoDatabase, TursoEventStore, _dt, _iso, _json_dumps, _json_loads, _uuid
 
 
 class TursoPredictionStore:
     def __init__(self, db: TursoDatabase) -> None:
         self.db = db
+
+    @staticmethod
+    def _values(prediction: Prediction):
+        return (
+                str(prediction.id),
+                prediction.statement,
+                prediction.expected_value,
+                prediction.confidence,
+                int(prediction.horizon.total_seconds()),
+                str(prediction.belief_id) if prediction.belief_id else None,
+                str(prediction.action_id) if prediction.action_id else None,
+                _json_dumps(list(prediction.edge_ids)),
+                _json_dumps(list(prediction.source_keys)),
+                str(prediction.status),
+                _iso(prediction.created_at),
+                _iso(prediction.resolve_by) if prediction.resolve_by else None,
+                _iso(prediction.resolved_at) if prediction.resolved_at else None,
+                _json_dumps(dict(prediction.metadata)),
+            )
 
     def save(self, prediction: Prediction) -> None:
         self.db.execute(
@@ -27,25 +47,61 @@ class TursoPredictionStore:
                 source_keys=excluded.source_keys,status=excluded.status,
                 resolve_by=excluded.resolve_by,resolved_at=excluded.resolved_at,
                 metadata=excluded.metadata
-            """,
-            (
-                str(prediction.id),
-                prediction.statement,
-                prediction.expected_value,
-                prediction.confidence,
-                int(prediction.horizon.total_seconds()),
-                str(prediction.belief_id) if prediction.belief_id else None,
-                str(prediction.action_id) if prediction.action_id else None,
-                _json_dumps(list(prediction.edge_ids)),
-                _json_dumps(list(prediction.source_keys)),
-                str(prediction.status),
-                _iso(prediction.created_at),
-                _iso(prediction.resolve_by) if prediction.resolve_by else None,
-                _iso(prediction.resolved_at) if prediction.resolved_at else None,
-                _json_dumps(dict(prediction.metadata)),
-            ),
+            """, self._values(prediction),
         )
         self.db.commit()
+
+    def create_with_event(self, prediction: Prediction, event_store, payload: dict) -> None:
+        """Atomic creation; never overwrite an existing prediction.
+
+        Identical open creations can be acknowledged after a lost response.
+        Historical or terminal rows cannot be reopened. Outcome atomicity
+        and global writer fencing are outside this narrow contract.
+        """
+        if not isinstance(event_store, TursoEventStore) or event_store.db is not self.db:
+            raise ValueError("prediction and ledger must share a database")
+        if prediction.status is not PredictionStatus.OPEN:
+            raise ValueError("new prediction must be open")
+        event = BrainEvent("prediction.created", "prediction", prediction.id, payload,
+                           id=uuid5(NAMESPACE_URL, f"brain:prediction:create:v1:{prediction.id}"))
+        values = self._values(prediction)
+        with self.db._lock:
+            conn = self.db.connection
+            conn.execute("BEGIN")
+            try:
+                inserted = conn.execute(
+                    """INSERT INTO predictions(
+                       id,statement,expected_value,confidence,horizon_seconds,belief_id,action_id,
+                       edge_ids,source_keys,status,created_at,resolve_by,resolved_at,metadata
+                       ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                       ON CONFLICT(id) DO NOTHING RETURNING id""", values).fetchall()
+                if not inserted:
+                    row = conn.execute(
+                        """SELECT id,statement,expected_value,confidence,horizon_seconds,belief_id,action_id,
+                           edge_ids,source_keys,status,created_at,resolve_by,resolved_at,metadata
+                           FROM predictions WHERE id=?""", (str(prediction.id),)).fetchone()
+                    existing = conn.execute(
+                        """SELECT event_type,aggregate_type,aggregate_id,payload FROM brain_events WHERE id=?""",
+                        (str(event.id),)).fetchone()
+                    if (row is None or tuple(row) != values or existing is None
+                            or tuple(existing) != ("prediction.created", "prediction", str(prediction.id),
+                                                   _json_dumps(payload))):
+                        raise ValueError("prediction creation conflicts with existing record")
+                    conn.commit()
+                    return
+                conn.execute("INSERT INTO brain_event_ids(id,occurred_at) VALUES (?,?)",
+                             (str(event.id), _iso(event.occurred_at)))
+                conn.execute(
+                    """INSERT INTO brain_events(
+                       id,event_type,aggregate_type,aggregate_id,causation_id,correlation_id,payload,occurred_at
+                       ) VALUES (?,?,?,?,?,?,?,?)""", TursoEventStore._event_values(event))
+                conn.execute(
+                    """INSERT INTO brain_event_type_counts(event_type,event_count) VALUES (?,1)
+                       ON CONFLICT(event_type) DO UPDATE SET event_count=event_count+1""", (event.event_type,))
+                conn.commit()
+            except BaseException:
+                conn.rollback()
+                raise
 
     @staticmethod
     def _row_to_prediction(row) -> Prediction:
@@ -165,17 +221,10 @@ class TursoSourceStore:
     def __init__(self, db: TursoDatabase) -> None:
         self.db = db
 
-    def apply_reliability_delta(self, source_key: str, delta: float) -> None:
-        row = self.db.fetchone(
-            "SELECT authority_score,historical_utility FROM sources WHERE key=?",
-            (source_key,),
-        )
-        if not row:
-            return
-        authority = max(0.0, min(1.0, float(row["authority_score"]) + delta))
-        utility = max(0.0, min(1.0, float(row["historical_utility"]) + delta * 0.5))
+    def apply_utility_delta(self, source_key: str, delta: float) -> None:
+        # Atomic relative update; factual authority is not commercial reward.
         self.db.execute(
-            "UPDATE sources SET authority_score=?,historical_utility=? WHERE key=?",
-            (authority, utility, source_key),
+            "UPDATE sources SET historical_utility=max(0.0,min(1.0,historical_utility+?)) WHERE key=?",
+            (delta * 0.5, source_key),
         )
         self.db.commit()

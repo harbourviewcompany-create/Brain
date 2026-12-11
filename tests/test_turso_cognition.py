@@ -1,0 +1,679 @@
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
+from uuid import UUID, uuid4
+
+import pytest
+
+from apps.api.turso_runtime import configure_api_module
+from brain.adapters.turso import TursoDatabase, TursoEventStore
+from brain.adapters.turso_cognition import SensoryClaimConflict, TursoSensoryInbox
+from brain.cycle import CognitiveCycle, CognitiveCycleResult
+from brain.runner import ContinuousCognitionRunner
+
+
+def result():
+    return CognitiveCycleResult(uuid4(), uuid4(), uuid4(), uuid4(), 0.7, False, [], [])
+
+
+def test_queue_acceptance_and_completion_survive_cold_start(tmp_path):
+    path = str(tmp_path / "brain.sqlite")
+    db = TursoDatabase(path)
+    inbox = TursoSensoryInbox(db)
+    item_id = inbox.enqueue(source_key="fixture", content="observed", claim="claim")
+    event = TursoEventStore(db).read_all()[0]
+    assert event.aggregate_id == item_id and event.event_type == "signal.enqueued"
+    db.close()
+
+    db = TursoDatabase(path)
+    inbox = TursoSensoryInbox(db)
+    item = inbox.claim_next()
+    assert item["id"] == item_id and item["attempts"] == 1
+    run = result()
+    inbox.complete_cycle(item, run)
+    db.close()
+
+    db = TursoDatabase(path)
+    inbox = TursoSensoryInbox(db)
+    assert inbox.stats() == {"pending": 0, "processing": 0, "completed": 1, "failed": 0, "total": 1}
+    assert inbox.get_cycle(item_id)["result"]["cycle_id"] == str(run.cycle_id)
+    assert inbox.claim_next() is None
+    with pytest.raises(SensoryClaimConflict):
+        inbox.complete_cycle(item, run)
+    db.close()
+
+
+def test_concurrent_connections_cannot_claim_same_observation(tmp_path):
+    path = str(tmp_path / "brain.sqlite")
+    a, b = TursoDatabase(path), TursoDatabase(path)
+    first, second = TursoSensoryInbox(a), TursoSensoryInbox(b)
+    item_id = first.enqueue(source_key="fixture", content="c", claim="x")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        claimed = list(pool.map(lambda inbox: inbox.claim_next(), [first, second]))
+    assert [x["id"] for x in claimed if x] == [item_id]
+    assert first.stats()["processing"] == 1
+    a.close()
+    b.close()
+
+
+def test_atomic_journal_conflict_does_not_complete_second_claim(tmp_path):
+    db = TursoDatabase(str(tmp_path / "brain.sqlite"))
+    inbox = TursoSensoryInbox(db)
+    run = result()
+    for _ in range(2):
+        inbox.enqueue(source_key="fixture", content="c", claim="x")
+    inbox.complete_cycle(inbox.claim_next(), run)
+    second = inbox.claim_next()
+    with pytest.raises(Exception):
+        inbox.complete_cycle(second, run)
+    assert inbox.stats()["processing"] == 1
+    assert inbox.get_cycle(second["id"]) is None
+    inbox.fail_claim(second, "ambiguous cognitive effects")
+    assert inbox.stats()["failed"] == 1
+    assert inbox.claim_next() is None
+    db.close()
+
+
+def test_enqueue_audit_failure_rolls_back_queue(tmp_path):
+    db = TursoDatabase(str(tmp_path / "brain.sqlite"))
+    inbox = TursoSensoryInbox(db)
+    db.execute("""CREATE TRIGGER reject_signal BEFORE INSERT ON brain_events
+                  WHEN NEW.event_type='signal.enqueued'
+                  BEGIN SELECT RAISE(ABORT, 'fixture audit failure'); END""")
+    db.commit()
+    with pytest.raises(Exception):
+        inbox.enqueue(source_key="fixture", content="c", claim="x")
+    assert inbox.stats()["total"] == 0
+    assert TursoEventStore(db).read_all() == []
+    assert db.fetchone("SELECT count(*) AS n FROM brain_event_ids")["n"] == 0
+    db.close()
+
+
+def test_turso_runtime_uses_shared_inbox_and_durable_run_journal(tmp_path, monkeypatch):
+    monkeypatch.setenv("TURSO_DATABASE_URL", str(tmp_path / "brain.sqlite"))
+    monkeypatch.delenv("BRAIN_TENANT_MODE", raising=False)
+    first = SimpleNamespace()
+    second = SimpleNamespace()
+    a = configure_api_module(first)
+    b = configure_api_module(second)
+    first.heartbeat.auto_predict = False
+    second.heartbeat.auto_predict = False
+    queued = first.heartbeat.perceive(
+        content="Regulator published a record", claim="Licence exists", source_key="fixture-regulator",
+    )
+    assert second.heartbeat.inbox.pending_count() == 1
+    tick = second.heartbeat.tick()
+    assert tick["processed_this_call"] == 1
+    assert first.heartbeat.inbox.get_cycle(queued.id) is not None
+    events = a.event_store.read_all()
+    assert sum(e.event_type == "signal.enqueued" and e.aggregate_id == queued.id for e in events) == 1
+    observed = next(e for e in events if e.event_type == "observation.received")
+    assert observed.payload["metadata"]["inbox_id"] == str(queued.id)
+    assert second.heartbeat.inbox.stats()["completed"] == 1
+    a.db.close()
+    b.db.close()
+
+
+def test_crash_ambiguous_processing_claim_not_silently_replayed(tmp_path):
+    path = str(tmp_path / "brain.sqlite")
+    db = TursoDatabase(path)
+    inbox = TursoSensoryInbox(db)
+    item_id = inbox.enqueue(source_key="fixture", content="c", claim="x")
+    assert inbox.claim_next()["id"] == item_id
+    db.close()
+    db = TursoDatabase(path)
+    inbox = TursoSensoryInbox(db)
+    assert inbox.claim_next() is None
+    assert inbox.stats()["processing"] == 1
+    assert inbox.get_cycle(item_id) is None
+    db.close()
+
+
+def test_durable_endogenous_tick_uses_claim_and_journal(tmp_path):
+    db = TursoDatabase(str(tmp_path / "brain.sqlite"))
+    inbox = TursoSensoryInbox(db)
+    runner = ContinuousCognitionRunner(
+        CognitiveCycle(TursoEventStore(db)), inbox,
+        SimpleNamespace(save=lambda *args: None),
+        auto_predict=False,
+    )
+    assert runner.run_once()
+    assert inbox.stats()["completed"] == 1
+    assert db.fetchone("SELECT count(*) AS n FROM brain_cognitive_cycle_journal")["n"] == 1
+    db.close()
+
+
+def test_sequential_observations_revise_one_belief_across_cold_starts(tmp_path, monkeypatch):
+    monkeypatch.setenv("TURSO_DATABASE_URL", str(tmp_path / "learning.sqlite"))
+    monkeypatch.delenv("BRAIN_TENANT_MODE", raising=False)
+    first = SimpleNamespace()
+    a = configure_api_module(first)
+    first.heartbeat.auto_predict = False
+    first.heartbeat._runner.auto_predict = False
+    first.heartbeat.perceive(
+        content="Original register lists the licence", claim="Licence is active",
+        source_key="register", source_reliability=0.8,
+        metadata={"evidence_origin_id": "register-v1"},
+    )
+    tick = first.heartbeat.tick()
+    target = UUID(tick["cycles"][0]["belief_id"])
+    confidence = first.heartbeat._cycle._belief_cache[target].confidence
+    assert confidence == pytest.approx(0.7)
+    a.db.close()
+
+    # Bootstrap creates other cached beliefs; it must not obscure this target.
+    second = SimpleNamespace()
+    b = configure_api_module(second)
+    second.heartbeat.auto_predict = False
+    second.heartbeat._runner.auto_predict = False
+    copied = second.heartbeat.perceive(
+        content="A publisher repeats the register", claim="Licence remains active",
+        source_key="publisher", source_reliability=0.8, belief_id=target,
+        metadata={"evidence_origin_id": "register-v1"},
+    )
+    tick = second.heartbeat.tick()
+    assert tick["cycles"][0]["belief_id"] == str(target)
+    assert second.heartbeat._cycle._belief_cache[target].confidence == confidence
+    assert second.heartbeat.inbox.get_cycle(copied.id)["result"]["belief_id"] == str(target)
+    second.heartbeat.perceive(
+        content="A separate inspection finds the licence inactive", claim="Licence is not active",
+        source_key="inspection", source_reliability=0.8, belief_id=target,
+        supports=False, metadata={"evidence_origin_id": "inspection-v2"},
+    )
+    tick = second.heartbeat.tick()
+    assert tick["cycles"][0]["belief_id"] == str(target)
+    assert second.heartbeat._cycle._belief_cache[target].confidence == pytest.approx(0.5)
+    b.db.close()
+
+    third = SimpleNamespace()
+    c = configure_api_module(third)
+    third.heartbeat.auto_predict = False
+    third.heartbeat._runner.auto_predict = False
+    third.heartbeat.perceive(
+        content="A third publisher repeats the inspection", claim="Licence inactive",
+        source_key="publisher-2", source_reliability=0.8, belief_id=target,
+        supports=False, metadata={"evidence_origin_id": "inspection-v2"},
+    )
+    tick = third.heartbeat.tick()
+    assert tick["cycles"][0]["belief_id"] == str(target)
+    assert third.heartbeat._cycle._belief_cache[target].confidence == pytest.approx(0.5)
+    assert sum(e.event_type == "belief.created" and e.aggregate_id == target
+               for e in c.event_store.read_all()) == 1
+    assert third.heartbeat.inbox.stats()["completed"] == 4
+    c.db.close()
+
+
+def test_perceive_request_validates_explicit_belief_identity():
+    from pydantic import ValidationError
+    from apps.api.main import PerceiveRequest
+
+    target = uuid4()
+    request = PerceiveRequest(content="observed", claim="claim", belief_id=str(target))
+    assert request.belief_id == target
+    assert PerceiveRequest(content="observed", claim="claim").belief_id is None
+    with pytest.raises(ValidationError):
+        PerceiveRequest(content="observed", claim="claim", belief_id="not-a-uuid")
+
+
+def test_durable_execution_reservation_excludes_other_connections(tmp_path):
+    path = str(tmp_path / "owner.sqlite")
+    a, b = TursoDatabase(path), TursoDatabase(path)
+    first, second = TursoSensoryInbox(a), TursoSensoryInbox(b)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        claims = list(pool.map(lambda inbox: inbox.acquire_execution(), [first, second]))
+    assert sum(claim is not None for claim in claims) == 1
+    winner = first if claims[0] else second
+    reservation = claims[0] or claims[1]
+    with pytest.raises(SensoryClaimConflict):
+        winner.release_execution((str(uuid4()), reservation[1]))
+    winner.release_execution(reservation)
+    newer = second.acquire_execution()
+    assert newer[1] > reservation[1]
+    with pytest.raises(SensoryClaimConflict):
+        first.release_execution(reservation)
+    second.release_execution(newer)
+    a.close()
+    b.close()
+
+
+def test_interrupted_owner_blocks_cold_restart_without_replay(tmp_path):
+    path = str(tmp_path / "interrupted.sqlite")
+    db = TursoDatabase(path)
+    inbox = TursoSensoryInbox(db)
+    reservation = inbox.acquire_execution()
+    inbox.enqueue(source_key="fixture", content="report", claim="claim")
+    assert inbox.claim_next()
+    db.close()
+    db = TursoDatabase(path)
+    inbox = TursoSensoryInbox(db)
+    assert inbox.acquire_execution() is None
+    assert inbox.execution_status()["held"]
+    assert inbox.execution_status()["reconciliation_required"]
+    with pytest.raises(SensoryClaimConflict):
+        inbox.release_execution(reservation)
+    db.close()
+
+
+def test_heartbeat_ownership_and_stale_cached_belief_refresh(tmp_path, monkeypatch):
+    monkeypatch.setenv("TURSO_DATABASE_URL", str(tmp_path / "shared.sqlite"))
+    monkeypatch.delenv("BRAIN_TENANT_MODE", raising=False)
+    first, second = SimpleNamespace(), SimpleNamespace()
+    a, b = configure_api_module(first), configure_api_module(second)
+    for service in (first.heartbeat, second.heartbeat):
+        service.auto_predict = False
+        service._runner.auto_predict = False
+    first.heartbeat.perceive(content="Original report", claim="Claim", source_key="a", source_reliability=.8)
+    reservation = first.heartbeat.inbox.acquire_execution()
+    before = len(a.event_store.read_all())
+    assert second.heartbeat.tick()["execution"] == "blocked"
+    assert len(a.event_store.read_all()) == before
+    first.heartbeat.inbox.release_execution(reservation)
+    target = UUID(first.heartbeat.tick()["cycles"][0]["belief_id"])
+    second.heartbeat.perceive(content="Independent opposition", claim="Not claim",
+                              source_key="b", source_reliability=.8, belief_id=target, supports=False)
+    assert second.heartbeat.tick()["execution"] == "completed"
+    first.heartbeat.perceive(content="Independent confirmation", claim="Claim",
+                             source_key="c", source_reliability=.8, belief_id=target)
+    assert first.heartbeat.tick()["execution"] == "completed"
+    # Compare to replay, not the first instance's original stale .7 cache.
+    assert first.heartbeat._cycle._belief_cache[target].confidence == pytest.approx(.6)
+    assert sum(e.event_type == "belief.seeded" for e in a.event_store.read_all()) == len(
+        {e.payload["statement"] for e in a.event_store.read_all() if e.event_type == "belief.seeded"})
+    assert first.heartbeat.inbox.stats()["completed"] == 3
+    a.db.close()
+    b.db.close()
+
+
+def test_reconciliation_report_preserves_ambiguous_completed_cycle(tmp_path):
+    path = str(tmp_path / "reconcile.sqlite")
+    db = TursoDatabase(path)
+    inbox = TursoSensoryInbox(db)
+    inbox.acquire_execution()
+    item = inbox.enqueue(source_key="fixture", content="private content", claim="claim")
+    claim = inbox.claim_next()
+    cycle = CognitiveCycle(TursoEventStore(db))
+    from brain.cycle import CognitiveStimulus
+    result = cycle.process(CognitiveStimulus(content="report", claim="claim", source_id="fixture",
+                            metadata={"inbox_id": str(item), "claim_attempt": int(claim["attempts"])}))
+    before = list(TursoEventStore(db).read_all())
+    report = inbox.reconciliation_report()
+    row = report["items"][0]
+    assert row["id"] == str(item)
+    assert row["cycle_ids"] == [str(result.cycle_id)]
+    assert row["completion_markers"] == [{"cycle_id": str(result.cycle_id), "count": 1}]
+    assert not row["journal_present"] and not row["safe_to_replay"]
+    assert report["automatic_recovery_authorized"] is False
+    assert TursoEventStore(db).read_all() == before
+    assert inbox.acquire_execution() is None
+    assert "private content" not in str(report)
+    db.close()
+
+
+def test_maintenance_window_atomic_claim_and_no_stale_takeover(tmp_path):
+    from datetime import datetime, timedelta, timezone
+    from tools.zero_cost_maintenance import _claim, _finish, _ensure_run_table
+    path = str(tmp_path / "maintenance.sqlite")
+    a, b = TursoDatabase(path), TursoDatabase(path)
+    _ensure_run_table(a)
+    now = datetime.now(timezone.utc)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        claims = list(pool.map(lambda db: _claim(db, "window", now), [a, b]))
+    assert sum(claims) == 1
+    assert not _claim(b, "window", now + timedelta(days=1))
+    with pytest.raises(RuntimeError):
+        _finish(b, "window", now + timedelta(seconds=1), "completed", {})
+    _finish(a if claims[0] else b, "window", now, "completed", {})
+    with pytest.raises(RuntimeError):
+        _finish(a, "window", now, "failed", {})
+    assert not _claim(a, "window", now + timedelta(days=2))
+    a.close()
+    b.close()
+
+
+def test_staged_core_commit_is_atomic_and_fenced(tmp_path):
+    from brain.cycle import CognitiveStimulus
+    db = TursoDatabase(str(tmp_path / "atomic.sqlite"))
+    inbox = TursoSensoryInbox(db)
+    reservation = inbox.acquire_execution()
+    item_id = inbox.enqueue(source_key="fixture", content="report", claim="claim")
+    item = inbox.claim_next()
+    before = TursoEventStore(db).read_all()
+    staged = inbox.stage_cycle(reservation)
+    result = CognitiveCycle(staged).process(CognitiveStimulus(
+        content="report", source_id="fixture", claim="claim",
+        metadata={"inbox_id": str(item_id), "claim_attempt": item["attempts"]}))
+    assert TursoEventStore(db).read_all() == before
+    with pytest.raises(SensoryClaimConflict):
+        inbox.commit_staged_cycle((str(uuid4()), reservation[1]), item, result, staged)
+    assert inbox.get_cycle(item_id) is None
+    assert TursoEventStore(db).read_all() == before
+    inbox.commit_staged_cycle(reservation, item, result, staged)
+    assert inbox.get_cycle(item_id)["result"]["cycle_id"] == str(result.cycle_id)
+    assert inbox.stats()["completed"] == 1
+    assert len(TursoEventStore(db).read_all()) == len(before) + len(staged.events)
+    with pytest.raises(SensoryClaimConflict):
+        inbox.commit_staged_cycle(reservation, item, result, staged)
+    inbox.release_execution(reservation)
+    db.close()
+
+
+@pytest.mark.parametrize("table", ["brain_events", "brain_event_type_counts", "brain_cognitive_cycle_journal"])
+def test_staged_core_fault_rolls_back_entire_bundle(tmp_path, monkeypatch, table):
+    path = str(tmp_path / "rollback.sqlite")
+    monkeypatch.setenv("TURSO_DATABASE_URL", path)
+    monkeypatch.delenv("BRAIN_TENANT_MODE", raising=False)
+    api = SimpleNamespace()
+    store = configure_api_module(api)
+    api.heartbeat.auto_predict = False
+    api.heartbeat._runner.auto_predict = False
+    api.heartbeat.bootstrap_mind()
+    item = api.heartbeat.perceive(content="report", claim="claim")
+    db = store.db
+    # Existing bootstrap and acceptance are separate committed stages.
+    before = store.event_store.read_all()
+    ids = db.fetchone("SELECT count(*) AS n FROM brain_event_ids")["n"]
+    counts = db.fetchall("SELECT * FROM brain_event_type_counts ORDER BY event_type")
+    db.execute(f"CREATE TRIGGER abort_bundle BEFORE INSERT ON {table} BEGIN SELECT RAISE(ABORT, 'fault injection'); END")
+    db.commit()
+    with pytest.raises(Exception, match="fault injection"):
+        api.heartbeat.tick()
+    db.close()
+    db = TursoDatabase(path)
+    inbox = TursoSensoryInbox(db)
+    assert TursoEventStore(db).read_all() == before
+    assert db.fetchone("SELECT count(*) AS n FROM brain_event_ids")["n"] == ids
+    assert db.fetchall("SELECT * FROM brain_event_type_counts ORDER BY event_type") == counts
+    assert inbox.get_cycle(item.id) is None
+    assert inbox.stats()["failed"] == 1
+    assert inbox.acquire_execution() is None
+    db.close()
+
+
+def test_staged_core_rejects_changed_history_but_allows_new_ingress(tmp_path):
+    from brain.cycle import CognitiveStimulus
+    from brain.events import BrainEvent
+    path = str(tmp_path / "revision.sqlite")
+    a, b = TursoDatabase(path), TursoDatabase(path)
+    inbox = TursoSensoryInbox(a)
+    reservation = inbox.acquire_execution()
+    item_id = inbox.enqueue(source_key="fixture", content="report", claim="claim")
+    item = inbox.claim_next()
+    staged = inbox.stage_cycle(reservation)
+    result = CognitiveCycle(staged).process(CognitiveStimulus(
+        content="report", source_id="fixture", claim="claim",
+        metadata={"inbox_id": str(item_id), "claim_attempt": item["attempts"]}))
+    TursoSensoryInbox(b).enqueue(source_key="another", content="later", claim="later")
+    TursoEventStore(b).append(BrainEvent("test.concurrent", "fixture", uuid4(), {}))
+    with pytest.raises(SensoryClaimConflict, match="history changed"):
+        inbox.commit_staged_cycle(reservation, item, result, staged)
+    assert inbox.get_cycle(item_id) is None
+    assert inbox.stats()["pending"] == 1
+    assert not any(e.event_type == "cycle.completed" for e in TursoEventStore(a).read_all())
+    a.close()
+    b.close()
+
+
+def test_process_termination_during_staged_commit_preserves_accepted_signal(tmp_path):
+    import subprocess
+    import sys
+
+    path = str(tmp_path / "terminated.sqlite")
+    db = TursoDatabase(path)
+    inbox = TursoSensoryInbox(db)
+    item_id = inbox.enqueue(source_key="fixture", content="report", claim="claim")
+    before = TursoEventStore(db).read_all()
+    ids = db.fetchone("SELECT count(*) AS n FROM brain_event_ids")["n"]
+    db.close()
+
+    script = """
+import os
+import sys
+from brain.adapters.turso import TursoDatabase
+from brain.adapters.turso_cognition import TursoSensoryInbox
+from brain.cycle import CognitiveCycle, CognitiveStimulus
+db = TursoDatabase(sys.argv[1])
+inbox = TursoSensoryInbox(db)
+owner = inbox.acquire_execution()
+item = inbox.claim_next()
+staged = inbox.stage_cycle(owner)
+result = CognitiveCycle(staged).process(CognitiveStimulus(
+    content=item["content"], claim=item["claim"], source_id=item["source_key"],
+    metadata={"inbox_id": str(item["id"]), "claim_attempt": item["attempts"]}))
+db.connection.create_function("terminate_worker", 0, lambda: os._exit(91))
+db.execute("CREATE TEMP TRIGGER kill_worker BEFORE INSERT ON brain_cognitive_cycle_journal "
+           "BEGIN SELECT terminate_worker(); END")
+inbox.commit_staged_cycle(owner, item, result, staged)
+raise AssertionError("termination hook did not execute")
+"""
+    child = subprocess.run([sys.executable, "-c", script, path], timeout=30,
+                           capture_output=True, text=True)
+    assert child.returncode == 91, child.stderr
+    db = TursoDatabase(path)
+    inbox = TursoSensoryInbox(db)
+    assert TursoEventStore(db).read_all() == before
+    assert db.fetchone("SELECT count(*) AS n FROM brain_event_ids")["n"] == ids
+    assert inbox.get_cycle(item_id) is None
+    assert inbox.stats()["processing"] == 1
+    assert inbox.execution_status()["held"]
+    assert inbox.acquire_execution() is None
+    db.close()
+
+
+def test_staged_commit_allows_new_signal_without_invalidating_revision(tmp_path):
+    from brain.cycle import CognitiveStimulus
+    path = str(tmp_path / "concurrent-ingress.sqlite")
+    a, b = TursoDatabase(path), TursoDatabase(path)
+    inbox = TursoSensoryInbox(a)
+    owner = inbox.acquire_execution()
+    item_id = inbox.enqueue(source_key="fixture", content="report", claim="claim")
+    item = inbox.claim_next()
+    staged = inbox.stage_cycle(owner)
+    result = CognitiveCycle(staged).process(CognitiveStimulus(
+        content="report", source_id="fixture", claim="claim",
+        metadata={"inbox_id": str(item_id), "claim_attempt": item["attempts"]}))
+    TursoSensoryInbox(b).enqueue(source_key="later", content="later", claim="later")
+    inbox.commit_staged_cycle(owner, item, result, staged)
+    inbox.release_execution(owner)
+    assert inbox.stats()["completed"] == 1 and inbox.stats()["pending"] == 1
+    assert inbox.get_cycle(item_id) is not None
+    a.close()
+    b.close()
+
+
+@pytest.mark.parametrize("table", ["beliefs", "evidence", "belief_evidence"])
+def test_staged_projection_failure_rolls_back_events_and_journal(tmp_path, table):
+    from brain.cycle import CognitiveStimulus
+    db = TursoDatabase(str(tmp_path / "projection-fault.sqlite"))
+    inbox = TursoSensoryInbox(db)
+    owner = inbox.acquire_execution()
+    item_id = inbox.enqueue(source_key="fixture", content="report", claim="claim")
+    item = inbox.claim_next()
+    staged = inbox.stage_cycle(owner)
+    result = CognitiveCycle(staged).process(CognitiveStimulus(
+        content="report", source_id="fixture", claim="claim",
+        metadata={"inbox_id": str(item_id), "claim_attempt": item["attempts"]}))
+    before = TursoEventStore(db).read_all()
+    db.execute(f"CREATE TRIGGER fail_projection BEFORE INSERT ON {table} BEGIN SELECT RAISE(ABORT,'projection fault'); END")
+    db.commit()
+    with pytest.raises(Exception, match="projection fault"):
+        inbox.commit_staged_cycle(owner, item, result, staged)
+    assert TursoEventStore(db).read_all() == before
+    assert inbox.get_cycle(item_id) is None
+    assert inbox.stats()["processing"] == 1
+    for name in ("beliefs", "evidence", "belief_evidence"):
+        assert db.fetchone(f"SELECT count(*) AS n FROM {name}")["n"] == 0
+    db.close()
+
+
+def test_projection_persists_evidence_and_belief_links_across_restarts(tmp_path, monkeypatch):
+    from brain.adapters.turso_brain_store import TursoBrainStore
+    path = str(tmp_path / "projection.sqlite")
+    monkeypatch.setenv("TURSO_DATABASE_URL", path)
+    monkeypatch.delenv("BRAIN_TENANT_MODE", raising=False)
+    api = SimpleNamespace()
+    store = configure_api_module(api)
+    api.heartbeat.auto_predict = False
+    api.heartbeat._runner.auto_predict = False
+    api.heartbeat.perceive(content="first", claim="claim", source_key="register", source_reliability=.8,
+                           metadata={"evidence_origin_id": "register/1"})
+    first = api.heartbeat.tick()["cycles"][0]
+    target = UUID(first["belief_id"])
+    store.db.close()
+    api = SimpleNamespace()
+    store = configure_api_module(api)
+    assert target in store.beliefs
+    assert store.beliefs[target].confidence == pytest.approx(.7)
+    assert store.beliefs[target].supporting_evidence == {UUID(first["evidence_id"])}
+    api.heartbeat.auto_predict = False
+    api.heartbeat._runner.auto_predict = False
+    api.heartbeat.perceive(content="copy", claim="same", source_key="copy", source_reliability=.8,
+                           belief_id=target, metadata={"evidence_origin_id": "register/1"})
+    second = api.heartbeat.tick()["cycles"][0]
+    api.heartbeat.perceive(content="internal", claim="hypothesis", source_key="endogenous",
+                           belief_id=target, metadata={"endogenous": True})
+    third = api.heartbeat.tick()["cycles"][0]
+    store.db.close()
+    rebuilt = TursoBrainStore(path)
+    belief = rebuilt.beliefs[target]
+    assert belief.confidence == pytest.approx(.7)
+    assert belief.supporting_evidence == {UUID(first["evidence_id"]), UUID(second["evidence_id"])}
+    assert len(belief.evidence_fingerprints) == 1
+    assert UUID(third["evidence_id"]) in rebuilt.evidence
+    assert UUID(third["evidence_id"]) not in belief.supporting_evidence
+    assert len(rebuilt.evidence) == 3
+    replay = CognitiveCycle(rebuilt.event_store)
+    replay.hydrate_beliefs(from_checkpoint=False)
+    assert replay._belief_cache[target].supporting_evidence == belief.supporting_evidence
+    rebuilt.close()
+
+
+def test_staged_projection_rejects_out_of_band_row_change(tmp_path, monkeypatch):
+    from brain.cycle import CognitiveStimulus
+    path = str(tmp_path / "projection-conflict.sqlite")
+    monkeypatch.setenv("TURSO_DATABASE_URL", path)
+    monkeypatch.delenv("BRAIN_TENANT_MODE", raising=False)
+    api = SimpleNamespace()
+    store = configure_api_module(api)
+    api.heartbeat.auto_predict = False
+    api.heartbeat._runner.auto_predict = False
+    api.heartbeat.perceive(content="first", claim="claim")
+    target = UUID(api.heartbeat.tick()["cycles"][0]["belief_id"])
+    inbox = api.heartbeat.inbox
+    owner = inbox.acquire_execution()
+    item_id = inbox.enqueue(source_key="fixture", content="next", claim="next")
+    item = inbox.claim_next()
+    staged = inbox.stage_cycle(owner)
+    cycle = CognitiveCycle(staged)
+    cycle.hydrate_beliefs(from_checkpoint=False)
+    result = cycle.process(CognitiveStimulus(content="next", source_id="fixture", claim="next",
+        belief_id=target, metadata={"inbox_id": str(item_id), "claim_attempt": item["attempts"]}))
+    other = TursoDatabase(path)
+    other.execute("UPDATE beliefs SET confidence=.123 WHERE id=?", (str(target),))
+    other.commit()
+    before = store.event_store.read_all()
+    with pytest.raises(SensoryClaimConflict, match="projection changed"):
+        inbox.commit_staged_cycle(owner, item, result, staged)
+    assert store.event_store.read_all() == before
+    assert inbox.get_cycle(item_id) is None
+    assert other.fetchone("SELECT confidence FROM beliefs WHERE id=?", (str(target),))["confidence"] == .123
+    other.close()
+    store.db.close()
+
+
+def test_atomic_prediction_creation_rolls_back_and_retries(tmp_path):
+    from datetime import timedelta
+    from brain.adapters.turso_learning_store import TursoPredictionStore
+    from brain.learning import LearningService
+    from brain.prediction import Prediction
+
+    db = TursoDatabase(str(tmp_path / "prediction.sqlite"))
+    events = TursoEventStore(db)
+    predictions = TursoPredictionStore(db)
+    learning = LearningService(events, predictions=predictions)
+    pred = Prediction(statement="forecast", expected_value=.5, confidence=.6, horizon=timedelta(hours=1))
+    db.execute("CREATE TRIGGER fail_prediction_event BEFORE INSERT ON brain_events "
+               "BEGIN SELECT RAISE(ABORT, 'prediction fault'); END")
+    db.commit()
+    with pytest.raises(Exception, match="prediction fault"):
+        learning.create_prediction(pred)
+    assert predictions.get(pred.id) is None
+    assert events.read_all() == []
+    assert db.fetchone("SELECT count(*) AS n FROM brain_event_ids")["n"] == 0
+    db.execute("DROP TRIGGER fail_prediction_event")
+    db.commit()
+    learning.create_prediction(pred)
+    learning.create_prediction(pred)
+    assert len(events.read_all()) == 1
+    assert predictions.get(pred.id).statement == "forecast"
+    pred.statement = "conflicting forecast"
+    with pytest.raises(ValueError, match="conflicts"):
+        learning.create_prediction(pred)
+    assert predictions.get(pred.id).statement == "forecast"
+    assert len(events.read_all()) == 1
+    db.close()
+
+
+def test_atomic_prediction_creation_requires_shared_database(tmp_path):
+    from datetime import timedelta
+    from brain.adapters.turso_learning_store import TursoPredictionStore
+    from brain.learning import LearningService
+    from brain.prediction import Prediction
+    a, b = TursoDatabase(str(tmp_path / "a.sqlite")), TursoDatabase(str(tmp_path / "b.sqlite"))
+    pred = Prediction(statement="forecast", expected_value=.5, confidence=.6, horizon=timedelta(hours=1))
+    with pytest.raises(ValueError, match="share a database"):
+        LearningService(TursoEventStore(a), predictions=TursoPredictionStore(b)).create_prediction(pred)
+    assert TursoEventStore(a).read_all() == []
+    assert TursoPredictionStore(b).get(pred.id) is None
+    a.close()
+    b.close()
+
+def test_keyed_acceptance_concurrent_retry_and_completed_receipt(tmp_path):
+    from brain.sensory_inbox import SignalIdempotencyConflict
+    path = str(tmp_path / "keyed.sqlite")
+    a, b = TursoDatabase(path), TursoDatabase(path)
+    first, second = TursoSensoryInbox(a), TursoSensoryInbox(b)
+    key = uuid4()
+
+    def submit(inbox):
+        return inbox.enqueue_idempotent(idempotency_key=key, source_key="operator",
+                                        content="report", claim="claim", payload={"b": 2, "a": 1})
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        receipts = list(pool.map(submit, [first, second]))
+    assert receipts[0].id == receipts[1].id
+    assert all(r.status == "pending" for r in receipts)
+    assert first.stats()["total"] == 1
+    assert len(TursoEventStore(a).read_all()) == 1
+    with pytest.raises(SignalIdempotencyConflict):
+        second.enqueue_idempotent(idempotency_key=key, source_key="operator",
+                                  content="changed", claim="claim", payload={"a": 1, "b": 2})
+    first.complete_cycle(first.claim_next(), result())
+    a.close()
+    b.close()
+    db = TursoDatabase(path)
+    inbox = TursoSensoryInbox(db)
+    receipt = inbox.enqueue_idempotent(idempotency_key=key, source_key="operator",
+                                       content="report", claim="claim", payload={"a": 1, "b": 2})
+    assert receipt.id == receipts[0].id and receipt.status == "completed"
+    assert inbox.stats()["total"] == 1 and inbox.stats()["completed"] == 1
+    assert sum(e.event_type == "signal.enqueued" for e in TursoEventStore(db).read_all()) == 1
+    db.close()
+
+
+def test_keyed_acceptance_audit_fault_rolls_back_key_mapping(tmp_path):
+    db = TursoDatabase(str(tmp_path / "key-fault.sqlite"))
+    inbox = TursoSensoryInbox(db)
+    key = uuid4()
+    db.execute("""CREATE TRIGGER reject_keyed_signal BEFORE INSERT ON brain_events
+                  WHEN NEW.event_type='signal.enqueued'
+                  BEGIN SELECT RAISE(ABORT, 'fixture audit failure'); END""")
+    db.commit()
+    with pytest.raises(Exception, match="fixture audit failure"):
+        inbox.enqueue_idempotent(idempotency_key=key, source_key="operator", content="c", claim="x")
+    assert inbox.stats()["total"] == 0
+    assert db.fetchone("SELECT count(*) AS n FROM brain_signal_idempotency")["n"] == 0
+    assert db.fetchone("SELECT count(*) AS n FROM brain_event_ids")["n"] == 0
+    db.execute("DROP TRIGGER reject_keyed_signal")
+    db.commit()
+    assert inbox.enqueue_idempotent(idempotency_key=key, source_key="operator", content="c", claim="x").status == "pending"
+    assert inbox.stats()["total"] == 1
+    db.close()

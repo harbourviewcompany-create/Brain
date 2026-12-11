@@ -98,13 +98,8 @@ export async function handleSovereign(pathSegments: string[], method: string, bo
   ensureSeeded();
   await hydrateFromDb();
   const s = store();
-  if (s.ticks === 0) {
-    think(8);
-    persistSoon("bootstrap.first_lap");
-  } else if (method === "GET" && (head === "health" || head === "ready" || head === "runner" || head === "organism")) {
-    think(1);
-    persistSoon("endogenous.poll");
-  }
+  // Reads must not advance cognitive time or create persisted activity.
+  // Explicit fixture commands and tick requests remain available for testing.
   const hdr = { "cache-control": "no-store" };
   if (head === "health" || head === "ready") return Response.json(health(), { headers: hdr });
   if (head === "runner") return Response.json({ ticks: s.ticks, total_processed: s.processed, working_memory_size: s.wm.length, inbox: { pending: 0, processing: 0, total: s.signals.length }, circadian_phase: s.phase, is_awake: s.phase !== "rest", status: "running" }, { headers: hdr });
