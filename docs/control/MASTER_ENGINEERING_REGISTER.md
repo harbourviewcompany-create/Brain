@@ -305,3 +305,12 @@ PR #218 initial CI: main suite, container persistence, tenant RLS passed; migrat
 - REQ-14-006: reject duplicate replay identities, malformed canonical payloads and archive count mismatches instead of silently normalizing evidence.
 - Seven regression cases; test evidence pending. Existing read-only snapshot adapter remains compatible (fetchall only). No runtime schema or external infrastructure changes.
 - Limits: recent replay scans archived segments, performance needs measurement; remote libSQL snapshot semantics, archived provenance, global writer fencing and learning continuity remain uncertified. Production HOLD.
+
+
+## Brain 15.0 — GOV01 permanent engineering operating standard (2026-12-10)
+- SOURCE: latest PR #220 exact head 185739a7013d330021dff14c4b2327059e90e4c5; all six latest workflow categories passed, test run 48706752254 (1190 Python tests, one warning), canonical HTTPS integration and restart run 48706752246 job 149719749880 passed. PRs #215/#217/#218/#219 latest six categories passed; no production certification.
+- APPROVED: Brain 15.0 proposed directive accepted by user continuation. Operational translation, not verbatim source archive; full conversation import remains a provenance gap.
+- REQ-15-001: root AGENTS.md must link to existing authoritative controls, standard and integration register; existing control validator requires these artifacts and reference markers.
+- REQ-15-002: permanent engineering lifecycle, priority, scoped evidence, failure classification, blockers, source preservation and production HOLD; integrate with existing governance rather than parallel registers.
+- Validation: static control checks and exact-head CI pending. Governance text cannot prove actual compliance or certify runtime. Complete architectural inventory and requirement coverage remain open. No runtime changes.
+- Next: verify GOV01 CI, then continue global canonical writer ownership and durable learning. Production HOLD; historical exports and isolated remote libSQL still blocked.

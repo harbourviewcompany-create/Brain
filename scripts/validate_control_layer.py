@@ -320,6 +320,20 @@ def main() -> int:
     validate_policy_shape(policy)
 
     require_files(policy["required_control_files"], "control files")
+
+    # Entry-point discovery is a static guard, not proof of agent compliance.
+    require_tokens("AGENTS.md", [
+        "docs/control/README.md",
+        "docs/control/agent-build-instructions.md",
+        "docs/control/BRAIN_15_ENGINEERING_STANDARD.md",
+        "docs/control/MASTER_ENGINEERING_REGISTER.md",
+        "Production HOLD",
+    ], "engineering entrypoint references")
+    require_tokens("docs/control/BRAIN_15_ENGINEERING_STANDARD.md", [
+        "DISCOVER", "REPRODUCE", "CERTIFY", "GO/HOLD",
+        "exact", "Production HOLD", "independent verification",
+    ], "engineering standard concepts")
+
     require_files(policy["required_templates"], "GitHub templates")
     require_files(policy["required_validators"], "validator scripts")
     require_files(policy["required_workflows"], "GitHub Actions workflows")

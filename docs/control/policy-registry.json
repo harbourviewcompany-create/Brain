@@ -44,7 +44,10 @@
     "docs/control/module-build-ready-traceability.observatory.md",
     "docs/control/source-requirement-registry.cloudflare-cron.json",
     "docs/control/source-requirement-registry.zero-cost.json",
-    "docs/control/module-build-ready-traceability.zero-cost.md"
+    "docs/control/module-build-ready-traceability.zero-cost.md",
+    "AGENTS.md",
+    "docs/control/BRAIN_15_ENGINEERING_STANDARD.md",
+    "docs/control/MASTER_ENGINEERING_REGISTER.md"
   ],
   "required_templates": [
     ".github/pull_request_template.md",
@@ -174,5 +177,12 @@
     "claim binary archive upload when only a local path was committed",
     "perform external actions without approval gates",
     "write memory without source, confidence, scope, decay/supersession policy, and audit trace"
-  ]
+  ],
+  "engineering_standard": {
+    "entrypoint": "AGENTS.md",
+    "standard": "docs/control/BRAIN_15_ENGINEERING_STANDARD.md",
+    "register": "docs/control/MASTER_ENGINEERING_REGISTER.md",
+    "production_release": "HOLD",
+    "validation_boundary": "static presence and required references only; exact-head CI and operational evidence required separately"
+  }
 }
