@@ -691,3 +691,19 @@ def test_historical_unindexed_deleted_graph_identity_is_not_unused(db):
     with pytest.raises(ValueError, match="historical graph identity"):
         store.assert_graph_edge(edge, operation_id=uid(50))
     assert db.fetchone("SELECT count(*) AS n FROM graph_edges")["n"] == 0
+
+
+def test_legacy_detached_rewire_blocks_graph_identity_reuse(db):
+    from brain.domain import Edge
+    store = TursoBrainStore(db=db)
+    edge = Edge(uid(10), uid(20), "supports")
+    db.execute(
+        """INSERT INTO rewire_events(id,operation,target_id,reason,created_at)
+           VALUES (?,'prune_edge',?,'legacy prune',?)""",
+        (str(uid(51)), str(edge.id), BASE.isoformat()),
+    )
+    db.commit()
+    with pytest.raises(ValueError, match="historical graph identity"):
+        store.assert_graph_edge(edge, operation_id=uid(50))
+    assert db.fetchone("SELECT count(*) AS n FROM graph_edges")["n"] == 0
+    assert store.read_all() == []

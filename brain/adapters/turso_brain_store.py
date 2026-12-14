@@ -483,7 +483,8 @@ class TursoBrainStore(InMemoryBrainStore):
         if head is None:
             if versioned:
                 raise ValueError("graph identity head missing; reconciliation required")
-            if state is None and events:
+            if state is None and (events or db.fetchone(
+                    "SELECT id FROM rewire_events WHERE target_id=? LIMIT 1", (identity,))):
                 raise ValueError("historical graph identity cannot be reused")
             if state is not None and legacy_full and legacy_full[-1].payload.get("current") != state:
                 raise ValueError("graph projection diverges from canonical history")

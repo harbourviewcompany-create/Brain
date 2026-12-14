@@ -115,13 +115,16 @@ def default_projection_engine() -> ProjectionEngine:
     def graph_edge_asserted(event: BrainEvent, state: dict) -> None:
         # Full state for the versioned assertion contract. Older rewire
         # formats remain partial projections; no inferred historical truth.
-        if not graph_revision_is_new(event, state):
-            return
-        state.setdefault("edges", {})[str(event.aggregate_id)] = dict(event.payload["current"])
+        latest = graph_revision_is_new(event, state)
+        if latest:
+            state.setdefault("edges", {})[str(event.aggregate_id)] = dict(event.payload["current"])
         for node in event.payload["nodes"]:
-            state.setdefault("graph_nodes", {})[node["id"]] = {
-                key: value for key, value in node.items() if key != "created"
-            }
+            snapshot = {key: value for key, value in node.items() if key != "created"}
+            nodes = state.setdefault("graph_nodes", {})
+            if latest:
+                nodes[node["id"]] = snapshot
+            else:
+                nodes.setdefault(node["id"], snapshot)
 
     def graph_node_asserted(event: BrainEvent, state: dict) -> None:
         state.setdefault("graph_nodes", {})[str(event.aggregate_id)] = dict(event.payload["current"])

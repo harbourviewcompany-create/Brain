@@ -901,7 +901,7 @@ def upsert_edge(body: UpsertEdgeRequest):
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         return {**result["current"], "operation_id": result["operation_id"],
-                "revision": result["revision"], "revision_number": result["revision_number"],
+                "revision": result["revision"], "revision_number": result.get("revision_number", 0),
                 "knowledge_status": result["knowledge_status"]}
     if body.operation_id is not None or body.expected_revision is not None or body.evidence_ids:
         raise HTTPException(status_code=409, detail="canonical_graph_mutation_unsupported")
