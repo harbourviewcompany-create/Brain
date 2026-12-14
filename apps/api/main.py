@@ -826,7 +826,10 @@ def list_predictions():
 
 @app.post("/beliefs")
 def create_belief(body: CreateBeliefRequest):
-    belief = runtime.create_belief(body.statement, body.confidence)
+    try:
+        belief = runtime.create_belief(body.statement, body.confidence)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     return {
         "id": str(belief.id),
         "statement": belief.statement,
@@ -837,11 +840,15 @@ def create_belief(body: CreateBeliefRequest):
 
 @app.post("/learn")
 def learn(body: LearnRequest):
+    _refresh_reads()
     belief = runtime.store.beliefs.get(UUID(body.belief_id))
     if belief is None:
         raise HTTPException(status_code=404, detail="belief_not_found")
     evidence = Evidence(claim=body.claim, source_id=body.source_id, reliability=body.reliability)
-    updated = runtime.learn(belief, evidence, body.supports)
+    try:
+        updated = runtime.learn(belief, evidence, body.supports)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     return {
         "id": str(updated.id),
         "statement": updated.statement,

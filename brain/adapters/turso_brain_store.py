@@ -1,13 +1,17 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
+from dataclasses import asdict
 import threading
 import time
 from typing import Any
 from uuid import UUID
 
-from ..beliefs import rebuild_fingerprints
+from ..beliefs import is_internal_evidence, rebuild_fingerprints
 from ..domain import Belief, BeliefState, Edge, Evidence, Node, RewireEvent, RewireOperation
+from ..events import BrainEvent
 from ..memory import InMemoryBrainStore
+from ..projections import default_projection_engine
 from ..prediction import Prediction
 from .turso import (
     TursoDatabase,
@@ -195,9 +199,48 @@ class TursoBrainStore(InMemoryBrainStore):
     def read_after(self, occurred_at, event_id: UUID):
         return self.event_store.read_after(occurred_at, event_id)
 
-    def save(self, item) -> None:
+    @contextmanager
+    def _unowned_write(self):
+        """Serialize direct API state writes against the cognitive owner.
+
+        No ambient token or access to an unrelated worker's reservation.
+        Keep projection, event and identity changes in the same transaction.
+        """
+        with self.db._lock:
+            conn = self.db.connection
+            conn.execute("BEGIN")
+            try:
+                rows = conn.execute(
+                    """UPDATE brain_cognition_owner SET generation=generation
+                       WHERE singleton=1 AND owner IS NULL
+                       AND NOT EXISTS (SELECT 1 FROM brain_sensory_inbox
+                                       WHERE status IN ('processing','failed'))
+                       RETURNING generation"""
+                ).fetchall()
+                if len(rows) != 1:
+                    raise ValueError("direct cognitive write blocked by ownership")
+                yield conn
+                conn.commit()
+            except BaseException:
+                conn.rollback()
+                raise
+
+    @staticmethod
+    def _insert_canonical_event(conn, event: BrainEvent) -> None:
+        conn.execute("INSERT INTO brain_event_ids(id,occurred_at) VALUES (?,?)",
+                     (str(event.id), _iso(event.occurred_at)))
+        conn.execute(
+            """INSERT INTO brain_events
+               (id,event_type,aggregate_type,aggregate_id,causation_id,correlation_id,payload,occurred_at)
+               VALUES (?,?,?,?,?,?,?,?)""", TursoEventStore._event_values(event))
+        conn.execute(
+            """INSERT INTO brain_event_type_counts(event_type,event_count) VALUES (?,1)
+               ON CONFLICT(event_type) DO UPDATE SET event_count=event_count+1""",
+            (event.event_type,))
+
+    def _save_projection(self, conn, item) -> None:
         if isinstance(item, Belief):
-            self.db.execute(
+            conn.execute(
                 """
                 INSERT INTO beliefs(id,statement,confidence,state,unknowns,version,updated_at)
                 VALUES (?,?,?,?,?,?,?)
@@ -217,7 +260,7 @@ class TursoBrainStore(InMemoryBrainStore):
                 ),
             )
             for evidence_id in item.supporting_evidence:
-                self.db.execute(
+                conn.execute(
                     """
                     INSERT INTO belief_evidence(belief_id,evidence_id,relation) VALUES (?,?,'supports')
                     ON CONFLICT(belief_id,evidence_id) DO UPDATE SET relation='supports'
@@ -225,18 +268,17 @@ class TursoBrainStore(InMemoryBrainStore):
                     (str(item.id), str(evidence_id)),
                 )
             for evidence_id in item.contradicting_evidence:
-                self.db.execute(
+                conn.execute(
                     """
                     INSERT INTO belief_evidence(belief_id,evidence_id,relation) VALUES (?,?,'contradicts')
                     ON CONFLICT(belief_id,evidence_id) DO UPDATE SET relation='contradicts'
                     """,
                     (str(item.id), str(evidence_id)),
                 )
-            self.db.commit()
         elif isinstance(item, Evidence):
             metadata = dict(item.metadata)
             metadata["source_id"] = item.source_id
-            self.db.execute(
+            conn.execute(
                 """
                 INSERT INTO evidence(id,observation_id,claim,reliability,stance,created_at,metadata)
                 VALUES (?,?,?,?,'neutral',?,?)
@@ -252,15 +294,118 @@ class TursoBrainStore(InMemoryBrainStore):
                     _json_dumps(metadata),
                 ),
             )
-            self.db.commit()
-        elif isinstance(item, Prediction):
-            # Prediction persistence normally flows through TursoPredictionStore.
-            # Keeping this fallback preserves InMemoryBrainStore.save semantics.
-            self.predictions[item.id] = item
-            return
         else:
-            return InMemoryBrainStore.save(self, item)
+            raise TypeError(type(item))
+
+    def save(self, item) -> None:
+        # Compatibility path for callers outside BrainRuntime. These standalone
+        # projections are not a certified cognitive transition.
+        if isinstance(item, (Belief, Evidence)):
+            with self._unowned_write() as conn:
+                self._save_projection(conn, item)
+            InMemoryBrainStore.save(self, item)
+            return
+        if isinstance(item, Prediction):
+            raise ValueError("prediction persistence requires audited prediction store")
         InMemoryBrainStore.save(self, item)
+
+    def create_belief_with_event(self, belief: Belief) -> Belief:
+        event = BrainEvent("belief.created", "belief", belief.id, asdict(belief),
+                           occurred_at=belief.updated_at)
+        with self._unowned_write() as conn:
+            if self.db.fetchone("SELECT id FROM beliefs WHERE id=?", (str(belief.id),)):
+                raise ValueError("belief identity already exists")
+            if any(e.aggregate_id == belief.id and e.aggregate_type == "belief"
+                   for e in self.event_store.read_all()):
+                raise ValueError("belief identity already exists in canonical history")
+            self._save_projection(conn, belief)
+            self._insert_canonical_event(conn, event)
+        InMemoryBrainStore.save(self, belief)
+        InMemoryBrainStore.append(self, event)
+        return belief
+
+    def _current_belief(self, belief_id: UUID) -> Belief:
+        row = self.db.fetchone("SELECT * FROM beliefs WHERE id=?", (str(belief_id),))
+        if row is None:
+            raise ValueError("belief missing from durable projection")
+        belief = Belief(id=belief_id, statement=row["statement"], confidence=float(row["confidence"]),
+                        state=BeliefState(row["state"]), unknowns=list(_json_loads(row["unknowns"], [])),
+                        version=int(row["version"]), updated_at=_dt(row["updated_at"]))
+        records = {}
+        for link in self.db.fetchall(
+            """SELECT l.evidence_id,l.relation,e.id,e.observation_id,e.claim,e.reliability,e.created_at,e.metadata
+               FROM belief_evidence l LEFT JOIN evidence e ON e.id=l.evidence_id WHERE l.belief_id=?""",
+            (str(belief_id),),
+        ):
+            if link["id"] is None or link["relation"] not in ("supports", "contradicts"):
+                raise ValueError("belief evidence linkage requires reconciliation")
+            evidence_id = UUID(link["id"])
+            metadata = dict(_json_loads(link["metadata"], {}))
+            source = metadata.pop("source_id", None)
+            if not isinstance(source, str) or not source:
+                raise ValueError("belief evidence provenance requires reconciliation")
+            records[evidence_id] = Evidence(
+                id=evidence_id, observation_id=_uuid(link["observation_id"]),
+                claim=link["claim"], reliability=float(link["reliability"]),
+                created_at=_dt(link["created_at"]), source_id=source, metadata=metadata,
+            )
+            target = belief.supporting_evidence if link["relation"] == "supports" else belief.contradicting_evidence
+            target.add(evidence_id)
+        return rebuild_fingerprints(belief, records)
+
+    def learn_with_event(self, belief: Belief, evidence: Evidence, supports: bool,
+                         *, engine, contradictions) -> Belief:
+        with self._unowned_write() as conn:
+            current = self._current_belief(belief.id)
+            if current.version != belief.version:
+                raise ValueError("stale belief version; refresh before learning")
+            prior = default_projection_engine().replay(self.event_store.read_all())["beliefs"].get(belief.id)
+            if (prior is None or prior.get("statement") != current.statement
+                    or prior.get("confidence") != current.confidence
+                    or prior.get("state") != str(current.state)
+                    or prior.get("version", 1) != current.version
+                    or {str(x) for x in prior.get("supporting_evidence", [])} != {str(x) for x in current.supporting_evidence}
+                    or {str(x) for x in prior.get("contradicting_evidence", [])} != {str(x) for x in current.contradicting_evidence}):
+                raise ValueError("belief projection diverges from canonical history")
+            if self.db.fetchone("SELECT id FROM evidence WHERE id=?", (str(evidence.id),)):
+                raise ValueError("evidence identity already exists; reconciliation required")
+            internal = is_internal_evidence(evidence)
+            contradiction = None if internal else contradictions.inspect(current, evidence, supports)
+            updated = engine.apply_evidence(current, evidence, supports)
+            self._save_projection(conn, evidence)
+            if not internal:
+                conn.execute("UPDATE evidence SET stance=? WHERE id=?",
+                             ("supports" if supports else "contradicts", str(evidence.id)))
+            self._save_projection(conn, updated)
+            events = [
+                BrainEvent("evidence.created", "evidence", evidence.id, {
+                    "claim": evidence.claim, "source_id": evidence.source_id,
+                    "reliability": evidence.reliability,
+                    "observation_id": str(evidence.observation_id) if evidence.observation_id else None,
+                    "supports": supports, "evidence_origin_id": evidence.metadata.get("evidence_origin_id"),
+                    "epistemic_kind": "internal_hypothesis" if internal else "observation_candidate",
+                    "independent_evidence_eligible": not internal,
+                }),
+                BrainEvent("belief.updated", "belief", updated.id, {
+                    "statement": updated.statement, "confidence": updated.confidence,
+                    "state": str(updated.state), "version": updated.version,
+                    "supports": supports, "evidence_id": str(evidence.id),
+                    "independent_evidence_eligible": not internal,
+                    "evidence_fingerprints": sorted(updated.evidence_fingerprints),
+                }),
+            ]
+            if contradiction is not None:
+                events.append(BrainEvent("contradiction.detected", "belief", updated.id, {
+                    "evidence_id": str(evidence.id), "severity": contradiction.severity,
+                    "question": contradiction.question,
+                }))
+            for event in events:
+                self._insert_canonical_event(conn, event)
+        InMemoryBrainStore.save(self, evidence)
+        InMemoryBrainStore.save(self, updated)
+        for event in events:
+            InMemoryBrainStore.append(self, event)
+        return updated
 
     def upsert_node(self, node: Node) -> None:
         self.db.execute(

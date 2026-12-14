@@ -453,3 +453,113 @@ def test_orphan_identity_is_not_acknowledged_as_success(db):
         store.append(original)
     assert store.read_all() == []
     assert db.fetchone("SELECT count(*) AS n FROM brain_event_ids")["n"] == 1
+
+
+@pytest.mark.parametrize("table", ["brain_events", "brain_event_type_counts"])
+def test_direct_belief_creation_rolls_back_projection_and_cache(db, table):
+    from brain.runtime import BrainRuntime
+
+    store = TursoBrainStore(db=db)
+    runtime = BrainRuntime(store)
+    db.execute(f"CREATE TRIGGER belief_fault BEFORE INSERT ON {table} "
+               "BEGIN SELECT RAISE(ABORT,'belief fault'); END")
+    db.commit()
+    with pytest.raises(Exception, match="belief fault"):
+        runtime.create_belief("direct claim")
+    assert not store.beliefs
+    assert db.fetchone("SELECT count(*) AS n FROM beliefs")["n"] == 0
+    assert db.fetchone("SELECT count(*) AS n FROM brain_event_ids")["n"] == 0
+    assert store.read_all() == []
+
+
+@pytest.mark.parametrize("table", ["belief_evidence", "brain_events", "brain_event_type_counts"])
+def test_direct_learning_rolls_back_evidence_belief_and_ledger(db, table):
+    from brain.domain import Evidence
+    from brain.runtime import BrainRuntime
+
+    store = TursoBrainStore(db=db)
+    runtime = BrainRuntime(store)
+    belief = runtime.create_belief("direct claim")
+    evidence = Evidence("observation", "operator", .8)
+    before = store.read_all()
+    db.execute(f"CREATE TRIGGER learn_fault BEFORE INSERT ON {table} "
+               "BEGIN SELECT RAISE(ABORT,'learning fault'); END")
+    db.commit()
+    with pytest.raises(Exception, match="learning fault"):
+        runtime.learn(belief, evidence, True)
+    assert store.beliefs[belief.id] == belief
+    assert not store.evidence
+    assert store.read_all() == before
+    assert db.fetchone("SELECT count(*) AS n FROM evidence")["n"] == 0
+    assert db.fetchone("SELECT count(*) AS n FROM belief_evidence")["n"] == 0
+    assert db.fetchone("SELECT version FROM beliefs")["version"] == belief.version
+
+
+def test_direct_learning_rejects_stale_worker_snapshot_and_replays(db, tmp_path):
+    from brain.domain import Evidence
+    from brain.projections import default_projection_engine
+    from brain.runtime import BrainRuntime
+
+    store = TursoBrainStore(db=db)
+    runtime = BrainRuntime(store)
+    belief = runtime.create_belief("direct claim")
+    other_db = TursoDatabase(str(tmp_path / "brain.sqlite"))
+    try:
+        other_store = TursoBrainStore(db=other_db)
+        other_runtime = BrainRuntime(other_store)
+        stale = other_store.beliefs[belief.id]
+        first = runtime.learn(belief, Evidence("first report", "source-a", .8), True)
+        before = store.read_all()
+        with pytest.raises(ValueError, match="stale belief version"):
+            other_runtime.learn(stale, Evidence("stale report", "source-b", .8), True)
+        assert store.read_all() == before
+        other_store.hydrate()
+        second = other_runtime.learn(other_store.beliefs[belief.id],
+                                     Evidence("second report", "source-b", .8), True)
+        assert second.version == first.version + 1
+        projection = default_projection_engine().replay(store.read_all())["beliefs"][belief.id]
+        assert projection["confidence"] == second.confidence
+        assert projection["version"] == second.version
+        assert set(projection["supporting_evidence"]) == {str(x) for x in second.supporting_evidence}
+    finally:
+        other_db.close()
+
+
+def test_direct_belief_and_evidence_writes_reject_active_owner(db):
+    from brain.adapters.turso_cognition import TursoSensoryInbox
+    from brain.domain import Evidence
+    from brain.runtime import BrainRuntime
+
+    store = TursoBrainStore(db=db)
+    runtime = BrainRuntime(store)
+    belief = runtime.create_belief("direct claim")
+    inbox = TursoSensoryInbox(db)
+    owner = inbox.acquire_execution()
+    before = store.read_all()
+    with pytest.raises(ValueError, match="ownership"):
+        runtime.create_belief("blocked")
+    with pytest.raises(ValueError, match="ownership"):
+        runtime.learn(belief, Evidence("blocked", "operator", .8), True)
+    with pytest.raises(ValueError, match="ownership"):
+        store.save(Evidence("blocked direct", "operator", .8))
+    assert store.read_all() == before
+    assert not store.evidence
+    inbox.release_execution(owner)
+    assert runtime.learn(belief, Evidence("allowed", "operator", .8), True).version == 2
+
+
+def test_direct_learning_rejects_divergent_projection(db):
+    from brain.domain import Evidence
+    from brain.runtime import BrainRuntime
+
+    store = TursoBrainStore(db=db)
+    runtime = BrainRuntime(store)
+    belief = runtime.create_belief("direct claim")
+    db.execute("UPDATE beliefs SET confidence=.99")
+    db.commit()
+    before = store.read_all()
+    with pytest.raises(ValueError, match="diverges"):
+        runtime.learn(belief, Evidence("report", "operator", .8), True)
+    assert store.read_all() == before
+    assert db.fetchone("SELECT confidence FROM beliefs")["confidence"] == .99
+    assert db.fetchone("SELECT count(*) AS n FROM evidence")["n"] == 0
