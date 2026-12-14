@@ -98,13 +98,15 @@ class TursoPredictionStore:
                 if not gate:
                     raise ValueError("learning blocked by unresolved cognitive ownership")
                 receipt = self.db.fetchone(
-                    "SELECT request_sha256,result FROM brain_learning_receipts WHERE outcome_id=?",
+                    "SELECT outcome_id,request_sha256,result,event_ids FROM brain_learning_receipts WHERE outcome_id=?",
                     (str(outcome.id),),
                 )
                 if receipt is not None:
                     if receipt["request_sha256"] != fingerprint:
                         raise ValueError("learning outcome identity conflicts with committed receipt")
-                    result = _decode_learning_result(receipt["result"])
+                    result, _ = _verify_learning_evidence(
+                        receipt, {str(e.id): e for e in service.event_store.read_all()},
+                    )
                     conn.commit()
                     return result
                 # Legacy outcomes lack a receipt. Do not infer a safe retry.
@@ -188,7 +190,7 @@ class TursoPredictionStore:
                LEFT JOIN brain_learning_receipts r ON r.outcome_id=a.outcome_id
                ORDER BY a.sequence"""
         )
-        receipts = self.db.fetchall("SELECT outcome_id,event_ids FROM brain_learning_receipts")
+        receipts = self.db.fetchall("SELECT outcome_id,event_ids,result FROM brain_learning_receipts")
         receipt_ids = {str(row["outcome_id"]) for row in receipts}
         if (len(rows) != len(receipts)
                 or any(row["receipt_id"] is None for row in rows)):
@@ -197,11 +199,15 @@ class TursoPredictionStore:
         # event IDs must account for every observed prediction resolution.
         # Independent receipt/content equivalence remains a separate gate.
         recorded_events = set()
+        errors = {}
+        by_id = {str(event.id): event for event in history}
         for receipt in receipts:
+            _, error = _verify_learning_evidence(receipt, by_id)
             event_ids = _json_loads(receipt["event_ids"], None)
-            if not isinstance(event_ids, list) or not all(isinstance(x, str) for x in event_ids):
-                raise ValueError("adaptation history requires reconciliation: malformed receipt")
+            if recorded_events.intersection(event_ids):
+                raise ValueError("learning evidence claimed by multiple receipts")
             recorded_events.update(event_ids)
+            errors[str(receipt["outcome_id"])] = error
         for event in history:
             if event.event_type == "prediction.resolved":
                 if (str(event.id) not in recorded_events
@@ -221,6 +227,8 @@ class TursoPredictionStore:
             if not isfinite(rate) or abs(rate - engine.effective_edge_learn_rate) > 1e-12:
                 raise ValueError("adaptation history rate mismatch")
             error = row["prediction_error"]
+            if error != errors[str(row["outcome_id"])]:
+                raise ValueError("adaptation error disagrees with canonical learning evidence")
             if error is not None:
                 error = float(error)
                 if not isfinite(error) or error < 0:
@@ -553,3 +561,99 @@ def _decode_learning_result(raw: str) -> LearningResult:
         rewires.append(RewireEvent(**rewire))
     return LearningResult(AttributionRecord(**attr), resolution, edges, rewires,
                           ids(data["pruned_edge_ids"]), data["generalized_edge_ids"])
+
+
+def _verify_learning_evidence(receipt: dict, history: dict[str, BrainEvent]) -> tuple[LearningResult, float | None]:
+    """Cross-check a receipt against the canonical evidence, without repairing it.
+
+    Do not use the event emitter or today's mutable projections as the oracle.
+    This verifies recorded outcome, attribution, resolution and rewire evidence;
+    it does not establish external truth or reconstruct every graph projection.
+    """
+    try:
+        result = _decode_learning_result(receipt["result"])
+        event_ids = _json_loads(receipt["event_ids"], None)
+        if (not isinstance(event_ids, list) or not all(isinstance(x, str) for x in event_ids)
+                or len(set(event_ids)) != len(event_ids)):
+            raise ValueError("invalid receipt event identities")
+        events = [history[key] for key in event_ids]
+        attr = result.attribution
+        outcome_id = str(receipt["outcome_id"])
+        if str(attr.outcome_id) != outcome_id:
+            raise ValueError("receipt outcome mismatch")
+
+        def select(kind, aggregate_type, aggregate_id):
+            matches = [e for e in events if e.event_type == kind
+                       and e.aggregate_type == aggregate_type and e.aggregate_id == aggregate_id]
+            if len(matches) != 1:
+                raise ValueError("missing or duplicate canonical learning event")
+            return matches[0].payload
+
+        outcome = select("outcome.recorded", "outcome", attr.outcome_id)
+        attribution = select("learning.attribution_recorded", "attribution", attr.id)
+        expected = {
+            "outcome_id": outcome_id,
+            "prediction_id": str(attr.prediction_id) if attr.prediction_id else None,
+            "edge_ids": [str(x) for x in attr.edge_ids],
+            "source_keys": attr.source_keys,
+            "reward_score": attr.reward_score,
+            "prediction_error": attr.prediction_error,
+            "edge_deltas": attr.edge_deltas,
+            "source_deltas": attr.source_deltas,
+            "source_delta_kind": "commercial_utility_not_factual_accuracy",
+            "rationale": attr.rationale,
+            "pruned_edge_ids": [str(x) for x in result.pruned_edge_ids],
+        }
+        if attribution != expected:
+            raise ValueError("attribution evidence mismatch")
+        error = None
+        if result.resolution is not None:
+            resolved = result.resolution
+            pred = resolved.prediction
+            original = resolved.outcome
+            if (pred.id != attr.prediction_id or original.id != attr.outcome_id
+                    or pred.status is not PredictionStatus.RESOLVED):
+                raise ValueError("receipt prediction linkage mismatch")
+            if outcome != {
+                "action_id": str(original.action_id),
+                "value_created": original.value_created,
+                "operator_time_cost": original.operator_time_cost,
+                "prediction_accuracy": original.prediction_accuracy,
+                "trust_impact": original.trust_impact,
+                "legal_risk": original.legal_risk,
+                "prediction_id": str(original.prediction_id) if original.prediction_id else None,
+                "edge_ids": [str(x) for x in original.edge_ids],
+                "source_keys": original.source_keys,
+            }:
+                raise ValueError("outcome evidence mismatch")
+            payload = select("prediction.resolved", "prediction", pred.id)
+            signed = float(outcome["value_created"]) - float(payload["expected_value"])
+            error = abs(signed)
+            if (not isfinite(signed) or payload["outcome_id"] != outcome_id
+                    or payload["expected_value"] != pred.expected_value
+                    or payload["status"] != "resolved"
+                    or payload["signed_error"] != signed or payload["error"] != error
+                    or resolved.signed_error != signed or resolved.error != error
+                    or attr.prediction_error != error
+                    or payload["reward_signal"] != resolved.reward_signal):
+                raise ValueError("prediction error provenance mismatch")
+        elif attr.prediction_id is not None or attr.prediction_error != 0:
+            raise ValueError("unexpected prediction attribution without resolution")
+
+        rewires = [event for event in events if event.event_type == "graph.edge_rewired"]
+        for rewire in result.rewire_events:
+            matches = [event for event in rewires
+                       if event.aggregate_type == "edge" and event.aggregate_id == rewire.target_id
+                       and event.payload.get("rewire_event_id") == str(rewire.id)]
+            if len(matches) != 1 or matches[0].payload != {
+                "operation": str(rewire.operation), "reason": rewire.reason,
+                "previous": rewire.previous, "current": rewire.current,
+                "evidence_ids": [str(x) for x in rewire.evidence_ids],
+                "rewire_event_id": str(rewire.id),
+            }:
+                raise ValueError("rewire evidence mismatch")
+        if len(rewires) != len(result.rewire_events) or len(events) != 2 + len(rewires) + int(error is not None):
+            raise ValueError("unexpected learning receipt event count")
+        return result, error
+    except (KeyError, TypeError, ValueError, AttributeError, OverflowError) as exc:
+        raise ValueError("learning evidence requires reconciliation") from exc

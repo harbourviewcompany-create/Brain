@@ -1000,3 +1000,59 @@ def test_legacy_prediction_resolution_blocks_unproven_adaptation_reset(tmp_path)
     assert svc.event_store.read_all() == before
     assert db.fetchone("SELECT count(*) AS n FROM brain_learning_receipts")["n"] == 0
     db.close()
+
+
+@pytest.mark.parametrize("damage", ["error", "missing_event", "duplicate_event", "receipt_attribution", "canonical_error"])
+def test_learning_evidence_mismatch_prevents_further_adaptation(tmp_path, damage):
+    import json
+
+    db = TursoDatabase(str(tmp_path / "learning-evidence.sqlite"))
+    svc, edge, pred, outcome = _learning_fixture(db)
+    svc.record_outcome(outcome)
+    if damage == "error":
+        db.execute("UPDATE brain_learning_adaptation SET prediction_error=.125")
+    elif damage in ("missing_event", "duplicate_event"):
+        row = db.fetchone("SELECT event_ids FROM brain_learning_receipts")
+        ids = json.loads(row["event_ids"])
+        ids = ids[:-1] if damage == "missing_event" else ids + [ids[0]]
+        db.execute("UPDATE brain_learning_receipts SET event_ids=?", (json.dumps(ids),))
+    elif damage == "receipt_attribution":
+        row = db.fetchone("SELECT result FROM brain_learning_receipts")
+        result = json.loads(row["result"])
+        result["attribution"]["reward_score"] += .125
+        db.execute("UPDATE brain_learning_receipts SET result=?", (json.dumps(result),))
+    else:
+        row = db.fetchone("SELECT id,payload FROM brain_events WHERE event_type='prediction.resolved'")
+        payload = json.loads(row["payload"])
+        payload["error"] = .125
+        db.execute("UPDATE brain_events SET payload=? WHERE id=?", (json.dumps(payload), row["id"]))
+    db.commit()
+    subsequent = _next_learning_outcome(svc, edge.id, .75)
+    before = svc.event_store.read_all()
+    with pytest.raises(ValueError, match="learning evidence|adaptation error"):
+        svc.record_outcome(subsequent)
+    assert svc.event_store.read_all() == before
+    assert db.fetchone("SELECT count(*) AS n FROM brain_learning_receipts")["n"] == 1
+    db.close()
+
+
+def test_learning_retry_reconciles_archived_evidence_and_rejects_tampered_receipt(tmp_path):
+    import json
+    from datetime import timedelta
+    from brain.domain import utcnow
+
+    db = TursoDatabase(str(tmp_path / "learning-archive-evidence.sqlite"))
+    svc, edge, pred, outcome = _learning_fixture(db)
+    original = svc.record_outcome(outcome)
+    svc.event_store.compact_before(utcnow() + timedelta(seconds=1))
+    before = svc.event_store.read_all()
+    assert svc.record_outcome(outcome) == original
+    row = db.fetchone("SELECT result FROM brain_learning_receipts")
+    result = json.loads(row["result"])
+    result["attribution"]["reward_score"] += .125
+    db.execute("UPDATE brain_learning_receipts SET result=?", (json.dumps(result),))
+    db.commit()
+    with pytest.raises(ValueError, match="learning evidence"):
+        svc.record_outcome(outcome)
+    assert svc.event_store.read_all() == before
+    db.close()
