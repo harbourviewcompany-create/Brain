@@ -4,6 +4,7 @@ from copy import deepcopy
 from dataclasses import asdict
 from datetime import timedelta
 from hashlib import sha256
+from math import isfinite
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from ..attribution import AttributionRecord, LearningResult
@@ -107,13 +108,16 @@ class TursoPredictionStore:
                     conn.commit()
                     return result
                 # Legacy outcomes lack a receipt. Do not infer a safe retry.
+                history = service.event_store.read_all()
                 if (self.db.fetchone("SELECT id FROM attribution_records WHERE outcome_id=?", (str(outcome.id),))
                         or any(e.event_type == "outcome.recorded" and e.aggregate_id == outcome.id
-                               for e in service.event_store.read_all())):
+                               for e in history)):
                     raise ValueError("historical outcome requires reconciliation")
                 # Work on a private engine so a failed write cannot advance
                 # the caller's process-local adaptation history.
                 engine = deepcopy(service.attribution_engine)
+                sequence, config = self._restore_adaptation(engine, history)
+                rate = engine.effective_edge_learn_rate
                 result = service._compute_outcome(outcome, engine=engine, **kwargs)
                 if result.resolution is not None:
                     prediction = result.resolution.prediction
@@ -145,14 +149,84 @@ class TursoPredictionStore:
                     (str(outcome.id), fingerprint, _encode_learning_result(result),
                      _json_dumps(event_ids), _iso(utcnow())),
                 )
+                error = None if result.resolution is None else abs(result.resolution.signed_error)
+                if error is not None and not isfinite(error):
+                    raise ValueError("nonfinite prediction error")
+                conn.execute(
+                    """INSERT INTO brain_learning_adaptation
+                       (sequence,outcome_id,configuration,prediction_error,effective_rate)
+                       VALUES (?,?,?,?,?)""",
+                    (sequence, str(outcome.id), config, error, rate),
+                )
                 conn.commit()
-                # This is process-local continuity only; durable adaptation
-                # reconstruction is a separate work package.
+                # The cache is disposable. The next transaction reconstructs
+                # its window from the committed sequence, never from this cache.
                 service.attribution_engine._recent_errors = engine._recent_errors
                 return result
             except BaseException:
                 conn.rollback()
                 raise
+
+    def _restore_adaptation(self, engine, history: list[BrainEvent]) -> tuple[int, str]:
+        """Reconstruct the window in database commit order under the writer gate.
+
+        Do not infer historical ordering from wall clocks or initialize a
+        missing historical window as empty. Old receipts without adaptation
+        evidence require explicit reconciliation before another outcome.
+        """
+        window = engine._recent_errors.maxlen
+        rates = (engine.base_edge_learn_rate, engine.min_learn_rate, engine.max_learn_rate)
+        if (window is None or window <= 0 or not all(isfinite(v) for v in rates)
+                or not 0 <= rates[1] <= rates[0] <= rates[2]):
+            raise ValueError("invalid adaptation configuration")
+        config = _json_dumps({"algorithm": "outcome-volatility-v1", "window": window,
+                              "base": rates[0], "min": rates[1], "max": rates[2]})
+        rows = self.db.fetchall(
+            """SELECT a.sequence,a.outcome_id,a.configuration,a.prediction_error,a.effective_rate,
+                      r.outcome_id AS receipt_id
+               FROM brain_learning_adaptation a
+               LEFT JOIN brain_learning_receipts r ON r.outcome_id=a.outcome_id
+               ORDER BY a.sequence"""
+        )
+        receipts = self.db.fetchall("SELECT outcome_id,event_ids FROM brain_learning_receipts")
+        receipt_ids = {str(row["outcome_id"]) for row in receipts}
+        if (len(rows) != len(receipts)
+                or any(row["receipt_id"] is None for row in rows)):
+            raise ValueError("adaptation history requires reconciliation: missing journal or receipt")
+        # Legacy prediction errors cannot be silently discarded. A receipt's
+        # event IDs must account for every observed prediction resolution.
+        # Independent receipt/content equivalence remains a separate gate.
+        recorded_events = set()
+        for receipt in receipts:
+            event_ids = _json_loads(receipt["event_ids"], None)
+            if not isinstance(event_ids, list) or not all(isinstance(x, str) for x in event_ids):
+                raise ValueError("adaptation history requires reconciliation: malformed receipt")
+            recorded_events.update(event_ids)
+        for event in history:
+            if event.event_type == "prediction.resolved":
+                if (str(event.id) not in recorded_events
+                        or str(event.payload.get("outcome_id")) not in receipt_ids):
+                    raise ValueError("adaptation history requires reconciliation: historical resolution")
+        if self.db.fetchone(
+            """SELECT a.id FROM attribution_records a
+               LEFT JOIN brain_learning_receipts r ON r.outcome_id=a.outcome_id
+               WHERE a.prediction_id IS NOT NULL AND r.outcome_id IS NULL LIMIT 1"""
+        ):
+            raise ValueError("adaptation history requires reconciliation: historical attribution")
+        engine._recent_errors.clear()
+        for sequence, row in enumerate(rows, 1):
+            if int(row["sequence"]) != sequence or row["configuration"] != config:
+                raise ValueError("adaptation sequence or configuration requires reconciliation")
+            rate = float(row["effective_rate"])
+            if not isfinite(rate) or abs(rate - engine.effective_edge_learn_rate) > 1e-12:
+                raise ValueError("adaptation history rate mismatch")
+            error = row["prediction_error"]
+            if error is not None:
+                error = float(error)
+                if not isfinite(error) or error < 0:
+                    raise ValueError("invalid historical prediction error")
+                engine._recent_errors.append(error)
+        return len(rows) + 1, config
 
     def create_with_event(self, prediction: Prediction, event_store, payload: dict) -> None:
         """Atomic creation; never overwrite an existing prediction.

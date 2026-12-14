@@ -148,6 +148,14 @@ CREATE TABLE IF NOT EXISTS brain_learning_receipts (
     event_ids TEXT NOT NULL,
     committed_at TEXT NOT NULL
 );
+-- Append-only adaptation journal ordered by serialized learning commits.
+CREATE TABLE IF NOT EXISTS brain_learning_adaptation (
+    sequence INTEGER PRIMARY KEY CHECK(sequence > 0),
+    outcome_id TEXT NOT NULL UNIQUE REFERENCES brain_learning_receipts(outcome_id),
+    configuration TEXT NOT NULL,
+    prediction_error REAL CHECK(prediction_error IS NULL OR prediction_error >= 0),
+    effective_rate REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS sources (
     id TEXT PRIMARY KEY,
     key TEXT UNIQUE,

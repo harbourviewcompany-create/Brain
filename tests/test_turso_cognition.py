@@ -898,3 +898,105 @@ def test_learning_refuses_concurrent_heartbeat_owner(tmp_path):
     inbox.release_execution(owner)
     assert svc.record_outcome(outcome).resolution is not None
     db.close()
+
+
+def _reopen_learning(db):
+    from brain.adapters.turso_learning_store import (
+        TursoAttributionStore, TursoEdgeStore, TursoPredictionStore, TursoSourceStore,
+    )
+    from brain.learning import LearningService
+    return LearningService(TursoEventStore(db), predictions=TursoPredictionStore(db),
+                           edges=TursoEdgeStore(db), attributions=TursoAttributionStore(db),
+                           sources=TursoSourceStore(db))
+
+
+def _next_learning_outcome(service, edge_id, value):
+    from datetime import timedelta
+    from brain.domain import Outcome
+    from brain.prediction import Prediction
+    pred = Prediction("next forecast", .5, .6, timedelta(hours=1),
+                      edge_ids=[edge_id], source_keys=["fixture"])
+    service.create_prediction(pred)
+    return Outcome(uuid4(), value, .0, 1.0, prediction_id=pred.id, source_keys=["fixture"])
+
+
+def test_adaptation_reconstructs_across_restart_and_independent_workers(tmp_path):
+    path = str(tmp_path / "adaptation.sqlite")
+    db = TursoDatabase(path)
+    svc, edge, pred, first = _learning_fixture(db)
+    svc.record_outcome(first)
+    other = TursoDatabase(path)
+    worker = _reopen_learning(other)
+    second = _next_learning_outcome(worker, edge.id, .5)
+    worker.record_outcome(second)
+    expected = worker.attribution_engine.effective_edge_learn_rate
+    assert expected > worker.attribution_engine.base_edge_learn_rate
+    assert list(worker.attribution_engine._recent_errors) == [.5, .0]
+    db.close()
+    other.close()
+    db = TursoDatabase(path)
+    svc = _reopen_learning(db)
+    third = _next_learning_outcome(svc, edge.id, .75)
+    result = svc.record_outcome(third)
+    rows = db.fetchall("SELECT * FROM brain_learning_adaptation ORDER BY sequence")
+    assert [row["sequence"] for row in rows] == [1, 2, 3]
+    assert [row["prediction_error"] for row in rows] == [.5, .0, .25]
+    assert rows[-1]["effective_rate"] == pytest.approx(expected)
+    assert list(svc.attribution_engine._recent_errors) == [.5, .0, .25]
+    assert svc.record_outcome(third) == result
+    assert db.fetchone("SELECT count(*) AS n FROM brain_learning_adaptation")["n"] == 3
+    db.close()
+
+
+def test_adaptation_journal_fault_rolls_back_all_learning(tmp_path):
+    from brain.prediction import PredictionStatus
+    db = TursoDatabase(str(tmp_path / "adaptation-fault.sqlite"))
+    svc, edge, pred, outcome = _learning_fixture(db)
+    db.execute("CREATE TRIGGER adaptation_fault BEFORE INSERT ON brain_learning_adaptation "
+               "BEGIN SELECT RAISE(ABORT,'adaptation fault'); END")
+    db.commit()
+    before = svc.event_store.read_all()
+    with pytest.raises(Exception, match="adaptation fault"):
+        svc.record_outcome(outcome)
+    assert svc.event_store.read_all() == before
+    assert svc.predictions.get(pred.id).status is PredictionStatus.OPEN
+    assert svc.edges.get_edge(edge.id) == edge
+    assert db.fetchone("SELECT count(*) AS n FROM brain_learning_receipts")["n"] == 0
+    assert db.fetchone("SELECT count(*) AS n FROM brain_learning_adaptation")["n"] == 0
+    assert list(svc.attribution_engine._recent_errors) == []
+    db.close()
+
+
+@pytest.mark.parametrize("damage", ["missing", "configuration", "rate"])
+def test_adaptation_fails_closed_on_unreconciled_history(tmp_path, damage):
+    db = TursoDatabase(str(tmp_path / "adaptation-gap.sqlite"))
+    svc, edge, pred, first = _learning_fixture(db)
+    svc.record_outcome(first)
+    if damage == "missing":
+        db.execute("DELETE FROM brain_learning_adaptation")
+    elif damage == "configuration":
+        db.execute("UPDATE brain_learning_adaptation SET configuration='{}'")
+    else:
+        db.execute("UPDATE brain_learning_adaptation SET effective_rate=9")
+    db.commit()
+    next_outcome = _next_learning_outcome(svc, edge.id, .75)
+    before = svc.event_store.read_all()
+    with pytest.raises(ValueError, match="adaptation"):
+        svc.record_outcome(next_outcome)
+    assert svc.event_store.read_all() == before
+    assert db.fetchone("SELECT count(*) AS n FROM brain_learning_receipts")["n"] == 1
+    db.close()
+
+
+def test_legacy_prediction_resolution_blocks_unproven_adaptation_reset(tmp_path):
+    from brain.events import BrainEvent
+    db = TursoDatabase(str(tmp_path / "adaptation-legacy.sqlite"))
+    svc, edge, pred, outcome = _learning_fixture(db)
+    svc.event_store.append(BrainEvent("prediction.resolved", "prediction", uuid4(),
+                                     {"outcome_id": str(uuid4()), "error": .25}))
+    before = svc.event_store.read_all()
+    with pytest.raises(ValueError, match="historical resolution"):
+        svc.record_outcome(outcome)
+    assert svc.event_store.read_all() == before
+    assert db.fetchone("SELECT count(*) AS n FROM brain_learning_receipts")["n"] == 0
+    db.close()
