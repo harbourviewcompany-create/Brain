@@ -17,7 +17,12 @@ from tools.audit_sovereign_snapshots import (
     MAX_BYTES, AuditError, _invalid_constant, _unique_object, validate_snapshot,
 )
 
-QUERY = """SELECT payload::text, ticks, version, identity_digest
+# Bound the payload on the server before transmitting it to the client.
+# The metadata and content come from the same repeatable-read snapshot.
+QUERY = f"""SELECT CASE WHEN octet_length(convert_to(payload::text, 'UTF8')) <= {MAX_BYTES}
+                        THEN payload::text ELSE NULL END,
+                  ticks, version, identity_digest,
+                  octet_length(convert_to(payload::text, 'UTF8'))
 FROM public.sovereign_snapshot WHERE id = 'live' LIMIT 2"""
 
 
@@ -36,12 +41,16 @@ def extract(conn) -> bytes:
             rows = cur.fetchall()
     if len(rows) != 1:
         raise AuditError("exact_live_snapshot_required")
-    payload, ticks, version, identity = rows[0]
+    payload, ticks, version, identity, size = rows[0]
+    if type(size) is not int or size < 0:
+        raise AuditError("invalid_snapshot_size")
+    if size > MAX_BYTES:
+        raise AuditError("snapshot_size_limit")
     if not isinstance(payload, str):
         raise AuditError("invalid_snapshot_payload")
     raw = payload.encode("utf-8")
-    if len(raw) > MAX_BYTES:
-        raise AuditError("snapshot_size_limit")
+    if len(raw) != size:
+        raise AuditError("snapshot_size_mismatch")
     snapshot = validate_snapshot(json.loads(payload, object_pairs_hook=_unique_object,
                                             parse_constant=_invalid_constant))
     if (snapshot["ticks"], snapshot["version"], snapshot["identityDigest"]) != (ticks, version, identity):
