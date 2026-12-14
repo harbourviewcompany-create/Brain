@@ -426,6 +426,36 @@ class TursoBrainStore(InMemoryBrainStore):
         return sha256(json.dumps(value, sort_keys=True, separators=(",", ":"),
                                  allow_nan=False).encode()).hexdigest()
 
+    @staticmethod
+    def _write_graph_edge(conn, edge: Edge, evidence_ids: list[str]) -> None:
+        """Shared, transaction-scoped write; caller owns authorization and audit."""
+        if (not edge.relation.strip()
+                or not all(isfinite(v) and 0 <= v <= 1 for v in (edge.weight, edge.confidence))):
+            raise ValueError("invalid graph edge state")
+        rows = conn.execute(
+            """INSERT INTO graph_edges(id,source_id,target_id,relation,weight,confidence,evidence_ids,updated_at)
+               VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+               weight=excluded.weight,confidence=excluded.confidence,
+               evidence_ids=excluded.evidence_ids,updated_at=excluded.updated_at
+               WHERE graph_edges.source_id=excluded.source_id AND graph_edges.target_id=excluded.target_id
+                 AND graph_edges.relation=excluded.relation RETURNING id""",
+            (str(edge.id), str(edge.source), str(edge.target), edge.relation, edge.weight,
+             edge.confidence, _json_dumps(sorted(set(evidence_ids))), _iso(edge.updated_at)),
+        ).fetchall()
+        if len(rows) != 1:
+            raise ValueError("graph relationship identity cannot be reassigned")
+
+    @staticmethod
+    def _write_rewire_record(conn, event: RewireEvent) -> None:
+        conn.execute(
+            """INSERT INTO rewire_events
+               (id,operation,target_id,reason,previous,current,evidence_ids,created_at)
+               VALUES (?,?,?,?,?,?,?,?)""",
+            (str(event.id), str(event.operation), str(event.target_id), event.reason,
+             _json_dumps(event.previous), _json_dumps(event.current),
+             _json_dumps([str(x) for x in event.evidence_ids]), _iso(event.created_at)),
+        )
+
     def graph_edge_revision(self, edge_id: UUID) -> dict | None:
         row = self.db.fetchone("SELECT * FROM graph_edges WHERE id=?", (str(edge_id),))
         if row is None:
@@ -436,7 +466,8 @@ class TursoBrainStore(InMemoryBrainStore):
 
     def assert_graph_edge(self, edge: Edge, *, operation_id: UUID,
                           expected_revision: str | None = None,
-                          reason: str = "Operator graph assertion") -> dict:
+                          reason: str = "Operator graph assertion",
+                          _actor_scope: str = "authenticated_api") -> dict:
         """One authorized mutation, with full prior/current state and receipt.
 
         An authenticated API assertion is not independently adjudicated truth.
@@ -453,6 +484,10 @@ class TursoBrainStore(InMemoryBrainStore):
                    "relation": edge.relation, "weight": float(edge.weight),
                    "confidence": float(edge.confidence), "evidence_ids": requested,
                    "expected_revision": expected_revision, "reason": reason}
+        if _actor_scope not in ("authenticated_api", "legacy_adapter"):
+            raise ValueError("invalid graph actor scope")
+        if _actor_scope != "authenticated_api":
+            request["actor_scope"] = _actor_scope
         fingerprint = self._graph_digest(request)
         event_id = uuid5(NAMESPACE_URL, f"brain:graph:assertion:v1:{operation_id}")
         with self._unowned_write() as conn:
@@ -499,18 +534,11 @@ class TursoBrainStore(InMemoryBrainStore):
                     raise ValueError("graph node persistence failed")
                 nodes.append({"id": node_id, "kind": node["kind"], "key": node["node_key"],
                               "properties": json.loads(node["properties"]), "created": bool(inserted)})
-            conn.execute(
-                """INSERT INTO graph_edges(id,source_id,target_id,relation,weight,confidence,evidence_ids,updated_at)
-                   VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
-                   weight=excluded.weight,confidence=excluded.confidence,
-                   evidence_ids=excluded.evidence_ids,updated_at=excluded.updated_at""",
-                (str(edge.id), str(edge.source), str(edge.target), edge.relation, edge.weight,
-                 edge.confidence, _json_dumps(evidence_ids), _iso(edge.updated_at)),
-            )
+            self._write_graph_edge(conn, edge, evidence_ids)
             current = self._graph_state(self.db.fetchone("SELECT * FROM graph_edges WHERE id=?", (str(edge.id),)))
             result = {"contract": request["contract"], "operation_id": str(operation_id),
                       "event_id": str(event_id), "request_sha256": fingerprint,
-                      "actor_scope": "authenticated_api", "knowledge_status": "operator_assertion_unverified",
+                      "actor_scope": _actor_scope, "knowledge_status": "operator_assertion_unverified",
                       "reason": reason, "previous": previous, "previous_revision": prior_revision,
                       "current": current, "revision": self._graph_digest(current), "nodes": nodes,
                       "historical_provenance": "observed_prior_state_not_certified" if previous else "new_assertion"}
@@ -528,58 +556,37 @@ class TursoBrainStore(InMemoryBrainStore):
         return result
 
     def upsert_node(self, node: Node) -> None:
-        self.db.execute(
-            """
-            INSERT INTO graph_nodes(id,kind,node_key,properties) VALUES (?,?,?,?)
-            ON CONFLICT(id) DO UPDATE SET kind=excluded.kind,node_key=excluded.node_key,
-                properties=excluded.properties
-            """,
-            (str(node.id), node.kind, node.key, _json_dumps(dict(node.properties))),
-        )
-        self.db.commit()
-        InMemoryBrainStore.upsert_node(self, node)
+        with self._unowned_write() as conn:
+            before = self.db.fetchone("SELECT * FROM graph_nodes WHERE id=?", (str(node.id),))
+            current = {"id": str(node.id), "kind": node.kind, "key": node.key, "properties": node.properties}
+            if before is not None:
+                if current != {"id": before["id"], "kind": before["kind"], "key": before["node_key"],
+                               "properties": json.loads(before["properties"])}:
+                    raise ValueError("legacy node modification requires audited graph operation")
+            else:
+                conn.execute("INSERT INTO graph_nodes(id,kind,node_key,properties) VALUES (?,?,?,?)",
+                             (str(node.id), node.kind, node.key, _json_dumps(node.properties)))
+                self._insert_canonical_event(conn, BrainEvent("graph.node_asserted.v1", "node", node.id,
+                    {"current": current, "actor_scope": "legacy_adapter",
+                     "knowledge_status": "unverified_assertion"}))
+        self._hydrated_at = None
 
     def upsert_edge(self, edge: Edge) -> None:
-        self.db.execute(
-            """
-            INSERT INTO graph_edges(id,source_id,target_id,relation,weight,confidence,evidence_ids,updated_at)
-            VALUES (?,?,?,?,?,?,?,?)
-            ON CONFLICT(id) DO UPDATE SET source_id=excluded.source_id,
-                target_id=excluded.target_id,relation=excluded.relation,
-                weight=excluded.weight,confidence=excluded.confidence,
-                evidence_ids=excluded.evidence_ids,updated_at=excluded.updated_at
-            """,
-            (
-                str(edge.id),
-                str(edge.source),
-                str(edge.target),
-                edge.relation,
-                edge.weight,
-                edge.confidence,
-                _json_dumps(list(edge.evidence_ids)),
-                _iso(edge.updated_at),
-            ),
-        )
-        self.db.commit()
-        InMemoryBrainStore.upsert_edge(self, edge)
+        # Legacy creation is idempotent, but changing a committed edge requires
+        # an explicit revision and operation ID via the assertion contract.
+        self.assert_graph_edge(edge, operation_id=uuid5(NAMESPACE_URL, f"brain:legacy-edge:v1:{edge.id}"),
+                               reason="Legacy adapter graph assertion", _actor_scope="legacy_adapter")
 
     def log_rewire(self, event: RewireEvent) -> None:
-        self.db.execute(
-            """
-            INSERT OR IGNORE INTO rewire_events(
-                id,operation,target_id,reason,previous,current,evidence_ids,created_at
-            ) VALUES (?,?,?,?,?,?,?,?)
-            """,
-            (
-                str(event.id),
-                str(event.operation),
-                str(event.target_id),
-                event.reason,
-                _json_dumps(dict(event.previous)),
-                _json_dumps(dict(event.current)),
-                _json_dumps(list(event.evidence_ids)),
-                _iso(event.created_at),
-            ),
-        )
-        self.db.commit()
-        InMemoryBrainStore.log_rewire(self, event)
+        # A detached rewire record must not claim that a mutation occurred.
+        # Exact existing records may be acknowledged, never inserted here.
+        with self._unowned_write():
+            row = self.db.fetchone("SELECT * FROM rewire_events WHERE id=?", (str(event.id),))
+            expected = (str(event.operation), str(event.target_id), event.reason,
+                        _json_dumps(event.previous), _json_dumps(event.current),
+                        _json_dumps([str(x) for x in event.evidence_ids]), _iso(event.created_at))
+            if row is None or tuple(row[key] for key in (
+                    "operation", "target_id", "reason", "previous", "current", "evidence_ids", "created_at"
+            )) != expected:
+                raise ValueError("rewire requires an audited graph transaction")
+        self._hydrated_at = None

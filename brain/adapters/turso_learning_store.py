@@ -12,6 +12,7 @@ from ..domain import Edge, Outcome, RewireEvent, RewireOperation, utcnow
 from ..events import BrainEvent
 from ..prediction import Prediction, PredictionResolution, PredictionStatus
 from .turso import TursoDatabase, TursoEventStore, _dt, _iso, _json_dumps, _json_loads, _uuid
+from .turso_brain_store import TursoBrainStore
 
 
 class TursoPredictionStore:
@@ -143,11 +144,11 @@ class TursoPredictionStore:
                     ).fetchall()
                     if len(changed) != 1:
                         raise ValueError("prediction resolution conflicts with current state")
+                graph_transitions = []
                 if service.edges is not None:
-                    for edge in result.updated_edges:
-                        service.edges._upsert_edge(conn, edge)
-                    for edge_id in result.pruned_edge_ids:
-                        service.edges._delete_edge(conn, edge_id)
+                    graph_transitions = service.edges._apply_learning_graph(
+                        conn, outcome, result, history, kwargs.get("evidence_id"), rate,
+                    )
                 if service.attributions is not None:
                     service.attributions._save_attribution(conn, result)
                 if service.sources is not None:
@@ -158,10 +159,13 @@ class TursoPredictionStore:
                     self._insert_event(conn, event)
                     event_ids.append(str(event.id))
                 service._emit_learning_events(outcome, result, append=emit)
+                for payload in graph_transitions:
+                    emit(BrainEvent("graph.edge_learned.v1", "edge", UUID(payload["edge_id"]),
+                                    payload, id=UUID(payload["event_id"]), correlation_id=outcome.id))
                 conn.execute(
                     """INSERT INTO brain_learning_receipts(outcome_id,request_sha256,result,event_ids,committed_at)
                        VALUES (?,?,?,?,?)""",
-                    (str(outcome.id), fingerprint, _encode_learning_result(result),
+                    (str(outcome.id), fingerprint, _encode_learning_result(result, graph_transitions),
                      _json_dumps(event_ids), _iso(utcnow())),
                 )
                 error = None if result.resolution is None else abs(result.resolution.signed_error)
@@ -412,51 +416,85 @@ class TursoEdgeStore:
         return [self._row_to_edge(row) for row in rows]
 
     def upsert_edge(self, edge: Edge) -> None:
-        with self.db._lock:
-            conn = self.db.connection
-            conn.execute("BEGIN")
-            try:
-                self._upsert_edge(conn, edge)
-                conn.commit()
-            except BaseException:
-                conn.rollback()
-                raise
-
-    def _upsert_edge(self, conn, edge: Edge) -> None:
-        updated_at = edge.updated_at or utcnow()
-        conn.execute(
-            """
-            INSERT INTO graph_edges(id,source_id,target_id,relation,weight,confidence,evidence_ids,updated_at)
-            VALUES (?,?,?,?,?,?,?,?)
-            ON CONFLICT(id) DO UPDATE SET weight=excluded.weight,
-                confidence=excluded.confidence,evidence_ids=excluded.evidence_ids,
-                updated_at=excluded.updated_at
-            """,
-            (
-                str(edge.id),
-                str(edge.source),
-                str(edge.target),
-                edge.relation,
-                edge.weight,
-                edge.confidence,
-                _json_dumps(list(edge.evidence_ids)),
-                _iso(updated_at),
-            ),
-        )
+        # Both public legacy edge adapters share the exact same audited creation.
+        TursoBrainStore(db=self.db).upsert_edge(edge)
 
     def delete_edge(self, edge_id: UUID) -> None:
-        with self.db._lock:
-            conn = self.db.connection
-            conn.execute("BEGIN")
-            try:
-                self._delete_edge(conn, edge_id)
-                conn.commit()
-            except BaseException:
-                conn.rollback()
-                raise
+        raise ValueError("edge pruning requires an audited graph transaction")
 
-    def _delete_edge(self, conn, edge_id: UUID) -> None:
-        conn.execute("DELETE FROM graph_edges WHERE id=?", (str(edge_id),))
+    def _apply_learning_graph(self, conn, outcome: Outcome, result: LearningResult,
+                              history: list[BrainEvent], evidence_id: UUID | None, rate: float) -> list[dict]:
+        """Persist full graph transitions inside the existing learning transaction.
+
+        Reward and analogy change pathway utility, not factual confidence or
+        supporting evidence. Preserve legacy references without reclassifying
+        them as verified; new outcome IDs belong only in causal provenance.
+        """
+        updates = {edge.id: edge for edge in result.updated_edges}
+        pruned = set(result.pruned_edge_ids)
+        rewires = {event.target_id: event for event in result.rewire_events}
+        touched = set(updates) | pruned
+        if (len(updates) != len(result.updated_edges) or len(pruned) != len(result.pruned_edge_ids)
+                or updates.keys() & pruned or len(rewires) != len(result.rewire_events)
+                or touched != set(rewires)):
+            raise ValueError("learning graph transition identities conflict")
+        if evidence_id is not None and self.db.fetchone(
+                "SELECT id FROM evidence WHERE id=?", (str(evidence_id),)) is None:
+            raise ValueError("learning context evidence reference requires reconciliation")
+        transitions = []
+        for edge_id in sorted(touched, key=str):
+            row = self.db.fetchone("SELECT * FROM graph_edges WHERE id=?", (str(edge_id),))
+            if row is None:
+                raise ValueError("learning edge missing; reconciliation required")
+            previous = TursoBrainStore._graph_state(row)
+            # The database writer gate was acquired before computing attribution.
+            # If canonical full-state history exists, never silently learn over
+            # a projection that has diverged from that history.
+            prior_events = [e for e in history if e.aggregate_id == edge_id and e.event_type in (
+                "graph.edge_asserted.v1", "graph.edge_learned.v1")]
+            if prior_events and prior_events[-1].payload["current"] != previous:
+                raise ValueError("learning graph projection diverges from canonical history")
+            rewire = rewires[edge_id]
+            if rewire.previous.get("weight") != previous["weight"]:
+                raise ValueError("stale learning edge weight")
+            if edge_id in updates:
+                edge = updates[edge_id]
+                if (str(edge.source), str(edge.target), edge.relation, edge.confidence) != (
+                        previous["source"], previous["target"], previous["relation"], previous["confidence"]):
+                    raise ValueError("learning cannot change relationship identity or factual confidence")
+                # The existing engine mixes outcome IDs with evidence IDs.
+                # Keep only already committed links; record the outcome and
+                # optional evidence context separately in the canonical event.
+                edge.evidence_ids = {UUID(x) for x in previous["evidence_ids"]}
+                TursoBrainStore._write_graph_edge(conn, edge, previous["evidence_ids"])
+                current = TursoBrainStore._graph_state(
+                    self.db.fetchone("SELECT * FROM graph_edges WHERE id=?", (str(edge_id),)))
+            else:
+                if str(rewire.operation) != str(RewireOperation.PRUNE_EDGE):
+                    raise ValueError("pruning requires an explicit rewire")
+                removed = conn.execute("DELETE FROM graph_edges WHERE id=? RETURNING id", (str(edge_id),)).fetchall()
+                if len(removed) != 1:
+                    raise ValueError("learning edge prune failed")
+                current = None
+            TursoBrainStore._write_rewire_record(conn, rewire)
+            delta = (current["weight"] if current else 0.0) - previous["weight"]
+            if result.attribution.edge_deltas.get(str(edge_id)) != delta:
+                raise ValueError("learning graph delta mismatch")
+            transitions.append({
+                "contract": "brain-graph-learning-v1", "edge_id": str(edge_id),
+                "event_id": str(uuid5(NAMESPACE_URL, f"brain:graph:learning:v1:{outcome.id}:{edge_id}")),
+                "outcome_id": str(outcome.id), "attribution_id": str(result.attribution.id),
+                "prediction_id": str(result.attribution.prediction_id) if result.attribution.prediction_id else None,
+                "rewire_event_id": str(rewire.id), "operation": str(rewire.operation),
+                "reason": rewire.reason, "actor_scope": "outcome_attribution",
+                "knowledge_status": "utility_adjustment_not_factual_verification",
+                "context_evidence_id": str(evidence_id) if evidence_id else None,
+                "effective_learning_rate": rate, "previous": previous, "current": current,
+                "previous_revision": TursoBrainStore._graph_digest(previous),
+                "revision": TursoBrainStore._graph_digest(current) if current else None,
+                "historical_provenance": "prior_state_not_independently_certified",
+            })
+        return transitions
 
 
 class TursoAttributionStore:
@@ -522,8 +560,10 @@ class TursoSourceStore:
         )
 
 
-def _encode_learning_result(result: LearningResult) -> str:
+def _encode_learning_result(result: LearningResult, graph_transitions: list[dict] | None = None) -> str:
     data = asdict(result)
+    if graph_transitions is not None:
+        data["graph_transitions_v1"] = graph_transitions
     if data["resolution"] is not None:
         prediction = data["resolution"]["prediction"]
         prediction["horizon"] = prediction["horizon"].total_seconds()
@@ -668,7 +708,55 @@ def _verify_learning_evidence(receipt: dict, history: dict[str, BrainEvent]) -> 
                 "rewire_event_id": str(rewire.id),
             }:
                 raise ValueError("rewire evidence mismatch")
-        if len(rewires) != len(result.rewire_events) or len(events) != 2 + len(rewires) + int(error is not None):
+        transitions = _json_loads(receipt["result"], {}) .get("graph_transitions_v1")
+        graph_events = [event for event in events if event.event_type == "graph.edge_learned.v1"]
+        if transitions is not None:
+            if not isinstance(transitions, list) or len(transitions) != len(graph_events):
+                raise ValueError("graph transition receipt mismatch")
+            updated = {str(edge.id): edge for edge in result.updated_edges}
+            pruned = {str(x) for x in result.pruned_edge_ids}
+            rewire_by_edge = {str(x.target_id): x for x in result.rewire_events}
+            seen = set()
+            for transition in transitions:
+                edge_id = transition["edge_id"]
+                if edge_id in seen or edge_id not in rewire_by_edge:
+                    raise ValueError("duplicate or unknown graph transition")
+                seen.add(edge_id)
+                rewire = rewire_by_edge[edge_id]
+                event_id = uuid5(NAMESPACE_URL, f"brain:graph:learning:v1:{outcome_id}:{edge_id}")
+                matches = [event for event in graph_events if event.id == event_id]
+                prior, current = transition["previous"], transition["current"]
+                if (len(matches) != 1 or matches[0].payload != transition
+                        or matches[0].aggregate_type != "edge" or str(matches[0].aggregate_id) != edge_id
+                        or str(matches[0].correlation_id) != outcome_id
+                        or transition["event_id"] != str(event_id)
+                        or transition["outcome_id"] != outcome_id
+                        or transition["attribution_id"] != str(attr.id)
+                        or transition["rewire_event_id"] != str(rewire.id)
+                        or transition["operation"] != str(rewire.operation)
+                        or transition["reason"] != rewire.reason
+                        or transition["knowledge_status"] != "utility_adjustment_not_factual_verification"
+                        or transition["previous_revision"] != TursoBrainStore._graph_digest(prior)
+                        or prior["id"] != edge_id or prior["weight"] != rewire.previous.get("weight")):
+                    raise ValueError("canonical graph transition mismatch")
+                if current is None:
+                    if edge_id not in pruned or transition["revision"] is not None:
+                        raise ValueError("graph prune evidence mismatch")
+                else:
+                    edge = updated[edge_id]
+                    expected_state = {"id": str(edge.id), "source": str(edge.source), "target": str(edge.target),
+                                      "relation": edge.relation, "weight": edge.weight, "confidence": edge.confidence,
+                                      "evidence_ids": sorted(str(x) for x in edge.evidence_ids),
+                                      "updated_at": _iso(edge.updated_at)}
+                    if (current != expected_state or current["evidence_ids"] != prior["evidence_ids"]
+                            or transition["revision"] != TursoBrainStore._graph_digest(current)):
+                        raise ValueError("graph current-state evidence mismatch")
+            if seen != set(updated) | pruned:
+                raise ValueError("incomplete graph transition evidence")
+        elif graph_events:
+            raise ValueError("graph transition missing from learning receipt")
+        if (len(rewires) != len(result.rewire_events)
+                or len(events) != 2 + len(rewires) + len(graph_events) + int(error is not None)):
             raise ValueError("unexpected learning receipt event count")
         return result, error
     except (KeyError, TypeError, ValueError, AttributeError, OverflowError) as exc:

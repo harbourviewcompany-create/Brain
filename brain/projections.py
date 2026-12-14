@@ -108,6 +108,19 @@ def default_projection_engine() -> ProjectionEngine:
                 key: value for key, value in node.items() if key != "created"
             }
 
+    def graph_node_asserted(event: BrainEvent, state: dict) -> None:
+        state.setdefault("graph_nodes", {})[str(event.aggregate_id)] = dict(event.payload["current"])
+
+    def graph_edge_learned(event: BrainEvent, state: dict) -> None:
+        edges = state.setdefault("edges", {})
+        identity = str(event.aggregate_id)
+        current = event.payload["current"]
+        if current is None:
+            edges.pop(identity, None)
+            state.setdefault("pruned_graph_edges", {})[identity] = dict(event.payload)
+        else:
+            edges[identity] = dict(current)
+
     def prediction_created(event: BrainEvent, state: dict) -> None:
         state.setdefault("predictions", {})[str(event.aggregate_id)] = dict(event.payload)
 
@@ -125,6 +138,8 @@ def default_projection_engine() -> ProjectionEngine:
     engine.register("memory.working_evicted", working_evicted)
     engine.register("graph.edge_rewired", edge_rewired)
     engine.register("graph.edge_asserted.v1", graph_edge_asserted)
+    engine.register("graph.node_asserted.v1", graph_node_asserted)
+    engine.register("graph.edge_learned.v1", graph_edge_learned)
     engine.register("prediction.created", prediction_created)
     engine.register("prediction.resolved", prediction_resolved)
     engine.register("learning.attribution_recorded", attribution_recorded)

@@ -1140,3 +1140,87 @@ def test_owned_heartbeat_still_emits_canonical_predictions(tmp_path):
     assert predictions
     assert events.count_by_type(["prediction.created"])["prediction.created"] == len(predictions)
     db.close()
+
+
+def test_learning_graph_full_transition_preserves_evidence_and_replays(tmp_path):
+    from brain.adapters.turso_brain_store import TursoBrainStore
+    from brain.domain import utcnow
+    from datetime import timedelta
+    from brain.projections import default_projection_engine
+
+    db = TursoDatabase(str(tmp_path / "graph-learning.sqlite"))
+    svc, edge, pred, outcome = _learning_fixture(db)
+    store = TursoBrainStore(db=db)
+    before = store.graph_edge_revision(edge.id)
+    result = svc.record_outcome(outcome)
+    after = store.graph_edge_revision(edge.id)
+    assert after["current"]["weight"] > before["current"]["weight"]
+    assert after["current"]["confidence"] == before["current"]["confidence"]
+    assert after["current"]["evidence_ids"] == before["current"]["evidence_ids"]
+    assert result.updated_edges[0].evidence_ids == edge.evidence_ids
+    events = [e for e in store.read_all() if e.event_type == "graph.edge_learned.v1"]
+    assert len(events) == 1
+    assert events[0].payload["outcome_id"] == str(outcome.id)
+    assert events[0].payload["previous"] == before["current"]
+    assert events[0].payload["current"] == after["current"]
+    assert events[0].payload["knowledge_status"] == "utility_adjustment_not_factual_verification"
+    assert db.fetchone("SELECT count(*) AS n FROM rewire_events")["n"] == 1
+    assert default_projection_engine().replay(store.read_all())["edges"][str(edge.id)] == after["current"]
+    store.event_store.compact_before(utcnow() + timedelta(seconds=1))
+    assert svc.record_outcome(outcome) == result
+    assert store.graph_edge_revision(edge.id) == after
+    db.close()
+
+
+def test_learning_graph_rewire_failure_rolls_back_whole_outcome(tmp_path):
+    from brain.prediction import PredictionStatus
+    db = TursoDatabase(str(tmp_path / "graph-rewire-fault.sqlite"))
+    svc, edge, pred, outcome = _learning_fixture(db)
+    before = svc.event_store.read_all()
+    db.execute("CREATE TRIGGER reject_rewire BEFORE INSERT ON rewire_events "
+               "BEGIN SELECT RAISE(ABORT,'rewire fault'); END")
+    db.commit()
+    with pytest.raises(Exception, match="rewire fault"):
+        svc.record_outcome(outcome)
+    assert svc.edges.get_edge(edge.id) == edge
+    assert svc.predictions.get(pred.id).status is PredictionStatus.OPEN
+    assert svc.event_store.read_all() == before
+    assert db.fetchone("SELECT count(*) AS n FROM brain_learning_receipts")["n"] == 0
+    db.close()
+
+
+def test_legacy_graph_adapters_share_audited_creation_and_reject_bypass(tmp_path):
+    from dataclasses import replace
+    from brain.adapters.turso_brain_store import TursoBrainStore
+    from brain.adapters.turso_learning_store import TursoEdgeStore
+    from brain.domain import Edge
+    db = TursoDatabase(str(tmp_path / "graph-legacy.sqlite"))
+    store = TursoBrainStore(db=db)
+    legacy = TursoEdgeStore(db)
+    edge = Edge(uuid4(), uuid4(), "supports")
+    legacy.upsert_edge(edge)
+    before = store.read_all()
+    store.upsert_edge(edge)
+    assert store.read_all() == before
+    for adapter in (legacy, store):
+        with pytest.raises(ValueError, match="identity conflicts"):
+            adapter.upsert_edge(replace(edge, weight=.2))
+    with pytest.raises(ValueError, match="audited graph"):
+        legacy.delete_edge(edge.id)
+    assert legacy.get_edge(edge.id) == edge
+    assert len(before) == 1
+    assert before[0].payload["actor_scope"] == "legacy_adapter"
+    db.close()
+
+
+def test_learning_rejects_graph_projection_divergence(tmp_path):
+    db = TursoDatabase(str(tmp_path / "graph-divergence.sqlite"))
+    svc, edge, pred, outcome = _learning_fixture(db)
+    db.execute("UPDATE graph_edges SET weight=.9")
+    db.commit()
+    before = svc.event_store.read_all()
+    with pytest.raises(ValueError, match="diverges"):
+        svc.record_outcome(outcome)
+    assert svc.event_store.read_all() == before
+    assert db.fetchone("SELECT count(*) AS n FROM brain_learning_receipts")["n"] == 0
+    db.close()
