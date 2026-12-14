@@ -867,7 +867,10 @@ def graph_edge_revision(edge_id: UUID):
     reader = getattr(runtime.store, "graph_edge_revision", None)
     if not callable(reader):
         raise HTTPException(status_code=409, detail="canonical_graph_revision_unsupported")
-    result = reader(edge_id)
+    try:
+        result = reader(edge_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     if result is None:
         raise HTTPException(status_code=404, detail="edge_not_found")
     return result
@@ -898,7 +901,8 @@ def upsert_edge(body: UpsertEdgeRequest):
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         return {**result["current"], "operation_id": result["operation_id"],
-                "revision": result["revision"], "knowledge_status": result["knowledge_status"]}
+                "revision": result["revision"], "revision_number": result["revision_number"],
+                "knowledge_status": result["knowledge_status"]}
     if body.operation_id is not None or body.expected_revision is not None or body.evidence_ids:
         raise HTTPException(status_code=409, detail="canonical_graph_mutation_unsupported")
     runtime.store.upsert_node(Node("entity", str(edge.source), id=edge.source))

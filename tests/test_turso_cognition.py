@@ -1224,3 +1224,66 @@ def test_learning_rejects_graph_projection_divergence(tmp_path):
     assert svc.event_store.read_all() == before
     assert db.fetchone("SELECT count(*) AS n FROM brain_learning_receipts")["n"] == 0
     db.close()
+
+
+def test_pruned_graph_identity_survives_restart_and_blocks_reuse(tmp_path):
+    from dataclasses import replace
+    from datetime import timedelta
+    from brain.adapters.turso_brain_store import TursoBrainStore
+    from brain.domain import Outcome, utcnow
+    from brain.projections import default_projection_engine
+
+    path = str(tmp_path / "graph-tombstone.sqlite")
+    db = TursoDatabase(path)
+    svc, edge, pred, outcome = _learning_fixture(db)
+    store = TursoBrainStore(db=db)
+    initial = store.graph_edge_revision(edge.id)
+    low = store.assert_graph_edge(replace(edge, weight=.01), operation_id=uuid4(),
+                                  expected_revision=initial["revision"])
+    negative = Outcome(uuid4(), -1.0, 1.0, 0.0, legal_risk=1.0, edge_ids=[edge.id])
+    result = svc.record_outcome(negative)
+    assert edge.id in result.pruned_edge_ids
+    tombstone = store.graph_edge_revision(edge.id)
+    assert tombstone["retired"] and tombstone["current"] is None
+    assert tombstone["revision_number"] == low["revision_number"] + 1
+    assert tombstone["revision"] != low["revision"]
+    assert edge.id not in [x.id for x in svc.edges.list_edges()]
+    store.event_store.compact_before(utcnow() + timedelta(seconds=1))
+    db.close()
+    db = TursoDatabase(path)
+    store = TursoBrainStore(db=db)
+    assert store.graph_edge_revision(edge.id) == tombstone
+    before = store.read_all()
+    for token in (None, low["revision"], tombstone["revision"]):
+        with pytest.raises(ValueError, match="retired graph identity"):
+            store.assert_graph_edge(edge, operation_id=uuid4(), expected_revision=token)
+    assert store.read_all() == before
+    projection = default_projection_engine().replay(before)
+    assert str(edge.id) not in projection["edges"]
+    assert projection["pruned_graph_edges"][str(edge.id)]["revision"] == tombstone["revision"]
+    assert _reopen_learning(db).record_outcome(negative) == result
+    db.close()
+
+
+def test_prune_head_failure_rolls_back_graph_and_outcome(tmp_path):
+    from dataclasses import replace
+    from brain.adapters.turso_brain_store import TursoBrainStore
+    from brain.domain import Outcome
+    db = TursoDatabase(str(tmp_path / "graph-prune-head-fault.sqlite"))
+    svc, edge, pred, outcome = _learning_fixture(db)
+    store = TursoBrainStore(db=db)
+    initial = store.graph_edge_revision(edge.id)
+    store.assert_graph_edge(replace(edge, weight=.01), operation_id=uuid4(),
+                            expected_revision=initial["revision"])
+    before = store.graph_edge_revision(edge.id)
+    history = store.read_all()
+    db.execute("CREATE TRIGGER fail_graph_head BEFORE UPDATE ON brain_graph_edge_identity "
+               "BEGIN SELECT RAISE(ABORT,'head fault'); END")
+    db.commit()
+    with pytest.raises(Exception, match="head fault"):
+        svc.record_outcome(Outcome(uuid4(), -1.0, 1.0, 0.0, legal_risk=1.0, edge_ids=[edge.id]))
+    assert store.graph_edge_revision(edge.id) == before
+    assert store.read_all() == history
+    assert db.fetchone("SELECT count(*) AS n FROM brain_learning_receipts")["n"] == 0
+    assert db.fetchone("SELECT count(*) AS n FROM rewire_events")["n"] == 0
+    db.close()

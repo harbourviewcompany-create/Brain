@@ -162,6 +162,8 @@ class TursoPredictionStore:
                 for payload in graph_transitions:
                     emit(BrainEvent("graph.edge_learned.v1", "edge", UUID(payload["edge_id"]),
                                     payload, id=UUID(payload["event_id"]), correlation_id=outcome.id))
+                    TursoBrainStore._advance_graph_head(conn, UUID(payload["edge_id"]),
+                                                        UUID(payload["event_id"]), payload["current"], payload)
                 conn.execute(
                     """INSERT INTO brain_learning_receipts(outcome_id,request_sha256,result,event_ids,committed_at)
                        VALUES (?,?,?,?,?)""",
@@ -443,17 +445,10 @@ class TursoEdgeStore:
             raise ValueError("learning context evidence reference requires reconciliation")
         transitions = []
         for edge_id in sorted(touched, key=str):
-            row = self.db.fetchone("SELECT * FROM graph_edges WHERE id=?", (str(edge_id),))
-            if row is None:
-                raise ValueError("learning edge missing; reconciliation required")
-            previous = TursoBrainStore._graph_state(row)
-            # The database writer gate was acquired before computing attribution.
-            # If canonical full-state history exists, never silently learn over
-            # a projection that has diverged from that history.
-            prior_events = [e for e in history if e.aggregate_id == edge_id and e.event_type in (
-                "graph.edge_asserted.v1", "graph.edge_learned.v1")]
-            if prior_events and prior_events[-1].payload["current"] != previous:
-                raise ValueError("learning graph projection diverges from canonical history")
+            head = TursoBrainStore._graph_head(self.db, edge_id, history)
+            previous = head["current"]
+            if previous is None:
+                raise ValueError("learning edge missing or retired; reconciliation required")
             rewire = rewires[edge_id]
             if rewire.previous.get("weight") != previous["weight"]:
                 raise ValueError("stale learning edge weight")
@@ -490,8 +485,7 @@ class TursoEdgeStore:
                 "knowledge_status": "utility_adjustment_not_factual_verification",
                 "context_evidence_id": str(evidence_id) if evidence_id else None,
                 "effective_learning_rate": rate, "previous": previous, "current": current,
-                "previous_revision": TursoBrainStore._graph_digest(previous),
-                "revision": TursoBrainStore._graph_digest(current) if current else None,
+                **TursoBrainStore._next_graph_revision(edge_id, head, current),
                 "historical_provenance": "prior_state_not_independently_certified",
             })
         return transitions
@@ -708,7 +702,7 @@ def _verify_learning_evidence(receipt: dict, history: dict[str, BrainEvent]) -> 
                 "rewire_event_id": str(rewire.id),
             }:
                 raise ValueError("rewire evidence mismatch")
-        transitions = _json_loads(receipt["result"], {}) .get("graph_transitions_v1")
+        transitions = _json_loads(receipt["result"], {}).get("graph_transitions_v1")
         graph_events = [event for event in events if event.event_type == "graph.edge_learned.v1"]
         if transitions is not None:
             if not isinstance(transitions, list) or len(transitions) != len(graph_events):
@@ -726,6 +720,18 @@ def _verify_learning_evidence(receipt: dict, history: dict[str, BrainEvent]) -> 
                 event_id = uuid5(NAMESPACE_URL, f"brain:graph:learning:v1:{outcome_id}:{edge_id}")
                 matches = [event for event in graph_events if event.id == event_id]
                 prior, current = transition["previous"], transition["current"]
+                number = transition.get("revision_number")
+                if number is None:
+                    expected_prior = TursoBrainStore._graph_digest(prior)
+                    expected_current = TursoBrainStore._graph_digest(current) if current else None
+                else:
+                    if type(number) is not int or number < 1 or transition["previous_revision_number"] != number - 1:
+                        raise ValueError("invalid graph revision number")
+                    expected_prior = (TursoBrainStore._revision_token(edge_id, number - 1, prior)
+                                      if number > 1 else TursoBrainStore._graph_digest(prior))
+                    expected_current = TursoBrainStore._revision_token(edge_id, number, current)
+                    if (number == 1) != (transition["previous_event_id"] is None):
+                        raise ValueError("invalid graph predecessor")
                 if (len(matches) != 1 or matches[0].payload != transition
                         or matches[0].aggregate_type != "edge" or str(matches[0].aggregate_id) != edge_id
                         or str(matches[0].correlation_id) != outcome_id
@@ -736,11 +742,12 @@ def _verify_learning_evidence(receipt: dict, history: dict[str, BrainEvent]) -> 
                         or transition["operation"] != str(rewire.operation)
                         or transition["reason"] != rewire.reason
                         or transition["knowledge_status"] != "utility_adjustment_not_factual_verification"
-                        or transition["previous_revision"] != TursoBrainStore._graph_digest(prior)
+                        or transition["previous_revision"] != expected_prior
+                        or transition["revision"] != expected_current
                         or prior["id"] != edge_id or prior["weight"] != rewire.previous.get("weight")):
                     raise ValueError("canonical graph transition mismatch")
                 if current is None:
-                    if edge_id not in pruned or transition["revision"] is not None:
+                    if edge_id not in pruned:
                         raise ValueError("graph prune evidence mismatch")
                 else:
                     edge = updated[edge_id]
@@ -748,8 +755,7 @@ def _verify_learning_evidence(receipt: dict, history: dict[str, BrainEvent]) -> 
                                       "relation": edge.relation, "weight": edge.weight, "confidence": edge.confidence,
                                       "evidence_ids": sorted(str(x) for x in edge.evidence_ids),
                                       "updated_at": _iso(edge.updated_at)}
-                    if (current != expected_state or current["evidence_ids"] != prior["evidence_ids"]
-                            or transition["revision"] != TursoBrainStore._graph_digest(current)):
+                    if current != expected_state or current["evidence_ids"] != prior["evidence_ids"]:
                         raise ValueError("graph current-state evidence mismatch")
             if seen != set(updated) | pruned:
                 raise ValueError("incomplete graph transition evidence")

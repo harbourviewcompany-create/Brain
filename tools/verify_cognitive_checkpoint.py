@@ -35,6 +35,7 @@ REQUIRED = frozenset({
     "projection_checkpoints", "brain_sensory_inbox", "brain_signal_idempotency",
     "brain_cognition_owner", "brain_cognitive_cycle_journal",
     "brain_learning_receipts", "brain_learning_adaptation",
+    "brain_graph_operations", "brain_graph_edge_identity",
 })
 
 

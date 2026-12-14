@@ -94,14 +94,29 @@ def default_projection_engine() -> ProjectionEngine:
 
     def edge_rewired(event: BrainEvent, state: dict) -> None:
         edges = state.setdefault("edges", {})
+        if str(event.aggregate_id) in state.get("graph_edge_versions", {}):
+            return
         edge = edges.setdefault(str(event.aggregate_id), {})
         edge.update(event.payload.get("current") or {})
         edge["operation"] = event.payload.get("operation")
         edge["reason"] = event.payload.get("reason")
 
+    def graph_revision_is_new(event: BrainEvent, state: dict) -> bool:
+        identity = str(event.aggregate_id)
+        versions = state.setdefault("graph_edge_versions", {})
+        number = event.payload.get("revision_number")
+        if number is None:
+            return identity not in versions
+        if number <= versions.get(identity, 0):
+            return False
+        versions[identity] = number
+        return True
+
     def graph_edge_asserted(event: BrainEvent, state: dict) -> None:
         # Full state for the versioned assertion contract. Older rewire
         # formats remain partial projections; no inferred historical truth.
+        if not graph_revision_is_new(event, state):
+            return
         state.setdefault("edges", {})[str(event.aggregate_id)] = dict(event.payload["current"])
         for node in event.payload["nodes"]:
             state.setdefault("graph_nodes", {})[node["id"]] = {
@@ -112,6 +127,8 @@ def default_projection_engine() -> ProjectionEngine:
         state.setdefault("graph_nodes", {})[str(event.aggregate_id)] = dict(event.payload["current"])
 
     def graph_edge_learned(event: BrainEvent, state: dict) -> None:
+        if not graph_revision_is_new(event, state):
+            return
         edges = state.setdefault("edges", {})
         identity = str(event.aggregate_id)
         current = event.payload["current"]

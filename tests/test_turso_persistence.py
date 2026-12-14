@@ -644,3 +644,50 @@ def test_graph_assertion_rejects_owner_missing_evidence_and_reassigned_identity(
         store.assert_graph_edge(replace(edge, target=uid(30)), operation_id=uid(51),
                                 expected_revision=first["revision"])
     assert len(store.read_all()) == 1
+
+
+def test_graph_revision_tokens_never_repeat_when_state_repeats(db):
+    from dataclasses import replace
+    from brain.domain import Edge
+    store = TursoBrainStore(db=db)
+    edge = Edge(uid(10), uid(20), "supports")
+    first = store.assert_graph_edge(edge, operation_id=uid(50))
+    second = store.assert_graph_edge(replace(edge, weight=.8), operation_id=uid(51),
+                                    expected_revision=first["revision"])
+    third = store.assert_graph_edge(edge, operation_id=uid(52), expected_revision=second["revision"])
+    assert third["current"] == first["current"]
+    assert [x["revision_number"] for x in (first, second, third)] == [1, 2, 3]
+    assert len({x["revision"] for x in (first, second, third)}) == 3
+    assert third["previous_event_id"] == second["event_id"]
+    with pytest.raises(ValueError, match="stale graph revision"):
+        store.assert_graph_edge(edge, operation_id=uid(53), expected_revision=first["revision"])
+
+
+@pytest.mark.parametrize("damage", ["missing_head", "sequence", "state"])
+def test_graph_identity_rejects_missing_or_inconsistent_head(db, damage):
+    from brain.domain import Edge
+    store = TursoBrainStore(db=db)
+    edge = Edge(uid(10), uid(20), "supports")
+    first = store.assert_graph_edge(edge, operation_id=uid(50))
+    if damage == "missing_head":
+        db.execute("DELETE FROM brain_graph_edge_identity")
+    elif damage == "sequence":
+        db.execute("UPDATE brain_graph_edge_identity SET revision_number=2")
+    else:
+        db.execute("UPDATE brain_graph_edge_identity SET state='null'")
+    db.commit()
+    before = store.read_all()
+    with pytest.raises(ValueError, match="graph identity|canonical identity"):
+        store.assert_graph_edge(edge, operation_id=uid(51), expected_revision=first["revision"])
+    assert store.read_all() == before
+
+
+def test_historical_unindexed_deleted_graph_identity_is_not_unused(db):
+    from brain.domain import Edge
+    store = TursoBrainStore(db=db)
+    edge = Edge(uid(10), uid(20), "supports")
+    store.event_store.append(BrainEvent("graph.edge_rewired", "edge", edge.id,
+                                        {"operation": "prune_edge", "current": {"weight": 0}}))
+    with pytest.raises(ValueError, match="historical graph identity"):
+        store.assert_graph_edge(edge, operation_id=uid(50))
+    assert db.fetchone("SELECT count(*) AS n FROM graph_edges")["n"] == 0

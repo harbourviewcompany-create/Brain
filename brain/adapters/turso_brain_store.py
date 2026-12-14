@@ -456,13 +456,112 @@ class TursoBrainStore(InMemoryBrainStore):
              _json_dumps([str(x) for x in event.evidence_ids]), _iso(event.created_at)),
         )
 
+    @staticmethod
+    def _revision_token(edge_id: str, number: int, state: dict | None) -> str:
+        return TursoBrainStore._graph_digest({
+            "contract": "brain-graph-revision-v1", "edge_id": edge_id,
+            "revision_number": number, "state": state,
+        })
+
+    @classmethod
+    def _graph_head(cls, db, edge_id: UUID, history: list[BrainEvent]) -> dict:
+        """Verify the live projection and permanent head against canonical history.
+
+        Earlier unversioned history is not retroactively assigned commit order.
+        A missing historical projection is never treated as an unused identity.
+        Caller supplies a consistent snapshot, or owns the database writer gate.
+        """
+        identity = str(edge_id)
+        row = db.fetchone("SELECT * FROM graph_edges WHERE id=?", (identity,))
+        state = cls._graph_state(row) if row is not None else None
+        head = db.fetchone("SELECT * FROM brain_graph_edge_identity WHERE edge_id=?", (identity,))
+        events = [e for e in history if e.aggregate_id == edge_id and e.aggregate_type == "edge"
+                  and e.event_type in ("graph.edge_asserted.v1", "graph.edge_learned.v1", "graph.edge_rewired")]
+        versioned = [e for e in events if "revision_number" in e.payload]
+        legacy = [e for e in events if "revision_number" not in e.payload]
+        legacy_full = [e for e in legacy if e.event_type != "graph.edge_rewired"]
+        if head is None:
+            if versioned:
+                raise ValueError("graph identity head missing; reconciliation required")
+            if state is None and events:
+                raise ValueError("historical graph identity cannot be reused")
+            if state is not None and legacy_full and legacy_full[-1].payload.get("current") != state:
+                raise ValueError("graph projection diverges from canonical history")
+            if any(e.payload.get("operation") == "prune_edge" or
+                   (e.event_type != "graph.edge_rewired" and e.payload.get("current") is None)
+                   for e in legacy):
+                raise ValueError("historical graph pruning requires reconciliation")
+            return {"current": state, "revision": cls._graph_digest(state) if state is not None else None,
+                    "revision_number": 0, "event_id": None, "retired": False}
+
+        versioned.sort(key=lambda e: e.payload["revision_number"])
+        if len(versioned) != head["revision_number"] or not versioned:
+            raise ValueError("graph identity revision history requires reconciliation")
+        previous = versioned[0].payload["previous"]
+        prior_token = cls._graph_digest(previous) if previous is not None else None
+        prior_event = None
+        for number, event in enumerate(versioned, 1):
+            record = event.payload
+            current = record["current"]
+            if (type(record["revision_number"]) is not int or record["revision_number"] != number
+                    or record["previous_revision_number"] != number - 1
+                    or record["previous_event_id"] != prior_event
+                    or record["previous"] != previous or record["previous_revision"] != prior_token
+                    or record["revision"] != cls._revision_token(identity, number, current)
+                    or (number > 1 and previous is None)
+                    or (current is not None and current["id"] != identity)
+                    or (previous is not None and previous["id"] != identity)
+                    or (current is not None and previous is not None and
+                        any(current[k] != previous[k] for k in ("source", "target", "relation")))):
+                raise ValueError("graph identity revision chain requires reconciliation")
+            permanent = db.fetchone("SELECT occurred_at FROM brain_event_ids WHERE id=?", (str(event.id),))
+            if permanent is None or _iso(_dt(permanent["occurred_at"])) != _iso(event.occurred_at):
+                raise ValueError("graph identity canonical event requires reconciliation")
+            previous, prior_token, prior_event = current, record["revision"], str(event.id)
+        if (json.loads(head["state"]) != previous or head["revision"] != prior_token
+                or head["event_id"] != prior_event or state != previous):
+            raise ValueError("graph projection diverges from canonical identity head")
+        return {"current": state, "revision": prior_token, "revision_number": len(versioned),
+                "event_id": prior_event, "retired": state is None}
+
+    @classmethod
+    def _next_graph_revision(cls, edge_id: UUID, prior: dict, current: dict | None) -> dict:
+        if prior["retired"]:
+            raise ValueError("retired graph identity cannot be reused")
+        number = prior["revision_number"] + 1
+        return {"previous_revision": prior["revision"],
+                "previous_revision_number": number - 1, "previous_event_id": prior["event_id"],
+                "revision_number": number, "revision": cls._revision_token(str(edge_id), number, current)}
+
+    @staticmethod
+    def _advance_graph_head(conn, edge_id: UUID, event_id: UUID, current: dict | None, revision: dict) -> None:
+        rows = conn.execute(
+            """INSERT INTO brain_graph_edge_identity(edge_id,revision_number,event_id,state,revision)
+               VALUES (?,?,?,?,?) ON CONFLICT(edge_id) DO UPDATE SET
+               revision_number=excluded.revision_number,event_id=excluded.event_id,
+               state=excluded.state,revision=excluded.revision
+               WHERE brain_graph_edge_identity.revision_number=?
+               AND brain_graph_edge_identity.event_id=?
+               AND brain_graph_edge_identity.state<>'null' RETURNING edge_id""",
+            (str(edge_id), revision["revision_number"], str(event_id), _json_dumps(current),
+             revision["revision"], revision["previous_revision_number"], revision["previous_event_id"]),
+        ).fetchall()
+        if len(rows) != 1:
+            raise ValueError("graph identity head changed before commit")
+
     def graph_edge_revision(self, edge_id: UUID) -> dict | None:
-        row = self.db.fetchone("SELECT * FROM graph_edges WHERE id=?", (str(edge_id),))
-        if row is None:
+        with self.db._lock:
+            conn = self.db.connection
+            conn.execute("BEGIN")
+            try:
+                head = self._graph_head(self.db, edge_id, self.event_store.read_all())
+                conn.commit()
+            except BaseException:
+                conn.rollback()
+                raise
+        if head["current"] is None and not head["retired"]:
             return None
-        state = self._graph_state(row)
-        return {"current": state, "revision": self._graph_digest(state),
-                "knowledge_status": "not_independently_verified"}
+        return {**head, "knowledge_status": "not_independently_verified"}
 
     def assert_graph_edge(self, edge: Edge, *, operation_id: UUID,
                           expected_revision: str | None = None,
@@ -510,10 +609,11 @@ class TursoBrainStore(InMemoryBrainStore):
                     raise ValueError("graph operation receipt requires reconciliation")
                 return result
 
-            row = self.db.fetchone("SELECT * FROM graph_edges WHERE id=?", (str(edge.id),))
-            previous = self._graph_state(row) if row is not None else None
-            prior_revision = self._graph_digest(previous) if previous is not None else None
-            if expected_revision != prior_revision:
+            head = self._graph_head(self.db, edge.id, self.event_store.read_all())
+            if head["retired"]:
+                raise ValueError("retired graph identity cannot be reused")
+            previous = head["current"]
+            if expected_revision != head["revision"]:
                 raise ValueError("stale graph revision; obtain current state before mutation")
             if previous is not None and (previous["source"], previous["target"], previous["relation"]) != (
                     str(edge.source), str(edge.target), edge.relation):
@@ -539,12 +639,13 @@ class TursoBrainStore(InMemoryBrainStore):
             result = {"contract": request["contract"], "operation_id": str(operation_id),
                       "event_id": str(event_id), "request_sha256": fingerprint,
                       "actor_scope": _actor_scope, "knowledge_status": "operator_assertion_unverified",
-                      "reason": reason, "previous": previous, "previous_revision": prior_revision,
-                      "current": current, "revision": self._graph_digest(current), "nodes": nodes,
+                      "reason": reason, "previous": previous,
+                      "current": current, **self._next_graph_revision(edge.id, head, current), "nodes": nodes,
                       "historical_provenance": "observed_prior_state_not_certified" if previous else "new_assertion"}
             event = BrainEvent("graph.edge_asserted.v1", "edge", edge.id, result,
                                id=event_id, correlation_id=operation_id)
             self._insert_canonical_event(conn, event)
+            self._advance_graph_head(conn, edge.id, event_id, current, result)
             conn.execute(
                 """INSERT INTO brain_graph_operations(operation_id,request_sha256,event_id,result,committed_at)
                    VALUES (?,?,?,?,?)""",
