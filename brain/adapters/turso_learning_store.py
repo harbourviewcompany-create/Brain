@@ -37,33 +37,46 @@ class TursoPredictionStore:
                 _json_dumps(dict(prediction.metadata)),
             )
 
+    @staticmethod
+    def _guard_prediction_writer(conn, reservation: tuple[str, int] | None = None) -> None:
+        """Serialize permission with owner acquisition inside the write transaction."""
+        if reservation is None:
+            rows = conn.execute(
+                """UPDATE brain_cognition_owner SET generation=generation
+                   WHERE singleton=1 AND owner IS NULL
+                   AND NOT EXISTS (SELECT 1 FROM brain_sensory_inbox
+                                   WHERE status IN ('processing','failed'))
+                   RETURNING generation"""
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """UPDATE brain_cognition_owner SET generation=generation
+                   WHERE singleton=1 AND owner=? AND generation=?
+                   AND NOT EXISTS (SELECT 1 FROM brain_sensory_inbox
+                                   WHERE status IN ('processing','failed'))
+                   RETURNING generation""", reservation,
+            ).fetchall()
+        if len(rows) != 1:
+            raise ValueError("prediction write blocked by cognitive ownership")
+
     def save(self, prediction: Prediction) -> None:
+        """Legacy entry point permits only an exact no-op, never an unaudited mutation."""
         with self.db._lock:
             conn = self.db.connection
             conn.execute("BEGIN")
             try:
-                self._save(conn, prediction)
+                self._guard_prediction_writer(conn)
+                row = conn.execute(
+                    """SELECT id,statement,expected_value,confidence,horizon_seconds,belief_id,action_id,
+                       edge_ids,source_keys,status,created_at,resolve_by,resolved_at,metadata
+                       FROM predictions WHERE id=?""", (str(prediction.id),),
+                ).fetchone()
+                if row is None or tuple(row) != self._values(prediction):
+                    raise ValueError("prediction mutation requires an audited lifecycle operation")
                 conn.commit()
             except BaseException:
                 conn.rollback()
                 raise
-
-    def _save(self, conn, prediction: Prediction) -> None:
-        conn.execute(
-            """
-            INSERT INTO predictions(
-                id,statement,expected_value,confidence,horizon_seconds,belief_id,action_id,
-                edge_ids,source_keys,status,created_at,resolve_by,resolved_at,metadata
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-            ON CONFLICT(id) DO UPDATE SET statement=excluded.statement,
-                expected_value=excluded.expected_value,confidence=excluded.confidence,
-                horizon_seconds=excluded.horizon_seconds,belief_id=excluded.belief_id,
-                action_id=excluded.action_id,edge_ids=excluded.edge_ids,
-                source_keys=excluded.source_keys,status=excluded.status,
-                resolve_by=excluded.resolve_by,resolved_at=excluded.resolved_at,
-                metadata=excluded.metadata
-            """, self._values(prediction),
-        )
 
     def record_outcome_atomic(self, service, outcome: Outcome, **kwargs) -> LearningResult:
         """Commit one outcome, projections, audit events and receipt together.
@@ -236,7 +249,8 @@ class TursoPredictionStore:
                 engine._recent_errors.append(error)
         return len(rows) + 1, config
 
-    def create_with_event(self, prediction: Prediction, event_store, payload: dict) -> None:
+    def create_with_event(self, prediction: Prediction, event_store, payload: dict,
+                          *, reservation: tuple[str, int] | None = None) -> None:
         """Atomic creation; never overwrite an existing prediction.
 
         Identical open creations can be acknowledged after a lost response.
@@ -254,6 +268,7 @@ class TursoPredictionStore:
             conn = self.db.connection
             conn.execute("BEGIN")
             try:
+                self._guard_prediction_writer(conn, reservation)
                 inserted = conn.execute(
                     """INSERT INTO predictions(
                        id,statement,expected_value,confidence,horizon_seconds,belief_id,action_id,
@@ -320,6 +335,7 @@ class TursoPredictionStore:
             conn = self.db.connection
             conn.execute("BEGIN")
             try:
+                self._guard_prediction_writer(conn)
                 changed = conn.execute(
                     """UPDATE predictions SET status='expired',resolved_at=?
                        WHERE id IS ? AND statement IS ? AND expected_value IS ? AND confidence IS ?

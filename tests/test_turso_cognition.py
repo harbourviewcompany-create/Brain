@@ -1056,3 +1056,87 @@ def test_learning_retry_reconciles_archived_evidence_and_rejects_tampered_receip
         svc.record_outcome(outcome)
     assert svc.event_store.read_all() == before
     db.close()
+
+
+def test_prediction_creation_requires_exact_active_owner(tmp_path):
+    from datetime import timedelta
+    from brain.adapters.turso_learning_store import TursoPredictionStore
+    from brain.learning import LearningService
+    from brain.prediction import Prediction
+    path = str(tmp_path / "prediction-owner.sqlite")
+    a, b = TursoDatabase(path), TursoDatabase(path)
+    inbox = TursoSensoryInbox(a)
+    old = inbox.acquire_execution()
+    inbox.release_execution(old)
+    owner = inbox.acquire_execution()
+    svc = LearningService(TursoEventStore(b), predictions=TursoPredictionStore(b))
+    pred = Prediction("owned forecast", .5, .6, timedelta(hours=1))
+    for token in (None, old, (str(uuid4()), owner[1])):
+        with pytest.raises(ValueError, match="ownership"):
+            svc.create_prediction(pred, reservation=token)
+    assert svc.predictions.get(pred.id) is None
+    assert svc.event_store.read_all() == []
+    svc.create_prediction(pred, reservation=owner)
+    assert svc.predictions.get(pred.id) == pred
+    assert svc.event_store.count_by_type(["prediction.created"]) == {"prediction.created": 1}
+    inbox.release_execution(owner)
+    with pytest.raises(ValueError, match="ownership"):
+        svc.create_prediction(pred, reservation=owner)
+    svc.create_prediction(pred)
+    a.close()
+    b.close()
+
+
+def test_prediction_expiration_cannot_bypass_owner(tmp_path):
+    from brain.prediction import PredictionStatus
+    db = TursoDatabase(str(tmp_path / "expiration-owner.sqlite"))
+    svc, edge, pred, outcome = _learning_fixture(db)
+    inbox = TursoSensoryInbox(db)
+    owner = inbox.acquire_execution()
+    before = svc.event_store.read_all()
+    with pytest.raises(ValueError, match="ownership"):
+        svc.expire_due_predictions(now=pred.resolve_by)
+    assert svc.predictions.get(pred.id).status is PredictionStatus.OPEN
+    assert svc.event_store.read_all() == before
+    inbox.release_execution(owner)
+    assert len(svc.expire_due_predictions(now=pred.resolve_by)) == 1
+    db.close()
+
+
+def test_direct_prediction_save_cannot_reopen_or_create_unaudited_record(tmp_path):
+    from dataclasses import replace
+    from brain.prediction import PredictionStatus
+    db = TursoDatabase(str(tmp_path / "prediction-direct.sqlite"))
+    svc, edge, pred, outcome = _learning_fixture(db)
+    svc.predictions.save(pred)
+    for changed in (replace(pred, id=uuid4()), replace(pred, statement="changed"),
+                    replace(pred, status=PredictionStatus.RESOLVED)):
+        with pytest.raises(ValueError, match="audited lifecycle"):
+            svc.predictions.save(changed)
+    assert svc.predictions.get(pred.id) == pred
+    svc.expire_due_predictions(now=pred.resolve_by)
+    before = svc.event_store.read_all()
+    with pytest.raises(ValueError, match="audited lifecycle"):
+        svc.predictions.save(pred)
+    assert svc.predictions.get(pred.id).status is PredictionStatus.EXPIRED
+    assert svc.event_store.read_all() == before
+    db.close()
+
+
+def test_owned_heartbeat_still_emits_canonical_predictions(tmp_path):
+    from brain.adapters.turso_learning_store import TursoPredictionStore
+    from brain.heartbeat import HeartbeatService
+    from brain.learning import LearningService
+    db = TursoDatabase(str(tmp_path / "owned-prediction-heartbeat.sqlite"))
+    events = TursoEventStore(db)
+    svc = LearningService(events, predictions=TursoPredictionStore(db))
+    inbox = TursoSensoryInbox(db)
+    heartbeat = HeartbeatService(event_store=events, learning=svc, inbox=inbox, auto_predict=True)
+    inbox.enqueue(source_key="fixture", content="report", claim="claim")
+    result = heartbeat.tick()
+    assert result["processed_this_call"] == 1
+    assert not inbox.execution_status()["held"]
+    predictions = svc.predictions.list_open()
+    assert predictions
+    assert events.count_by_type(["prediction.created"])["prediction.created"] == len(predictions)
+    db.close()

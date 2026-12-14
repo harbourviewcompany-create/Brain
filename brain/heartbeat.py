@@ -304,7 +304,10 @@ class HeartbeatService:
             source_keys=["endogenous"],
         )
         try:
-            return self.learning.create_prediction(pred)
+            reservation = self._runner.execution_reservation
+            if reservation is None:
+                return self.learning.create_prediction(pred)
+            return self.learning.create_prediction(pred, reservation=reservation)
         except Exception:
             return None
 
