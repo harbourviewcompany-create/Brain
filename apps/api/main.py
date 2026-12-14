@@ -763,6 +763,27 @@ def enqueue_signal(body: PerceiveRequest):
     }
 
 
+@app.post("/signals/keyed")
+def enqueue_keyed_signal(body: PerceiveRequest):
+    """Versioned-by-path, fail closed on runtimes without keyed acceptance."""
+    if body.idempotency_key is None:
+        raise HTTPException(status_code=422, detail="signal_idempotency_key_required")
+    response = enqueue_signal(body)
+    return {"id": response["id"], "status": response["status"],
+            "idempotency_key": str(body.idempotency_key), "contract": "durable-signal-v1"}
+
+
+@app.get("/signals/keyed/{key}")
+def get_keyed_signal(key: UUID):
+    lookup = getattr(heartbeat.inbox, "keyed_receipt", None)
+    if not callable(lookup):
+        raise HTTPException(status_code=503, detail="durable_signal_idempotency_unavailable")
+    receipt = lookup(key)
+    if receipt is None:
+        raise HTTPException(status_code=404, detail="keyed_signal_not_found")
+    return {**receipt, "idempotency_key": str(key), "contract": "durable-signal-v1"}
+
+
 @app.post("/tick")
 def run_heartbeat_tick(body: TickRequest | None = None):
     max_items = body.max_items if body is not None else 1

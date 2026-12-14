@@ -47,7 +47,8 @@
     "docs/control/module-build-ready-traceability.zero-cost.md",
     "AGENTS.md",
     "docs/control/BRAIN_15_ENGINEERING_STANDARD.md",
-    "docs/control/MASTER_ENGINEERING_REGISTER.md"
+    "docs/control/MASTER_ENGINEERING_REGISTER.md",
+    "docs/control/BRAIN_16_ENGINEERING_STANDARD.md"
   ],
   "required_templates": [
     ".github/pull_request_template.md",
@@ -180,9 +181,10 @@
   ],
   "engineering_standard": {
     "entrypoint": "AGENTS.md",
-    "standard": "docs/control/BRAIN_15_ENGINEERING_STANDARD.md",
+    "standard": "docs/control/BRAIN_16_ENGINEERING_STANDARD.md",
     "register": "docs/control/MASTER_ENGINEERING_REGISTER.md",
     "production_release": "HOLD",
-    "validation_boundary": "static presence and required references only; exact-head CI and operational evidence required separately"
+    "validation_boundary": "static presence and required references only; exact-head CI and operational evidence required separately",
+    "predecessor": "docs/control/BRAIN_15_ENGINEERING_STANDARD.md"
   }
 }

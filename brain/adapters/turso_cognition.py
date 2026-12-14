@@ -409,6 +409,19 @@ class TursoSensoryInbox:
                 (self._now(), error[:4000], str(item["id"]), int(item["attempts"])),
             )
 
+    def keyed_receipt(self, key: UUID) -> dict[str, str] | None:
+        # Exact-key lookup, no stimulus contents and no cognitive mutation.
+        row = self.db.fetchone(
+            """SELECT k.inbox_id,i.status FROM brain_signal_idempotency k
+               LEFT JOIN brain_sensory_inbox i ON i.id=k.inbox_id
+               WHERE k.idempotency_key=?""", (str(key),),
+        )
+        if row is None:
+            return None
+        if row["status"] not in {"pending", "processing", "completed", "failed"}:
+            raise SensoryClaimConflict("invalid durable receipt mapping")
+        return {"id": str(row["inbox_id"]), "status": str(row["status"])}
+
     def get_cycle(self, inbox_id: UUID) -> dict[str, Any] | None:
         row = self.db.fetchone(
             "SELECT * FROM brain_cognitive_cycle_journal WHERE inbox_id=?", (str(inbox_id),),
