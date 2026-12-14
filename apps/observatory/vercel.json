@@ -5,10 +5,7 @@
   "outputDirectory": ".next",
   "git": {
     "deploymentEnabled": {
-      "**": false,
-      "main": true,
-      "preview/*": true
+      "**": false
     }
-  },
-  "ignoreCommand": "bash ../../scripts/vercel-ignore-build.sh"
+  }
 }
