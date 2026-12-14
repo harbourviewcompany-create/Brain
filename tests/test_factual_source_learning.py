@@ -149,3 +149,66 @@ def test_experience_improves_unseen_synthetic_claims():
                 assert candidate["accuracy"] >= old["accuracy"] - 0.02
             else:
                 assert candidate["accuracy"] > old["accuracy"]
+
+
+def _external_benchmark_fixture():
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from tools.verify_cognitive_checkpoint import digest, encode
+
+    key = Ed25519PrivateKey.generate()
+    claims = [{"claim_id": str(i), "claim_sha256": digest({"claim": i}),
+               "probability": p, "baseline_probability": .5,
+               "forecast_at": "2026-01-01T00:00:00+00:00", "evidence_origins": ["forecast-source"]}
+              for i, p in enumerate([.9, .2, .8])]
+    forecasts = {"format": "brain-binary-forecasts-v1", "dataset_id": "synthetic-fixture",
+                 "producer_id": "brain", "declared_training_claim_ids": ["train"], "claims": claims}
+    labels = {"format": "brain-external-adjudications-v1", "dataset_id": "synthetic-fixture",
+              "verifier_id": "fixture-adjudicator", "forecast_sha256": digest(forecasts),
+              "claims": [{"claim_id": row["claim_id"], "claim_sha256": row["claim_sha256"],
+                          "status": "resolved", "truth": y, "origin_id": "fixture-reference",
+                          "evidence_ref": "fixture/answer/" + row["claim_id"],
+                          "adjudicated_at": "2026-01-02T00:00:00+00:00"}
+                         for row, y in zip(claims[:2], [True, False], strict=True)]}
+    return key, forecasts, labels, lambda: {"manifest": labels, "signature": key.sign(encode(labels)).hex()}
+
+
+def test_external_benchmark_scores_frozen_forecasts_and_reports_missing_truth():
+    from tools.evaluate_external_factual_accuracy import evaluate
+    from tools.verify_cognitive_checkpoint import digest
+    key, forecasts, labels, signed = _external_benchmark_fixture()
+    result = evaluate(forecasts, signed(), key.public_key(),
+                      expected_forecasts_sha256=digest(forecasts), expected_truth_sha256=digest(labels))
+    assert result["coverage"] == pytest.approx(2 / 3)
+    assert result["unresolved_claim_ids"] == ["2"]
+    assert result["candidate"]["brier_loss"] == pytest.approx(.025)
+    assert result["baseline"]["brier_loss"] == pytest.approx(.25)
+    assert result["candidate"]["decision_accuracy"] == 1
+    assert not result["external_factual_accuracy_certified"]
+
+
+@pytest.mark.parametrize("damage", ["forecast_anchor", "truth_anchor", "same_origin", "training_overlap", "time", "claim_hash"])
+def test_external_benchmark_rejects_invalid_evidence_contract(damage):
+    from tools.evaluate_external_factual_accuracy import evaluate
+    from tools.verify_cognitive_checkpoint import digest
+    key, forecasts, labels, signed = _external_benchmark_fixture()
+    expected_forecast = digest(forecasts)
+    expected_truth = digest(labels)
+    if damage == "forecast_anchor":
+        forecasts["claims"][0]["probability"] = .1
+    elif damage == "truth_anchor":
+        labels["claims"][0]["truth"] = False
+    else:
+        if damage == "same_origin":
+            labels["claims"][0]["origin_id"] = "forecast-source"
+        elif damage == "training_overlap":
+            forecasts["declared_training_claim_ids"] = ["0"]
+        elif damage == "time":
+            labels["claims"][0]["adjudicated_at"] = forecasts["claims"][0]["forecast_at"]
+        else:
+            labels["claims"][0]["claim_sha256"] = digest("wrong")
+        expected_forecast = digest(forecasts)
+        labels["forecast_sha256"] = expected_forecast
+        expected_truth = digest(labels)
+    with pytest.raises(ValueError):
+        evaluate(forecasts, signed(), key.public_key(),
+                 expected_forecasts_sha256=expected_forecast, expected_truth_sha256=expected_truth)
