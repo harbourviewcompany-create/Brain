@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+from copy import deepcopy
+from dataclasses import asdict
 from datetime import timedelta
+from hashlib import sha256
 from uuid import NAMESPACE_URL, UUID, uuid5
 
-from ..attribution import LearningResult
-from ..domain import Edge, utcnow
+from ..attribution import AttributionRecord, LearningResult
+from ..domain import Edge, Outcome, RewireEvent, RewireOperation, utcnow
 from ..events import BrainEvent
-from ..prediction import Prediction, PredictionStatus
+from ..prediction import Prediction, PredictionResolution, PredictionStatus
 from .turso import TursoDatabase, TursoEventStore, _dt, _iso, _json_dumps, _json_loads, _uuid
 
 
@@ -34,7 +37,18 @@ class TursoPredictionStore:
             )
 
     def save(self, prediction: Prediction) -> None:
-        self.db.execute(
+        with self.db._lock:
+            conn = self.db.connection
+            conn.execute("BEGIN")
+            try:
+                self._save(conn, prediction)
+                conn.commit()
+            except BaseException:
+                conn.rollback()
+                raise
+
+    def _save(self, conn, prediction: Prediction) -> None:
+        conn.execute(
             """
             INSERT INTO predictions(
                 id,statement,expected_value,confidence,horizon_seconds,belief_id,action_id,
@@ -49,7 +63,96 @@ class TursoPredictionStore:
                 metadata=excluded.metadata
             """, self._values(prediction),
         )
-        self.db.commit()
+
+    def record_outcome_atomic(self, service, outcome: Outcome, **kwargs) -> LearningResult:
+        """Commit one outcome, projections, audit events and receipt together.
+
+        Only the existing Turso composition is supported; never fall back to
+        split transactions when a mixed persistence topology is supplied.
+        """
+        if not isinstance(service.event_store, TursoEventStore) or service.event_store.db is not self.db:
+            raise ValueError("learning ledger must share a database")
+        for store, expected in ((service.edges, TursoEdgeStore),
+                                (service.attributions, TursoAttributionStore),
+                                (service.sources, TursoSourceStore)):
+            if store is not None and (not isinstance(store, expected) or store.db is not self.db):
+                raise ValueError("learning stores must share a database")
+        request = asdict(outcome)
+        # The submission timestamp is server-assigned, not retry identity.
+        request.pop("created_at")
+        fingerprint = sha256(_json_dumps({"version": 1, "outcome": request, "options": kwargs}).encode()).hexdigest()
+        with self.db._lock:
+            conn = self.db.connection
+            conn.execute("BEGIN")
+            try:
+                # Acquire the database writer boundary before reading any state.
+                # Do not borrow a concurrent heartbeat's owner token.
+                gate = conn.execute(
+                    """UPDATE brain_cognition_owner SET generation=generation
+                       WHERE singleton=1 AND owner IS NULL
+                       AND NOT EXISTS (SELECT 1 FROM brain_sensory_inbox
+                                       WHERE status IN ('processing','failed'))
+                       RETURNING generation"""
+                ).fetchall()
+                if not gate:
+                    raise ValueError("learning blocked by unresolved cognitive ownership")
+                receipt = self.db.fetchone(
+                    "SELECT request_sha256,result FROM brain_learning_receipts WHERE outcome_id=?",
+                    (str(outcome.id),),
+                )
+                if receipt is not None:
+                    if receipt["request_sha256"] != fingerprint:
+                        raise ValueError("learning outcome identity conflicts with committed receipt")
+                    result = _decode_learning_result(receipt["result"])
+                    conn.commit()
+                    return result
+                # Legacy outcomes lack a receipt. Do not infer a safe retry.
+                if (self.db.fetchone("SELECT id FROM attribution_records WHERE outcome_id=?", (str(outcome.id),))
+                        or any(e.event_type == "outcome.recorded" and e.aggregate_id == outcome.id
+                               for e in service.event_store.read_all())):
+                    raise ValueError("historical outcome requires reconciliation")
+                # Work on a private engine so a failed write cannot advance
+                # the caller's process-local adaptation history.
+                engine = deepcopy(service.attribution_engine)
+                result = service._compute_outcome(outcome, engine=engine, **kwargs)
+                if result.resolution is not None:
+                    prediction = result.resolution.prediction
+                    changed = conn.execute(
+                        """UPDATE predictions SET status='resolved',resolved_at=?
+                           WHERE id=? AND status='open' RETURNING id""",
+                        (_iso(prediction.resolved_at), str(prediction.id)),
+                    ).fetchall()
+                    if len(changed) != 1:
+                        raise ValueError("prediction resolution conflicts with current state")
+                if service.edges is not None:
+                    for edge in result.updated_edges:
+                        service.edges._upsert_edge(conn, edge)
+                    for edge_id in result.pruned_edge_ids:
+                        service.edges._delete_edge(conn, edge_id)
+                if service.attributions is not None:
+                    service.attributions._save_attribution(conn, result)
+                if service.sources is not None:
+                    for key, delta in result.attribution.source_deltas.items():
+                        service.sources._apply_utility_delta(conn, key, delta)
+                event_ids = []
+                def emit(event):
+                    self._insert_event(conn, event)
+                    event_ids.append(str(event.id))
+                service._emit_learning_events(outcome, result, append=emit)
+                conn.execute(
+                    """INSERT INTO brain_learning_receipts(outcome_id,request_sha256,result,event_ids,committed_at)
+                       VALUES (?,?,?,?,?)""",
+                    (str(outcome.id), fingerprint, _encode_learning_result(result),
+                     _json_dumps(event_ids), _iso(utcnow())),
+                )
+                conn.commit()
+                # This is process-local continuity only; durable adaptation
+                # reconstruction is a separate work package.
+                service.attribution_engine._recent_errors = engine._recent_errors
+                return result
+            except BaseException:
+                conn.rollback()
+                raise
 
     def create_with_event(self, prediction: Prediction, event_store, payload: dict) -> None:
         """Atomic creation; never overwrite an existing prediction.
@@ -211,8 +314,19 @@ class TursoEdgeStore:
         return [self._row_to_edge(row) for row in rows]
 
     def upsert_edge(self, edge: Edge) -> None:
+        with self.db._lock:
+            conn = self.db.connection
+            conn.execute("BEGIN")
+            try:
+                self._upsert_edge(conn, edge)
+                conn.commit()
+            except BaseException:
+                conn.rollback()
+                raise
+
+    def _upsert_edge(self, conn, edge: Edge) -> None:
         updated_at = edge.updated_at or utcnow()
-        self.db.execute(
+        conn.execute(
             """
             INSERT INTO graph_edges(id,source_id,target_id,relation,weight,confidence,evidence_ids,updated_at)
             VALUES (?,?,?,?,?,?,?,?)
@@ -231,11 +345,20 @@ class TursoEdgeStore:
                 _iso(updated_at),
             ),
         )
-        self.db.commit()
 
     def delete_edge(self, edge_id: UUID) -> None:
-        self.db.execute("DELETE FROM graph_edges WHERE id=?", (str(edge_id),))
-        self.db.commit()
+        with self.db._lock:
+            conn = self.db.connection
+            conn.execute("BEGIN")
+            try:
+                self._delete_edge(conn, edge_id)
+                conn.commit()
+            except BaseException:
+                conn.rollback()
+                raise
+
+    def _delete_edge(self, conn, edge_id: UUID) -> None:
+        conn.execute("DELETE FROM graph_edges WHERE id=?", (str(edge_id),))
 
 
 class TursoAttributionStore:
@@ -243,8 +366,19 @@ class TursoAttributionStore:
         self.db = db
 
     def save_attribution(self, result: LearningResult) -> None:
+        with self.db._lock:
+            conn = self.db.connection
+            conn.execute("BEGIN")
+            try:
+                self._save_attribution(conn, result)
+                conn.commit()
+            except BaseException:
+                conn.rollback()
+                raise
+
+    def _save_attribution(self, conn, result: LearningResult) -> None:
         attr = result.attribution
-        self.db.execute(
+        conn.execute(
             """
             INSERT OR IGNORE INTO attribution_records(
                 id,outcome_id,prediction_id,edge_ids,source_keys,reward_score,
@@ -265,7 +399,6 @@ class TursoAttributionStore:
                 _iso(attr.created_at),
             ),
         )
-        self.db.commit()
 
 
 class TursoSourceStore:
@@ -273,9 +406,76 @@ class TursoSourceStore:
         self.db = db
 
     def apply_utility_delta(self, source_key: str, delta: float) -> None:
+        with self.db._lock:
+            conn = self.db.connection
+            conn.execute("BEGIN")
+            try:
+                self._apply_utility_delta(conn, source_key, delta)
+                conn.commit()
+            except BaseException:
+                conn.rollback()
+                raise
+
+    def _apply_utility_delta(self, conn, source_key: str, delta: float) -> None:
         # Atomic relative update; factual authority is not commercial reward.
-        self.db.execute(
+        conn.execute(
             "UPDATE sources SET historical_utility=max(0.0,min(1.0,historical_utility+?)) WHERE key=?",
             (delta * 0.5, source_key),
         )
-        self.db.commit()
+
+
+def _encode_learning_result(result: LearningResult) -> str:
+    data = asdict(result)
+    if data["resolution"] is not None:
+        prediction = data["resolution"]["prediction"]
+        prediction["horizon"] = prediction["horizon"].total_seconds()
+    return _json_dumps(data)
+
+
+def _decode_learning_result(raw: str) -> LearningResult:
+    """Rebuild the original committed result, not today's mutable projections."""
+    data = _json_loads(raw, None)
+    if not isinstance(data, dict):
+        raise ValueError("invalid committed learning receipt")
+
+    def ids(values):
+        return [UUID(value) for value in values]
+
+    attr = data["attribution"]
+    for key in ("id", "outcome_id", "prediction_id"):
+        attr[key] = _uuid(attr[key])
+    attr["edge_ids"] = ids(attr["edge_ids"])
+    attr["created_at"] = _dt(attr["created_at"])
+    resolution = data["resolution"]
+    if resolution is not None:
+        pred = resolution["prediction"]
+        for key in ("id", "belief_id", "action_id"):
+            pred[key] = _uuid(pred[key])
+        pred["edge_ids"] = ids(pred["edge_ids"])
+        pred["status"] = PredictionStatus(pred["status"])
+        pred["horizon"] = timedelta(seconds=pred["horizon"])
+        for key in ("created_at", "resolve_by", "resolved_at"):
+            pred[key] = _dt(pred[key]) if pred[key] is not None else None
+        out = resolution["outcome"]
+        for key in ("id", "action_id", "prediction_id"):
+            out[key] = _uuid(out[key])
+        out["edge_ids"] = ids(out["edge_ids"])
+        out["created_at"] = _dt(out["created_at"])
+        resolution = PredictionResolution(**{**resolution, "prediction": Prediction(**pred), "outcome": Outcome(**out)})
+    edges = []
+    for edge in data["updated_edges"]:
+        for key in ("id", "source", "target"):
+            edge[key] = UUID(edge[key])
+        edge["evidence_ids"] = set(ids(edge["evidence_ids"]))
+        edge["updated_at"] = _dt(edge["updated_at"])
+        edges.append(Edge(**edge))
+    rewires = []
+    for rewire in data["rewire_events"]:
+        rewire["id"] = UUID(rewire["id"])
+        rewire["target_id"] = UUID(rewire["target_id"])
+        rewire["operation"] = RewireOperation(rewire["operation"])
+        rewire["evidence_ids"] = ids(rewire["evidence_ids"])
+        rewire["created_at"] = _dt(rewire["created_at"])
+        rewires.append(RewireEvent(**rewire))
+    return LearningResult(AttributionRecord(**attr), resolution, edges, rewires,
+                          ids(data["pruned_edge_ids"]), data["generalized_edge_ids"])

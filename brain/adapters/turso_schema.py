@@ -140,6 +140,14 @@ CREATE TABLE IF NOT EXISTS attribution_records (
     rationale TEXT NOT NULL DEFAULT '[]',
     created_at TEXT NOT NULL
 );
+-- Permanent learning operation receipt; never delete to permit key reuse.
+CREATE TABLE IF NOT EXISTS brain_learning_receipts (
+    outcome_id TEXT PRIMARY KEY,
+    request_sha256 TEXT NOT NULL,
+    result TEXT NOT NULL,
+    event_ids TEXT NOT NULL,
+    committed_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS sources (
     id TEXT PRIMARY KEY,
     key TEXT UNIQUE,

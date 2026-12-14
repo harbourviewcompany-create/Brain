@@ -811,3 +811,90 @@ def test_expiration_compare_and_set_excludes_stale_concurrent_snapshot(tmp_path)
     assert eb.count_by_type(["prediction.expired"]) == {"prediction.expired": 1}
     a.close()
     b.close()
+
+
+def _learning_fixture(db):
+    from datetime import timedelta
+    from brain.adapters.turso_learning_store import (
+        TursoAttributionStore, TursoEdgeStore, TursoPredictionStore, TursoSourceStore,
+    )
+    from brain.domain import Edge, Outcome
+    from brain.learning import LearningService
+    from brain.prediction import Prediction
+    events = TursoEventStore(db)
+    edges = TursoEdgeStore(db)
+    service = LearningService(events, predictions=TursoPredictionStore(db), edges=edges,
+                              attributions=TursoAttributionStore(db), sources=TursoSourceStore(db))
+    edge = Edge(uuid4(), uuid4(), "supports")
+    edges.upsert_edge(edge)
+    db.execute("INSERT INTO sources(id,key) VALUES (?,?)", (str(uuid4()), "fixture"))
+    db.commit()
+    pred = Prediction("forecast", .5, .6, timedelta(hours=1), edge_ids=[edge.id], source_keys=["fixture"])
+    service.create_prediction(pred)
+    outcome = Outcome(uuid4(), 1.0, .0, 1.0, prediction_id=pred.id, source_keys=["fixture"])
+    return service, edge, pred, outcome
+
+
+@pytest.mark.parametrize("table", ["attribution_records", "brain_events", "brain_event_type_counts", "brain_learning_receipts"])
+def test_learning_bundle_rolls_back_every_effect(tmp_path, table):
+    from brain.prediction import PredictionStatus
+
+    db = TursoDatabase(str(tmp_path / "learning-fault.sqlite"))
+    svc, edge, pred, outcome = _learning_fixture(db)
+    before = svc.event_store.read_all()
+    errors = list(svc.attribution_engine._recent_errors)
+    db.execute(f"CREATE TRIGGER learning_fault BEFORE INSERT ON {table} "
+               "BEGIN SELECT RAISE(ABORT,'learning fault'); END")
+    db.commit()
+    with pytest.raises(Exception, match="learning fault"):
+        svc.record_outcome(outcome)
+    assert svc.predictions.get(pred.id).status is PredictionStatus.OPEN
+    assert svc.edges.get_edge(edge.id) == edge
+    assert db.fetchone("SELECT historical_utility FROM sources WHERE key='fixture'")["historical_utility"] == .5
+    assert db.fetchone("SELECT count(*) AS n FROM attribution_records")["n"] == 0
+    assert db.fetchone("SELECT count(*) AS n FROM brain_learning_receipts")["n"] == 0
+    assert svc.event_store.read_all() == before
+    assert list(svc.attribution_engine._recent_errors) == errors
+    db.execute("DROP TRIGGER learning_fault")
+    db.commit()
+    assert svc.record_outcome(outcome).resolution is not None
+    db.close()
+
+
+def test_learning_receipt_reconciles_cold_retry_and_conflict(tmp_path):
+    from dataclasses import replace
+    from brain.adapters.turso_learning_store import (
+        TursoAttributionStore, TursoEdgeStore, TursoPredictionStore, TursoSourceStore,
+    )
+    from brain.learning import LearningService
+
+    path = str(tmp_path / "learning-retry.sqlite")
+    db = TursoDatabase(path)
+    svc, edge, pred, outcome = _learning_fixture(db)
+    original = svc.record_outcome(outcome)
+    before = svc.event_store.read_all()
+    weight = svc.edges.get_edge(edge.id).weight
+    db.close()
+    db = TursoDatabase(path)
+    svc = LearningService(TursoEventStore(db), predictions=TursoPredictionStore(db), edges=TursoEdgeStore(db),
+                          attributions=TursoAttributionStore(db), sources=TursoSourceStore(db))
+    assert svc.record_outcome(outcome) == original
+    with pytest.raises(ValueError, match="identity conflicts"):
+        svc.record_outcome(replace(outcome, value_created=.25))
+    assert svc.event_store.read_all() == before
+    assert svc.edges.get_edge(edge.id).weight == weight
+    assert db.fetchone("SELECT count(*) AS n FROM brain_learning_receipts")["n"] == 1
+    db.close()
+
+
+def test_learning_refuses_concurrent_heartbeat_owner(tmp_path):
+    db = TursoDatabase(str(tmp_path / "learning-owner.sqlite"))
+    svc, edge, pred, outcome = _learning_fixture(db)
+    inbox = TursoSensoryInbox(db)
+    owner = inbox.acquire_execution()
+    with pytest.raises(ValueError, match="ownership"):
+        svc.record_outcome(outcome)
+    assert db.fetchone("SELECT count(*) AS n FROM brain_learning_receipts")["n"] == 0
+    inbox.release_execution(owner)
+    assert svc.record_outcome(outcome).resolution is not None
+    db.close()

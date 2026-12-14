@@ -414,6 +414,7 @@ class UpsertEdgeRequest(BaseModel):
 
 
 class RecordOutcomeRequest(BaseModel):
+    outcome_id: UUID | None = None
     action_id: str
     value_created: float
     operator_time_cost: float = 0.0
@@ -906,7 +907,10 @@ def get_prediction(prediction_id: str):
 
 @app.post("/outcomes")
 def record_outcome(body: RecordOutcomeRequest):
+    if body.outcome_id is not None and not callable(getattr(learning.predictions, "record_outcome_atomic", None)):
+        raise HTTPException(status_code=409, detail="durable_outcome_identity_unsupported")
     outcome = Outcome(
+        id=body.outcome_id or uuid4(),
         action_id=UUID(body.action_id),
         value_created=body.value_created,
         operator_time_cost=body.operator_time_cost,
