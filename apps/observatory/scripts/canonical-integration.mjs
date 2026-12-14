@@ -97,7 +97,7 @@ async function read(route,cookie) {
 }
 const signalKey = "b4e1e240-6738-4be7-8974-c05a533d2d21";
 async function command(cookie, requestOrigin=origin, claim="Synthetic durable signal") {
-  return response("/api/brain/signals",{method:"POST",headers:{cookie,origin:requestOrigin,"content-type":"application/json"},
+  return response("/api/brain/signals/keyed",{method:"POST",headers:{cookie,origin:requestOrigin,"content-type":"application/json"},
     body:JSON.stringify({content:"Synthetic canonical integration",claim,source_key:"operator",process_now:false,idempotency_key:signalKey})});
 }
 try {
@@ -118,7 +118,7 @@ try {
   mkdirSync(compiled);
   execFileSync(process.execPath,["node_modules/typescript/bin/tsc","src/lib/operator-foundation.ts","--outDir",compiled,"--module","esnext","--target","es2022","--moduleResolution","bundler","--strict"],{stdio:"inherit",env:safeEnv});
   renameSync(path.join(compiled,"operator-foundation.js"),path.join(compiled,"operator-foundation.mjs"));
-  const {SURFACES,decodeObservation,decodeReceipt}=await import(pathToFileURL(path.join(compiled,"operator-foundation.mjs")).href);
+  const {SURFACES,decodeObservation,decodeReceipt,decodeKeyedReceipt}=await import(pathToFileURL(path.join(compiled,"operator-foundation.mjs")).href);
   backend=startPython(); await waitBackend(backend);
   frontend=startNext(); await waitFor(browserBase+"/login",frontend);
   assert.equal((await response("/api/brain/beliefs")).status,401);
@@ -142,8 +142,12 @@ try {
   assert.equal(denied.status,403);
   const accepted=await command(cookie);
   assert.equal(accepted.status,200);
-  const receipt=decodeReceipt(await accepted.json());
+  const receipt=decodeKeyedReceipt(await accepted.json(),signalKey);
   assert.equal(receipt.status,"pending");
+  assert.equal((await response("/api/brain/signals/keyed/"+signalKey)).status,401);
+  assert.deepEqual(decodeKeyedReceipt(await read("signals/keyed/"+signalKey,cookie),signalKey),receipt);
+  const missing=await response("/api/brain/signals/keyed/00000000-0000-4000-8000-000000000001",{headers:{cookie}});
+  assert.equal(missing.status,404);
   const replay=await command(cookie);
   assert.equal(replay.status,200);
   assert.deepEqual(decodeReceipt(await replay.json()),receipt,"retry must return original receipt");
@@ -162,6 +166,7 @@ try {
   await stop(backend); backend=startPython(); await waitBackend(backend);
   const restarted=await read("signals",cookie);
   const restartedRunner=await read("runner/status",cookie);
+  assert.deepEqual(decodeKeyedReceipt(await read("signals/keyed/"+signalKey,cookie),signalKey),receipt);
   const coldReplay=await command(cookie);
   assert.equal(coldReplay.status,200);
   assert.deepEqual(decodeReceipt(await coldReplay.json()),receipt,"cold retry must return original receipt");

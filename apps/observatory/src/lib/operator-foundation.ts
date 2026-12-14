@@ -90,6 +90,12 @@ export function decodeReceipt(payload: unknown): Receipt {
   if (!["accepted", "pending", "queued", "processing", "completed", "failed"].includes(status)) throw new Error("Unknown command status");
   return { id, status };
 }
+export function decodeKeyedReceipt(payload: unknown, key: string): Receipt {
+  const data = object(payload);
+  if (data.contract !== "durable-signal-v1" || data.idempotency_key !== key) throw new Error("Unverified keyed receipt");
+  return decodeReceipt(data);
+}
+export const SIGNAL_KEY_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export class ReadFailure extends Error {
   constructor(public readonly status: number) { super("Observation HTTP " + status); }
 }
