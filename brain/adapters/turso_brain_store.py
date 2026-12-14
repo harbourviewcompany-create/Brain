@@ -2,10 +2,13 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from dataclasses import asdict
+from hashlib import sha256
+import json
+from math import isfinite
 import threading
 import time
 from typing import Any
-from uuid import UUID
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 from ..beliefs import is_internal_evidence, rebuild_fingerprints
 from ..domain import Belief, BeliefState, Edge, Evidence, Node, RewireEvent, RewireOperation
@@ -406,6 +409,123 @@ class TursoBrainStore(InMemoryBrainStore):
         for event in events:
             InMemoryBrainStore.append(self, event)
         return updated
+
+    @staticmethod
+    def _graph_state(row) -> dict:
+        links = json.loads(row["evidence_ids"])
+        if not isinstance(links, list) or len(set(links)) != len(links):
+            raise ValueError("graph evidence links require reconciliation")
+        return {"id": str(UUID(row["id"])), "source": str(UUID(row["source_id"])),
+                "target": str(UUID(row["target_id"])), "relation": row["relation"],
+                "weight": float(row["weight"]), "confidence": float(row["confidence"]),
+                "evidence_ids": sorted(str(UUID(x)) for x in links),
+                "updated_at": _iso(_dt(row["updated_at"]))}
+
+    @staticmethod
+    def _graph_digest(value) -> str:
+        return sha256(json.dumps(value, sort_keys=True, separators=(",", ":"),
+                                 allow_nan=False).encode()).hexdigest()
+
+    def graph_edge_revision(self, edge_id: UUID) -> dict | None:
+        row = self.db.fetchone("SELECT * FROM graph_edges WHERE id=?", (str(edge_id),))
+        if row is None:
+            return None
+        state = self._graph_state(row)
+        return {"current": state, "revision": self._graph_digest(state),
+                "knowledge_status": "not_independently_verified"}
+
+    def assert_graph_edge(self, edge: Edge, *, operation_id: UUID,
+                          expected_revision: str | None = None,
+                          reason: str = "Operator graph assertion") -> dict:
+        """One authorized mutation, with full prior/current state and receipt.
+
+        An authenticated API assertion is not independently adjudicated truth.
+        Existing legacy graph rows are retained as observed prior state, not
+        represented as historically verified. Exact retries return the
+        committed receipt, never overwrite the current projection.
+        """
+        if (not edge.relation.strip() or not reason.strip()
+                or not all(isfinite(v) and 0 <= v <= 1 for v in (edge.weight, edge.confidence))):
+            raise ValueError("invalid graph assertion")
+        requested = sorted(str(x) for x in edge.evidence_ids)
+        request = {"contract": "brain-graph-assertion-v1", "operation_id": str(operation_id),
+                   "id": str(edge.id), "source": str(edge.source), "target": str(edge.target),
+                   "relation": edge.relation, "weight": float(edge.weight),
+                   "confidence": float(edge.confidence), "evidence_ids": requested,
+                   "expected_revision": expected_revision, "reason": reason}
+        fingerprint = self._graph_digest(request)
+        event_id = uuid5(NAMESPACE_URL, f"brain:graph:assertion:v1:{operation_id}")
+        with self._unowned_write() as conn:
+            receipt = self.db.fetchone(
+                "SELECT request_sha256,event_id,result FROM brain_graph_operations WHERE operation_id=?",
+                (str(operation_id),),
+            )
+            if receipt is not None:
+                if receipt["request_sha256"] != fingerprint:
+                    raise ValueError("graph operation identity conflicts with committed receipt")
+                result = json.loads(receipt["result"])
+                matches = [e for e in self.event_store.read_all() if e.id == event_id]
+                identity = self.db.fetchone("SELECT occurred_at FROM brain_event_ids WHERE id=?", (str(event_id),))
+                if (receipt["event_id"] != str(event_id) or len(matches) != 1 or identity is None
+                        or matches[0].event_type != "graph.edge_asserted.v1"
+                        or matches[0].aggregate_type != "edge" or matches[0].aggregate_id != edge.id
+                        or matches[0].correlation_id != operation_id
+                        or _iso(_dt(identity["occurred_at"])) != _iso(matches[0].occurred_at)
+                        or matches[0].payload != result or result.get("request_sha256") != fingerprint):
+                    raise ValueError("graph operation receipt requires reconciliation")
+                return result
+
+            row = self.db.fetchone("SELECT * FROM graph_edges WHERE id=?", (str(edge.id),))
+            previous = self._graph_state(row) if row is not None else None
+            prior_revision = self._graph_digest(previous) if previous is not None else None
+            if expected_revision != prior_revision:
+                raise ValueError("stale graph revision; obtain current state before mutation")
+            if previous is not None and (previous["source"], previous["target"], previous["relation"]) != (
+                    str(edge.source), str(edge.target), edge.relation):
+                raise ValueError("graph relationship identity cannot be reassigned")
+            evidence_ids = sorted(set(requested) | set(previous["evidence_ids"] if previous else []))
+            for key in evidence_ids:
+                if self.db.fetchone("SELECT id FROM evidence WHERE id=?", (key,)) is None:
+                    raise ValueError("graph evidence reference requires reconciliation")
+
+            nodes = []
+            for node_id in sorted({str(edge.source), str(edge.target)}):
+                inserted = conn.execute(
+                    """INSERT INTO graph_nodes(id,kind,node_key,properties) VALUES (?,'entity',?,'{}')
+                       ON CONFLICT(id) DO NOTHING RETURNING id""", (node_id, node_id),
+                ).fetchall()
+                node = self.db.fetchone("SELECT * FROM graph_nodes WHERE id=?", (node_id,))
+                if node is None:
+                    raise ValueError("graph node persistence failed")
+                nodes.append({"id": node_id, "kind": node["kind"], "key": node["node_key"],
+                              "properties": json.loads(node["properties"]), "created": bool(inserted)})
+            conn.execute(
+                """INSERT INTO graph_edges(id,source_id,target_id,relation,weight,confidence,evidence_ids,updated_at)
+                   VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+                   weight=excluded.weight,confidence=excluded.confidence,
+                   evidence_ids=excluded.evidence_ids,updated_at=excluded.updated_at""",
+                (str(edge.id), str(edge.source), str(edge.target), edge.relation, edge.weight,
+                 edge.confidence, _json_dumps(evidence_ids), _iso(edge.updated_at)),
+            )
+            current = self._graph_state(self.db.fetchone("SELECT * FROM graph_edges WHERE id=?", (str(edge.id),)))
+            result = {"contract": request["contract"], "operation_id": str(operation_id),
+                      "event_id": str(event_id), "request_sha256": fingerprint,
+                      "actor_scope": "authenticated_api", "knowledge_status": "operator_assertion_unverified",
+                      "reason": reason, "previous": previous, "previous_revision": prior_revision,
+                      "current": current, "revision": self._graph_digest(current), "nodes": nodes,
+                      "historical_provenance": "observed_prior_state_not_certified" if previous else "new_assertion"}
+            event = BrainEvent("graph.edge_asserted.v1", "edge", edge.id, result,
+                               id=event_id, correlation_id=operation_id)
+            self._insert_canonical_event(conn, event)
+            conn.execute(
+                """INSERT INTO brain_graph_operations(operation_id,request_sha256,event_id,result,committed_at)
+                   VALUES (?,?,?,?,?)""",
+                (str(operation_id), fingerprint, str(event_id), _json_dumps(result), _iso(event.occurred_at)),
+            )
+        # All caches are disposable; force a fresh read rather than publishing
+        # stale receipt state over a newer concurrent commit.
+        self._hydrated_at = None
+        return result
 
     def upsert_node(self, node: Node) -> None:
         self.db.execute(

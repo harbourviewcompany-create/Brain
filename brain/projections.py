@@ -99,6 +99,15 @@ def default_projection_engine() -> ProjectionEngine:
         edge["operation"] = event.payload.get("operation")
         edge["reason"] = event.payload.get("reason")
 
+    def graph_edge_asserted(event: BrainEvent, state: dict) -> None:
+        # Full state for the versioned assertion contract. Older rewire
+        # formats remain partial projections; no inferred historical truth.
+        state.setdefault("edges", {})[str(event.aggregate_id)] = dict(event.payload["current"])
+        for node in event.payload["nodes"]:
+            state.setdefault("graph_nodes", {})[node["id"]] = {
+                key: value for key, value in node.items() if key != "created"
+            }
+
     def prediction_created(event: BrainEvent, state: dict) -> None:
         state.setdefault("predictions", {})[str(event.aggregate_id)] = dict(event.payload)
 
@@ -115,6 +124,7 @@ def default_projection_engine() -> ProjectionEngine:
     engine.register("memory.working_stored", working_stored)
     engine.register("memory.working_evicted", working_evicted)
     engine.register("graph.edge_rewired", edge_rewired)
+    engine.register("graph.edge_asserted.v1", graph_edge_asserted)
     engine.register("prediction.created", prediction_created)
     engine.register("prediction.resolved", prediction_resolved)
     engine.register("learning.attribution_recorded", attribution_recorded)

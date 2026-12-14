@@ -8,7 +8,7 @@ from dataclasses import asdict
 from math import isfinite
 from datetime import timedelta
 from typing import Any
-from uuid import UUID, uuid4
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
@@ -411,6 +411,10 @@ class UpsertEdgeRequest(BaseModel):
     weight: float = Field(default=0.5, ge=0, le=1)
     confidence: float = Field(default=0.5, ge=0, le=1)
     edge_id: str | None = None
+    operation_id: UUID | None = None
+    expected_revision: str | None = None
+    evidence_ids: list[UUID] = Field(default_factory=list)
+    reason: str = Field(default="Operator graph assertion", min_length=1, max_length=1000)
 
 
 class RecordOutcomeRequest(BaseModel):
@@ -858,9 +862,24 @@ def learn(body: LearnRequest):
     }
 
 
+@app.get("/graph/edges/{edge_id}/revision")
+def graph_edge_revision(edge_id: UUID):
+    reader = getattr(runtime.store, "graph_edge_revision", None)
+    if not callable(reader):
+        raise HTTPException(status_code=409, detail="canonical_graph_revision_unsupported")
+    result = reader(edge_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail="edge_not_found")
+    return result
+
+
 @app.post("/edges")
 def upsert_edge(body: UpsertEdgeRequest):
-    edge_id = UUID(body.edge_id) if body.edge_id else uuid4()
+    atomic = getattr(runtime.store, "assert_graph_edge", None)
+    operation_id = body.operation_id or uuid4()
+    edge_id = UUID(body.edge_id) if body.edge_id else (
+        uuid5(NAMESPACE_URL, f"brain:graph:edge:v1:{operation_id}") if body.operation_id else uuid4()
+    )
     edge = Edge(
         source=UUID(body.source_node_id),
         target=UUID(body.target_node_id),
@@ -868,7 +887,20 @@ def upsert_edge(body: UpsertEdgeRequest):
         weight=body.weight,
         confidence=body.confidence,
         id=edge_id,
+        evidence_ids=set(body.evidence_ids),
     )
+    if callable(atomic):
+        if getattr(learning.edges, "db", None) is not runtime.store.db:
+            raise HTTPException(status_code=409, detail="mixed_graph_persistence_topology")
+        try:
+            result = atomic(edge, operation_id=operation_id, expected_revision=body.expected_revision,
+                            reason=body.reason)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return {**result["current"], "operation_id": result["operation_id"],
+                "revision": result["revision"], "knowledge_status": result["knowledge_status"]}
+    if body.operation_id is not None or body.expected_revision is not None or body.evidence_ids:
+        raise HTTPException(status_code=409, detail="canonical_graph_mutation_unsupported")
     runtime.store.upsert_node(Node("entity", str(edge.source), id=edge.source))
     runtime.store.upsert_node(Node("entity", str(edge.target), id=edge.target))
     if learning.edges is not None:

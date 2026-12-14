@@ -563,3 +563,84 @@ def test_direct_learning_rejects_divergent_projection(db):
     assert store.read_all() == before
     assert db.fetchone("SELECT confidence FROM beliefs")["confidence"] == .99
     assert db.fetchone("SELECT count(*) AS n FROM evidence")["n"] == 0
+
+
+@pytest.mark.parametrize("table", ["graph_nodes", "graph_edges", "brain_events", "brain_event_type_counts", "brain_graph_operations"])
+def test_graph_assertion_rolls_back_all_effects(db, table):
+    from brain.domain import Edge
+    store = TursoBrainStore(db=db)
+    edge = Edge(uid(10), uid(20), "supports")
+    db.execute(f"CREATE TRIGGER graph_fault BEFORE INSERT ON {table} "
+               "BEGIN SELECT RAISE(ABORT,'graph fault'); END")
+    db.commit()
+    with pytest.raises(Exception, match="graph fault"):
+        store.assert_graph_edge(edge, operation_id=uid(50))
+    for name in ("graph_nodes", "graph_edges", "brain_event_ids", "brain_graph_operations"):
+        assert db.fetchone(f"SELECT count(*) AS n FROM {name}")["n"] == 0
+    assert store.read_all() == []
+    assert not store.nodes and not store.edges
+
+
+def test_graph_assertion_preserves_existing_node_and_evidence(db):
+    from brain.domain import Edge, Evidence, Node
+    from brain.projections import default_projection_engine
+    store = TursoBrainStore(db=db)
+    node = Node("institution", "established", {"country": "CA"}, id=uid(10))
+    store.upsert_node(node)
+    evidence = Evidence("report", "source", .7)
+    store.save(evidence)
+    edge = Edge(node.id, uid(20), "supports", evidence_ids={evidence.id})
+    result = store.assert_graph_edge(edge, operation_id=uid(50))
+    assert result["knowledge_status"] == "operator_assertion_unverified"
+    assert result["current"]["evidence_ids"] == [str(evidence.id)]
+    store.hydrate()
+    assert store.nodes[node.id] == node
+    replay = default_projection_engine().replay(store.read_all())
+    assert replay["edges"][str(edge.id)] == result["current"]
+    assert replay["graph_nodes"][str(node.id)]["properties"] == node.properties
+
+
+def test_graph_receipt_archive_retry_and_stale_revision(db, tmp_path):
+    from dataclasses import replace
+    from brain.domain import Edge, utcnow
+    store = TursoBrainStore(db=db)
+    edge = Edge(uid(10), uid(20), "supports")
+    first = store.assert_graph_edge(edge, operation_id=uid(50))
+    other_db = TursoDatabase(str(tmp_path / "brain.sqlite"))
+    try:
+        other = TursoBrainStore(db=other_db)
+        revised = replace(edge, weight=.8, updated_at=utcnow())
+        second = other.assert_graph_edge(revised, operation_id=uid(51), expected_revision=first["revision"])
+        assert second["previous"] == first["current"]
+        assert second["revision"] != first["revision"]
+        with pytest.raises(ValueError, match="stale graph revision"):
+            store.assert_graph_edge(replace(edge, weight=.3), operation_id=uid(52),
+                                    expected_revision=first["revision"])
+        store.event_store.compact_before(utcnow() + timedelta(seconds=1))
+        assert store.assert_graph_edge(edge, operation_id=uid(50)) == first
+        assert store.graph_edge_revision(edge.id)["current"] == second["current"]
+        with pytest.raises(ValueError, match="identity conflicts"):
+            store.assert_graph_edge(replace(edge, weight=.1), operation_id=uid(50))
+        assert db.fetchone("SELECT count(*) AS n FROM brain_graph_operations")["n"] == 2
+    finally:
+        other_db.close()
+
+
+def test_graph_assertion_rejects_owner_missing_evidence_and_reassigned_identity(db):
+    from dataclasses import replace
+    from brain.adapters.turso_cognition import TursoSensoryInbox
+    from brain.domain import Edge
+    store = TursoBrainStore(db=db)
+    edge = Edge(uid(10), uid(20), "supports")
+    inbox = TursoSensoryInbox(db)
+    owner = inbox.acquire_execution()
+    with pytest.raises(ValueError, match="ownership"):
+        store.assert_graph_edge(edge, operation_id=uid(50))
+    inbox.release_execution(owner)
+    with pytest.raises(ValueError, match="evidence reference"):
+        store.assert_graph_edge(replace(edge, evidence_ids={uid(999)}), operation_id=uid(50))
+    first = store.assert_graph_edge(edge, operation_id=uid(50))
+    with pytest.raises(ValueError, match="cannot be reassigned"):
+        store.assert_graph_edge(replace(edge, target=uid(30)), operation_id=uid(51),
+                                expected_revision=first["revision"])
+    assert len(store.read_all()) == 1
