@@ -89,8 +89,8 @@ def event_record(row: dict) -> dict:
     }
 
 
-def independent_replay(connection) -> dict:
-    """Decode hot and archived events without invoking the runtime event store."""
+def independent_events(connection) -> list[dict]:
+    """Decode and verify hot and archived events without the runtime event store."""
     cursor = connection.execute(
         "SELECT id,event_type,aggregate_type,aggregate_id,causation_id,correlation_id,payload,occurred_at "
         "FROM brain_events"
@@ -119,6 +119,11 @@ def independent_replay(connection) -> dict:
     if len(ids) != len(events) or ids != permanent or dict(counts) != stored_counts:
         raise ValueError("canonical identity, timestamp or counter mismatch")
     events.sort(key=lambda e: (e["occurred_at"], e["id"]))
+    return events
+
+
+def independent_replay(connection) -> dict:
+    events = independent_events(connection)
     return {"event_count": len(events), "sha256": digest(events)}
 
 
