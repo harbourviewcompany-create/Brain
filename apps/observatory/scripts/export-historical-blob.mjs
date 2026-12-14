@@ -26,6 +26,9 @@ export async function collectExact(list, signal) {
       if (!match) throw new Error("exact_snapshot_not_found");
       if (!Number.isSafeInteger(match.size) || match.size <= 0 || match.size > MAX_BYTES)
         throw new Error("snapshot_size_out_of_bounds");
+      if (typeof match.url !== "string" || !match.url ||
+          !Number.isFinite(match.uploadedAt?.getTime?.()))
+        throw new Error("invalid_snapshot_metadata");
       return match;
     }
     if (!page.cursor || seen.has(page.cursor)) throw new Error("invalid_blob_cursor");
@@ -40,8 +43,13 @@ export async function exportSnapshot({ list, get, output, signal }) {
   const result = await get(KEY, { access: "private", useCache: false, abortSignal: signal });
   if (!result || result.statusCode !== 200 || !result.stream ||
       result.blob?.pathname !== KEY || result.blob?.size !== item.size ||
-      result.blob?.uploadedAt?.getTime?.() !== item.uploadedAt?.getTime?.())
+      result.blob?.uploadedAt?.getTime?.() !== item.uploadedAt.getTime() ||
+      result.blob?.url !== item.url || typeof result.blob?.etag !== "string" ||
+      !result.blob.etag.trim()) {
+    await result?.stream?.cancel().catch(() => {});
     throw new Error("snapshot_metadata_mismatch");
+  }
+  const etag = result.blob.etag;
   const temp = await mkdtemp(path.join(path.dirname(output), ".brain-blob-"));
   const staged = path.join(temp, "snapshot");
   let file;
@@ -67,6 +75,16 @@ export async function exportSnapshot({ list, get, output, signal }) {
     const after = await collectExact(list, signal);
     if (after.size !== item.size || after.uploadedAt.getTime() !== item.uploadedAt.getTime() ||
         after.url !== item.url) throw new Error("snapshot_changed");
+    // A same-size overwrite can evade listing metadata. Require the provider
+    // to confirm the downloaded entity tag before publishing the private copy.
+    const confirmation = await get(KEY, { access: "private", useCache: false,
+      ifNoneMatch: etag, abortSignal: signal });
+    if (confirmation?.statusCode !== 304 || confirmation.blob?.etag !== etag ||
+        confirmation.blob?.pathname !== KEY || confirmation.blob?.url !== item.url ||
+        confirmation.stream !== null) {
+      await confirmation?.stream?.cancel().catch(() => {});
+      throw new Error("snapshot_generation_unconfirmed");
+    }
     await link(staged, output);
     return { bytes, sha256: hash.digest("hex"), source: "legacy_private_blob",
       source_authority_verified: false, release_verdict: "HOLD" };
