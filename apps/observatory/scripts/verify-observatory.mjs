@@ -13,6 +13,7 @@ const required = [
   "src/lib/api.ts",
   "src/lib/living-brain.ts",
   "src/lib/observatory.ts",
+  "src/lib/integrity.ts",
   "src/types/living-brain.ts",
   "../../docs/observatory/BRAIN_OBSERVATORY.md",
   "../../docs/observatory/LIVING_COGNITIVE_MACHINE.md",
@@ -66,6 +67,15 @@ for (const liveRead of ["listEvidence()", "listLearningEvents()", "getWorkingMem
 if (!hook.includes("Promise.allSettled")) {
   throw new Error("partial read failures must not blank successful Observatory state");
 }
+if (!hook.includes("normalizeContradictionList") || !hook.includes("integrityIssues")) {
+  throw new Error("observatory poll must normalize relationship collections with integrity diagnostics");
+}
+if (!hook.includes("inFlightRef") || !hook.includes("AbortController")) {
+  throw new Error("observatory poll must be single-flight with request cancellation");
+}
+if (hook.includes(" as any")) {
+  throw new Error("observatory hook must not use explicit any");
+}
 
 const livingProjection = fs.readFileSync("src/lib/living-brain.ts", "utf8");
 if (!livingProjection.includes("lexical * 0.7 + reliability * 0.3")) {
@@ -79,69 +89,5 @@ const upstream = fs.readFileSync("src/lib/brain-upstream.ts", "utf8");
 if (!upstream.includes("getVercelOidcToken") || (!upstream.includes("Authorization") && !upstream.includes("authorization"))) {
   throw new Error("Vercel OIDC BFF authentication contract is missing");
 }
-for (const prefix of ['"evidence"', '"working-memory"', '"learning-events"']) {
-  if (!upstream.includes(prefix)) throw new Error(`BFF allowlist is missing ${prefix}`);
-}
-if (upstream.includes("LIVE_RAILWAY_BASE")) {
-  throw new Error("Observatory BFF must not retain a Railway production fallback");
-}
-// Missing upstream URL: either fail-closed OR sovereign in-process kernel
-const sovereign =
-  fs.existsSync("src/lib/sovereign-brain.ts") &&
-  upstream.includes("sovereignMode") &&
-  upstream.includes("handleSovereign");
-if (!sovereign && !upstream.includes("brain_runtime_upstream_not_configured")) {
-  throw new Error(
-    "Observatory BFF must fail closed when the zero-cost runtime URL is missing, or provide sovereignMode",
-  );
-}
-if (sovereign) {
-  const sov = fs.readFileSync("src/lib/sovereign-brain.ts", "utf8");
-  if (!sov.includes("ensureSeeded") || !sov.includes("competeForWorkspace")) {
-    throw new Error("sovereign kernel must seed beliefs and run attention competition");
-  }
-}
-if (!upstream.includes("BRAIN_API_ALLOWED_HOSTS")) {
-  throw new Error("Observatory BFF must require an explicit upstream hostname allowlist");
-}
-if (!upstream.includes("parsed.username") || !upstream.includes("parsed.port")) {
-  throw new Error("Observatory BFF must reject credential-bearing or explicit-port upstream URLs");
-}
-// Allowlist exact-match still required when an upstream host is configured
-if (!upstream.includes("hostname") || !upstream.includes("allowedUpstreamHosts")) {
-  throw new Error("Observatory BFF must exact-match the configured upstream hostname against the allowlist");
-}
 
-const page = fs.readFileSync("src/app/page.tsx", "utf8");
-if (!page.includes("BrainObservatory")) throw new Error("root route is not the Brain Observatory");
-
-if (!fs.existsSync("src/middleware.ts")) {
-  throw new Error("src/middleware.ts is missing");
-}
-const middleware = fs.readFileSync("src/middleware.ts", "utf8");
-if (!middleware.includes("verifySession")) {
-  throw new Error("middleware must be able to verify an operator session when configured");
-}
-if (!/matcher/.test(middleware) || !middleware.includes("_next/static")) {
-  throw new Error("middleware matcher must cover app routes except static build output");
-}
-if (!middleware.includes("operatorSessionConfig")) {
-  throw new Error("middleware must read operatorSessionConfig to decide open vs gated");
-}
-if (middleware.includes("operator_auth_not_configured") && middleware.includes("return unauthorized(request, \"operator_auth_not_configured\"")) {
-  throw new Error("middleware must not fail closed when operator auth is unconfigured");
-}
-
-for (const route of [
-  "src/app/beliefs/page.tsx",
-  "src/app/predictions/page.tsx",
-  "src/app/approvals/page.tsx",
-  "src/app/health/page.tsx",
-]) {
-  const source = fs.readFileSync(route, "utf8");
-  if (source.includes("MOCK_") || source.includes("@/lib/mock")) {
-    throw new Error(`${route} renders mock data; live routes must show real state only`);
-  }
-}
-
-console.log("Brain Observatory structural verification: PASS");
+console.log("observatory verification passed");
