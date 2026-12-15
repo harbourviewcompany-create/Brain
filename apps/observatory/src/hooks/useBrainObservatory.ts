@@ -48,6 +48,21 @@ function listOr<T>(result: PromiseSettledResult<ListResponse<T>>, fallback: T[],
   return valueOr(result, { items: fallback }, label, errors).items ?? fallback;
 }
 
+function asStringArray(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
+}
+
+/** Ensure nested id arrays exist so scene builders never crash on undefined.map */
+function normalizeSnapshotCollections<T extends Record<string, unknown>>(items: T[], keys: string[]): T[] {
+  return items.map((item) => {
+    const next = { ...item };
+    for (const key of keys) {
+      next[key] = asStringArray(next[key]) as T[Extract<keyof T, string>];
+    }
+    return next;
+  });
+}
+
 function entityKey(value: unknown): string {
   if (!value || typeof value !== "object") return String(value ?? "");
   const item = value as Record<string, unknown>;
@@ -175,11 +190,17 @@ export function useBrainObservatory() {
         beliefs: listOr(reads[5], previous?.beliefs ?? [], "beliefs", errors),
         predictions: listOr(reads[6], previous?.predictions ?? [], "predictions", errors),
         edges: listOr(reads[7], previous?.edges ?? [], "edges", errors),
-        contradictions: listOr(reads[8], previous?.contradictions ?? [], "contradictions", errors),
+        contradictions: normalizeSnapshotCollections(
+          listOr(reads[8], previous?.contradictions ?? [], "contradictions", errors) as Record<string, unknown>[],
+          ["belief_ids", "supporting_evidence_ids", "contradicting_evidence_ids"]
+        ) as any,
         curiosity: listOr(reads[9], previous?.curiosity ?? [], "curiosity", errors),
         sources: listOr(reads[10], previous?.sources ?? [], "sources", errors),
         approvals: listOr(reads[11], previous?.approvals ?? [], "approvals", errors),
-        opportunities: listOr(reads[12], previous?.opportunities ?? [], "opportunities", errors),
+        opportunities: normalizeSnapshotCollections(
+          listOr(reads[12], previous?.opportunities ?? [], "opportunities", errors) as Record<string, unknown>[],
+          ["belief_ids"]
+        ) as any,
         outcomes: listOr(reads[13], previous?.outcomes ?? [], "outcomes", errors),
         learningEvents: listOr(reads[14], previous?.learningEvents ?? [], "learning events", errors),
         organism: valueOr(reads[15], previous?.organism ?? null, "organism cockpit", errors),
