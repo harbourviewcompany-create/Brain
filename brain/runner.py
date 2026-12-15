@@ -66,6 +66,7 @@ class ContinuousCognitionRunner:
 
     def _process_inbox_item(self, item: dict[str, Any]) -> bool:
         durable_completion = getattr(self.inbox, "complete_cycle", None)
+        prediction_committed = False
         try:
             payload = dict(item.get("payload") or {})
             metadata = dict(payload.get("metadata") or {})
@@ -107,7 +108,12 @@ class ContinuousCognitionRunner:
                     result = self.cycle.process(stimulus)
                 finally:
                     self.cycle.event_store = original
-                self.inbox.commit_staged_cycle(self.execution_reservation, item, result, staged)
+                if self.auto_predict and self.learning is not None:
+                    self.inbox.commit_staged_cycle(self.execution_reservation, item, result, staged,
+                                                   prediction_service=self.learning)
+                    prediction_committed = True
+                else:
+                    self.inbox.commit_staged_cycle(self.execution_reservation, item, result, staged)
             else:
                 result = self.cycle.process(stimulus)
                 if callable(durable_completion):
@@ -122,6 +128,7 @@ class ContinuousCognitionRunner:
                 claim=item["claim"],
                 content=item["content"],
                 source_key=item["source_key"],
+                prediction_committed=prediction_committed,
             )
             return True
         except Exception as exc:
@@ -218,7 +225,8 @@ class ContinuousCognitionRunner:
                     log.exception("inbox item could not be marked failed", extra={"inbox_id": str(inbox_id)})
             return False
 
-    def _after_cycle(self, result: Any, *, claim: str, content: str, source_key: str) -> None:
+    def _after_cycle(self, result: Any, *, claim: str, content: str, source_key: str,
+                     prediction_committed: bool = False) -> None:
         beliefs = list(getattr(self.cycle, "_belief_cache", {}).values())
         self.mind.try_auto_resolve_from_claim(claim, content)
         try:
@@ -232,7 +240,7 @@ class ContinuousCognitionRunner:
             )
         except Exception:
             log.exception("focus broadcast failed", extra={"source_key": source_key})
-        if self.auto_predict and self.learning is not None:
+        if self.auto_predict and self.learning is not None and not prediction_committed:
             self._emit_prediction(claim=claim, result=result, source_key=source_key)
         self._update_self_model(claim=claim, beliefs=beliefs)
         try:

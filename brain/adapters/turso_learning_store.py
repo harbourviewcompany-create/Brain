@@ -310,6 +310,29 @@ class TursoPredictionStore:
                 conn.rollback()
                 raise
 
+    @classmethod
+    def _insert_cycle_forecast(cls, conn, prediction: Prediction) -> BrainEvent:
+        """Connection-scoped new forecast. Outer owned cycle commits or rolls back."""
+        from ..learning import _prediction_payload
+
+        if prediction.status is not PredictionStatus.OPEN:
+            raise ValueError("cycle forecast must start open")
+        inserted = conn.execute(
+            """INSERT INTO predictions(
+               id,statement,expected_value,confidence,horizon_seconds,belief_id,action_id,
+               edge_ids,source_keys,status,created_at,resolve_by,resolved_at,metadata
+               ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id""",
+            cls._values(prediction),
+        ).fetchall()
+        if len(inserted) != 1:
+            raise ValueError("cycle forecast projection not inserted")
+        event = BrainEvent("prediction.created", "prediction", prediction.id,
+                           _prediction_payload(prediction),
+                           id=uuid5(NAMESPACE_URL, f"brain:prediction:create:v1:{prediction.id}"),
+                           occurred_at=prediction.created_at)
+        cls._insert_event(conn, event)
+        return event
+
     @staticmethod
     def _insert_event(conn, event: BrainEvent) -> None:
         conn.execute("INSERT INTO brain_event_ids(id,occurred_at) VALUES (?,?)",

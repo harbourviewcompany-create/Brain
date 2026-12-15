@@ -290,10 +290,20 @@ def test_reconciliation_report_preserves_ambiguous_completed_cycle(tmp_path):
     reservation = inbox.acquire_execution()
     item = inbox.enqueue(source_key="fixture", content="private content", claim="claim")
     claim = inbox.claim_next(reservation)
-    cycle = CognitiveCycle(TursoEventStore(db))
+    # Reproduce the pre-transaction historical failure, not a supported writer.
+    # Generate the genuine cycle in memory and explicitly seed its old ledger
+    # effects without a journal in this isolated corruption fixture.
     from brain.cycle import CognitiveStimulus
-    result = cycle.process(CognitiveStimulus(content="report", claim="claim", source_id="fixture",
-                            metadata={"inbox_id": str(item), "claim_attempt": int(claim["attempts"])}))
+    staged = inbox.stage_cycle(reservation)
+    result = CognitiveCycle(staged).process(CognitiveStimulus(
+        content="report", claim="claim", source_id="fixture",
+        metadata={"inbox_id": str(item), "claim_attempt": int(claim["attempts"])}))
+    for event in staged.events:
+        values = TursoEventStore._event_values(event)
+        db.execute("INSERT INTO brain_event_ids(id,occurred_at) VALUES (?,?)", (values[0], values[7]))
+        db.execute("INSERT INTO brain_events(id,event_type,aggregate_type,aggregate_id,causation_id,correlation_id,payload,occurred_at) VALUES (?,?,?,?,?,?,?,?)", values)
+        db.execute("INSERT INTO brain_event_type_counts(event_type,event_count) VALUES (?,1) ON CONFLICT(event_type) DO UPDATE SET event_count=event_count+1", (event.event_type,))
+    db.commit()
     before = list(TursoEventStore(db).read_all())
     report = inbox.reconciliation_report()
     row = report["items"][0]
@@ -1468,5 +1478,88 @@ def test_foundational_bootstrap_preserves_legacy_seed_identity(tmp_path):
         assert matches == [historical]
         assert db.fetchone("SELECT id FROM beliefs WHERE id=?", (str(old.id),)) is None
         assert inbox.bootstrap_foundations() == 0
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("fault_table", ["predictions", "brain_events", "brain_cognitive_cycle_journal"])
+def test_atomic_cycle_forecast_fault_rolls_back_core_and_forecast(tmp_path, fault_table):
+    from brain.adapters.turso_learning_store import TursoPredictionStore
+    from brain.cycle import CognitiveStimulus
+    from brain.learning import LearningService
+
+    db = TursoDatabase(str(tmp_path / "cycle-forecast-fault.sqlite"))
+    try:
+        inbox = TursoSensoryInbox(db)
+        ledger = TursoEventStore(db)
+        service = LearningService(ledger, predictions=TursoPredictionStore(db))
+        owner = inbox.acquire_execution()
+        item_id = inbox.enqueue(source_key="fixture", content="report", claim="claim")
+        item = inbox.claim_next(owner)
+        staged = inbox.stage_cycle(owner)
+        result = CognitiveCycle(staged).process(CognitiveStimulus(
+            content="report", source_id="fixture", claim="claim",
+            metadata={"inbox_id": str(item_id), "claim_attempt": item["attempts"]}))
+        before = ledger.read_all()
+        original_ids = list(result.event_ids)
+        condition = " WHEN NEW.event_type='prediction.created'" if fault_table == "brain_events" else ""
+        db.execute(f"CREATE TRIGGER forecast_fault BEFORE INSERT ON {fault_table}{condition} "
+                   "BEGIN SELECT RAISE(ABORT,'forecast fault'); END")
+        db.commit()
+        with pytest.raises(Exception, match="forecast fault"):
+            inbox.commit_staged_cycle(owner, item, result, staged, prediction_service=service)
+        assert ledger.read_all() == before
+        assert result.event_ids == original_ids and result.prediction_ids == []
+        assert inbox.get_cycle(item_id) is None and inbox.stats()["processing"] == 1
+        for table in ("beliefs", "evidence", "predictions", "brain_cognitive_cycle_journal"):
+            assert db.fetchone(f"SELECT count(*) AS n FROM {table}")["n"] == 0
+        db.execute("DROP TRIGGER forecast_fault")
+        db.commit()
+        inbox.commit_staged_cycle(owner, item, result, staged, prediction_service=service)
+        assert len(result.prediction_ids) == 1
+        inbox.release_execution(owner)
+    finally:
+        db.close()
+
+
+def test_atomic_cycle_forecast_survives_cold_restart_and_links_receipt(tmp_path):
+    from brain.adapters.turso_learning_store import TursoPredictionStore
+    from brain.cycle import CognitiveStimulus
+    from brain.learning import LearningService
+    from uuid import NAMESPACE_URL, uuid5
+
+    path = str(tmp_path / "cycle-forecast-restart.sqlite")
+    db = TursoDatabase(path)
+    inbox = TursoSensoryInbox(db)
+    ledger = TursoEventStore(db)
+    owner = inbox.acquire_execution()
+    item_id = inbox.enqueue(source_key="fixture", content="report", claim="claim")
+    item = inbox.claim_next(owner)
+    staged = inbox.stage_cycle(owner)
+    result = CognitiveCycle(staged).process(CognitiveStimulus(
+        content="report", source_id="fixture", claim="claim",
+        metadata={"inbox_id": str(item_id), "claim_attempt": item["attempts"]}))
+    service = LearningService(ledger, predictions=TursoPredictionStore(db))
+    inbox.commit_staged_cycle(owner, item, result, staged, prediction_service=service)
+    expected = uuid5(NAMESPACE_URL, f"brain:cycle-forecast:v1:{result.cycle_id}")
+    assert result.prediction_ids == [expected]
+    inbox.release_execution(owner)
+    db.close()
+    db = TursoDatabase(path)
+    try:
+        inbox = TursoSensoryInbox(db)
+        ledger = TursoEventStore(db)
+        receipt = inbox.get_cycle(item_id)["result"]
+        assert receipt["prediction_ids"] == [str(expected)]
+        predictions = TursoPredictionStore(db).list_open()
+        assert len(predictions) == 1 and predictions[0].id == expected
+        assert predictions[0].belief_id == result.belief_id
+        assert predictions[0].metadata["cycle_id"] == str(result.cycle_id)
+        events = ledger.read_all()
+        forecast = next(e for e in events if e.event_type == "prediction.created")
+        completion = next(e for e in events if e.event_type == "cycle.completed")
+        assert str(forecast.id) in receipt["event_ids"]
+        assert completion.payload["prediction_ids"] == [str(expected)]
+        assert inbox.stats()["completed"] == 1
     finally:
         db.close()

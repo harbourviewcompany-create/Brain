@@ -9,7 +9,8 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from hashlib import sha256
-from datetime import datetime, timezone
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
@@ -373,7 +374,8 @@ class TursoSensoryInbox:
         return StagedCycleEvents(history, revision, {row["id"]: row for row in rows})
 
     def commit_staged_cycle(self, reservation: tuple[str, int], item: dict[str, Any],
-                            result: Any, staged: StagedCycleEvents) -> None:
+                            result: Any, staged: StagedCycleEvents, *,
+                            prediction_service=None) -> None:
         """Commit core cognitive events, identities, counts and journal together.
 
         No external computation here. A mismatched owner, history revision,
@@ -447,6 +449,7 @@ class TursoSensoryInbox:
                                     for key in ("statement", "confidence", "state", "version")):
                 raise SensoryClaimConflict("belief projection diverges from canonical history")
         now = self._now()
+        committed_result = result
         with self._transaction() as conn:
             self._fence(conn, reservation)
             actual = _rows(conn.execute("SELECT * FROM beliefs WHERE id=?", (str(result.belief_id),)))
@@ -461,7 +464,46 @@ class TursoSensoryInbox:
             ).fetchall()
             if len(changed) != 1:
                 raise SensoryClaimConflict("completion requires the active processing claim")
-            for event in staged.events:
+            commit_events = list(staged.events)
+            if prediction_service is not None:
+                # Same-database deterministic work belongs in the core atomic
+                # transaction, not a best-effort post-commit callback.
+                from ..endogenous import ENDOGENOUS_SOURCE_KEY
+                from ..prediction import Prediction
+                from .turso_learning_store import TursoPredictionStore
+
+                predictions = prediction_service.predictions
+                ledger = prediction_service.event_store
+                if (not isinstance(predictions, TursoPredictionStore) or predictions.db is not self.db
+                        or not isinstance(ledger, TursoEventStore) or ledger.db is not self.db):
+                    raise SensoryClaimConflict("cycle forecast requires shared durable stores")
+                if result.prediction_ids or completions[0].payload.get("prediction_ids"):
+                    raise SensoryClaimConflict("staged core must not preallocate predictions")
+                accepted = _rows(conn.execute(
+                    "SELECT claim,source_key FROM brain_sensory_inbox WHERE id=?", (item_id,)))
+                if len(accepted) != 1 or accepted[0]["claim"] != item["claim"] or accepted[0]["source_key"] != item["source_key"]:
+                    raise SensoryClaimConflict("cycle forecast claim mismatch")
+                statement = accepted[0]["claim"].strip() or "next observation supports current focus"
+                identity = uuid5(NAMESPACE_URL, f"brain:cycle-forecast:v1:{result.cycle_id}")
+                prediction = Prediction(
+                    statement=f"Endogenous forecast: observation will support [{statement}]",
+                    expected_value=.55, confidence=.45, horizon=timedelta(hours=24),
+                    belief_id=result.belief_id, source_keys=[ENDOGENOUS_SOURCE_KEY],
+                    id=identity, created_at=completions[0].occurred_at,
+                    metadata={"endogenous": True, "claim": statement[:200],
+                              "cycle_id": str(result.cycle_id),
+                              "source_key": accepted[0]["source_key"],
+                              "forecast_contract": "brain:cycle-forecast:v1"},
+                )
+                forecast = predictions._insert_cycle_forecast(conn, prediction)
+                committed_result = replace(result, prediction_ids=[prediction.id],
+                                           event_ids=[*result.event_ids, forecast.id])
+                completion = completions[0]
+                commit_events = [
+                    replace(event, payload={**event.payload, "prediction_ids": [str(prediction.id)]})
+                    if event.id == completion.id else event for event in commit_events
+                ]
+            for event in commit_events:
                 # No silent duplicate acceptance, including archived identities.
                 conn.execute("INSERT INTO brain_event_ids(id,occurred_at) VALUES (?,?)",
                              (str(event.id), _iso(event.occurred_at)))
@@ -502,7 +544,10 @@ class TursoSensoryInbox:
             conn.execute(
                 """INSERT INTO brain_cognitive_cycle_journal
                    (inbox_id,cycle_id,claim_attempt,result,completed_at) VALUES (?,?,?,?,?)""",
-                (item_id, str(result.cycle_id), attempt, _json_dumps(result), now))
+                (item_id, str(result.cycle_id), attempt, _json_dumps(committed_result), now))
+        # Publish cache/response only after all durable effects commit.
+        result.prediction_ids = committed_result.prediction_ids
+        result.event_ids = committed_result.event_ids
 
     def complete_cycle(self, item: dict[str, Any], result: Any) -> None:
         # Legacy completion cannot bypass the staged bundle of a fenced owner.
