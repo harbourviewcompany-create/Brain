@@ -241,32 +241,32 @@ class TursoBrainStore(InMemoryBrainStore):
                ON CONFLICT(event_type) DO UPDATE SET event_count=event_count+1""",
             (event.event_type,))
 
-    def _save_projection(self, conn, item) -> None:
+    def _save_projection(self, conn, item, *, expected_version: int | None = None) -> None:
+        """Private projection primitive; caller must commit canonical evidence."""
         if isinstance(item, Belief):
-            conn.execute(
-                """
-                INSERT INTO beliefs(id,statement,confidence,state,unknowns,version,updated_at)
-                VALUES (?,?,?,?,?,?,?)
-                ON CONFLICT(id) DO UPDATE SET statement=excluded.statement,
-                    confidence=excluded.confidence,state=excluded.state,
-                    unknowns=excluded.unknowns,version=excluded.version,
-                    updated_at=excluded.updated_at
-                """,
-                (
-                    str(item.id),
-                    item.statement,
-                    item.confidence,
-                    str(item.state),
-                    _json_dumps(list(item.unknowns)),
-                    item.version,
-                    _iso(item.updated_at),
-                ),
-            )
+            values = (item.statement, item.confidence, str(item.state),
+                      _json_dumps(list(item.unknowns)), item.version, _iso(item.updated_at))
+            if expected_version is None:
+                if item.version != 1 or item.supporting_evidence or item.contradicting_evidence:
+                    raise ValueError("new belief must start without prior evidence at version one")
+                conn.execute(
+                    """INSERT INTO beliefs(id,statement,confidence,state,unknowns,version,updated_at)
+                       VALUES (?,?,?,?,?,?,?)""", (str(item.id), *values))
+            else:
+                if item.version != expected_version + 1:
+                    raise ValueError("invalid belief projection version transition")
+                changed = conn.execute(
+                    """UPDATE beliefs SET statement=?,confidence=?,state=?,unknowns=?,version=?,updated_at=?
+                       WHERE id=? AND version=? RETURNING id""",
+                    (*values, str(item.id), expected_version),
+                ).fetchall()
+                if len(changed) != 1:
+                    raise ValueError("stale belief projection version")
             for evidence_id in item.supporting_evidence:
                 conn.execute(
                     """
                     INSERT INTO belief_evidence(belief_id,evidence_id,relation) VALUES (?,?,'supports')
-                    ON CONFLICT(belief_id,evidence_id) DO UPDATE SET relation='supports'
+                    ON CONFLICT(belief_id,evidence_id) DO NOTHING
                     """,
                     (str(item.id), str(evidence_id)),
                 )
@@ -274,20 +274,20 @@ class TursoBrainStore(InMemoryBrainStore):
                 conn.execute(
                     """
                     INSERT INTO belief_evidence(belief_id,evidence_id,relation) VALUES (?,?,'contradicts')
-                    ON CONFLICT(belief_id,evidence_id) DO UPDATE SET relation='contradicts'
+                    ON CONFLICT(belief_id,evidence_id) DO NOTHING
                     """,
                     (str(item.id), str(evidence_id)),
                 )
         elif isinstance(item, Evidence):
+            if expected_version is not None:
+                raise ValueError("evidence is immutable; no versioned replacement")
             metadata = dict(item.metadata)
             metadata["source_id"] = item.source_id
             conn.execute(
                 """
                 INSERT INTO evidence(id,observation_id,claim,reliability,stance,created_at,metadata)
                 VALUES (?,?,?,?,'neutral',?,?)
-                ON CONFLICT(id) DO UPDATE SET claim=excluded.claim,
-                    reliability=excluded.reliability,metadata=excluded.metadata
-                """,
+                 """,
                 (
                     str(item.id),
                     str(item.observation_id) if item.observation_id else None,
@@ -301,13 +301,11 @@ class TursoBrainStore(InMemoryBrainStore):
             raise TypeError(type(item))
 
     def save(self, item) -> None:
-        # Compatibility path for callers outside BrainRuntime. These standalone
-        # projections are not a certified cognitive transition.
+        # No independent authoritative belief/evidence projection writes.
+        # Preserve the ownership check before refusing detached writes.
         if isinstance(item, (Belief, Evidence)):
-            with self._unowned_write() as conn:
-                self._save_projection(conn, item)
-            InMemoryBrainStore.save(self, item)
-            return
+            with self._unowned_write():
+                raise ValueError("belief and evidence persistence requires an audited cognitive transaction")
         if isinstance(item, Prediction):
             raise ValueError("prediction persistence requires audited prediction store")
         InMemoryBrainStore.save(self, item)
@@ -362,7 +360,8 @@ class TursoBrainStore(InMemoryBrainStore):
             current = self._current_belief(belief.id)
             if current.version != belief.version:
                 raise ValueError("stale belief version; refresh before learning")
-            prior = default_projection_engine().replay(self.event_store.read_all())["beliefs"].get(belief.id)
+            history = self.event_store.read_all()
+            prior = default_projection_engine().replay(history)["beliefs"].get(belief.id)
             if (prior is None or prior.get("statement") != current.statement
                     or prior.get("confidence") != current.confidence
                     or prior.get("state") != str(current.state)
@@ -370,7 +369,9 @@ class TursoBrainStore(InMemoryBrainStore):
                     or {str(x) for x in prior.get("supporting_evidence", [])} != {str(x) for x in current.supporting_evidence}
                     or {str(x) for x in prior.get("contradicting_evidence", [])} != {str(x) for x in current.contradicting_evidence}):
                 raise ValueError("belief projection diverges from canonical history")
-            if self.db.fetchone("SELECT id FROM evidence WHERE id=?", (str(evidence.id),)):
+            if (self.db.fetchone("SELECT id FROM evidence WHERE id=?", (str(evidence.id),))
+                    or any(event.aggregate_type == "evidence" and event.aggregate_id == evidence.id
+                           for event in history)):
                 raise ValueError("evidence identity already exists; reconciliation required")
             internal = is_internal_evidence(evidence)
             contradiction = None if internal else contradictions.inspect(current, evidence, supports)
@@ -379,7 +380,15 @@ class TursoBrainStore(InMemoryBrainStore):
             if not internal:
                 conn.execute("UPDATE evidence SET stance=? WHERE id=?",
                              ("supports" if supports else "contradicts", str(evidence.id)))
-            self._save_projection(conn, updated)
+            self._save_projection(conn, updated, expected_version=current.version)
+            # Evidence relationships already persisted cannot be silently
+            # reassigned by an upsert. Verify the complete link set before audit.
+            expected_links = {(str(x), "supports") for x in updated.supporting_evidence}
+            expected_links |= {(str(x), "contradicts") for x in updated.contradicting_evidence}
+            actual_links = {(row["evidence_id"], row["relation"]) for row in self.db.fetchall(
+                "SELECT evidence_id,relation FROM belief_evidence WHERE belief_id=?", (str(updated.id),))}
+            if expected_links != actual_links:
+                raise ValueError("belief evidence relationship requires reconciliation")
             events = [
                 BrainEvent("evidence.created", "evidence", evidence.id, {
                     "claim": evidence.claim, "source_id": evidence.source_id,
