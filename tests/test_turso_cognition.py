@@ -992,8 +992,14 @@ def test_legacy_prediction_resolution_blocks_unproven_adaptation_reset(tmp_path)
     from brain.events import BrainEvent
     db = TursoDatabase(str(tmp_path / "adaptation-legacy.sqlite"))
     svc, edge, pred, outcome = _learning_fixture(db)
-    svc.event_store.append(BrainEvent("prediction.resolved", "prediction", uuid4(),
-                                     {"outcome_id": str(uuid4()), "error": .25}))
+    # Seed a pre-guard historical event through fixture-only SQL.
+    historical = BrainEvent("prediction.resolved", "prediction", uuid4(),
+                            {"outcome_id": str(uuid4()), "error": .25})
+    values = TursoEventStore._event_values(historical)
+    db.execute("INSERT INTO brain_event_ids(id,occurred_at) VALUES (?,?)", (values[0], values[7]))
+    db.execute("INSERT INTO brain_events(id,event_type,aggregate_type,aggregate_id,causation_id,correlation_id,payload,occurred_at) VALUES (?,?,?,?,?,?,?,?)", values)
+    db.execute("INSERT INTO brain_event_type_counts(event_type,event_count) VALUES (?,1)", (historical.event_type,))
+    db.commit()
     before = svc.event_store.read_all()
     with pytest.raises(ValueError, match="historical resolution"):
         svc.record_outcome(outcome)

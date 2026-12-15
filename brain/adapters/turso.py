@@ -174,7 +174,13 @@ class TursoDatabase:
 # revision transitions. A generic event append has no authority to create them.
 TRANSACTIONAL_GRAPH_EVENTS = frozenset({
     "graph.node_asserted.v1", "graph.edge_asserted.v1", "graph.edge_learned.v1",
+    "graph.edge_rewired",
 })
+TRANSACTIONAL_LEARNING_EVENTS = frozenset({
+    "prediction.created", "prediction.resolved", "prediction.expired",
+    "outcome.recorded", "learning.attribution_recorded",
+})
+TRANSACTIONAL_INGRESS_EVENTS = frozenset({"signal.enqueued"})
 
 
 class TursoEventStore:
@@ -206,8 +212,13 @@ class TursoEventStore:
         materialized = list(events)
         if not materialized:
             return 0
-        if any(event.event_type in TRANSACTIONAL_GRAPH_EVENTS for event in materialized):
-            raise ValueError("protected graph event requires an authorized graph transaction")
+        for event in materialized:
+            if event.event_type in TRANSACTIONAL_GRAPH_EVENTS:
+                raise ValueError("protected graph event requires an authorized graph transaction")
+            if event.event_type in TRANSACTIONAL_LEARNING_EVENTS:
+                raise ValueError("protected learning event requires an authorized learning transaction")
+            if event.event_type in TRANSACTIONAL_INGRESS_EVENTS:
+                raise ValueError("protected ingress event requires an authorized queue transaction")
         with self.db._lock:
             self.db.connection.execute("BEGIN")
             try:
