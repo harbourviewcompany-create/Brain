@@ -147,3 +147,11 @@ def test_gitignore_blocks_repository_contamination_paths():
     ignored = set((ROOT / ".gitignore").read_text().splitlines())
     required = {".venv/", "venv/", "env/", "*.egg-info/", "build/", "dist/"}
     assert required <= ignored
+
+
+def test_hardening_workflow_uses_supported_read_only_actions_permissions():
+    workflow = (ROOT / ".github/workflows/repository-hardening.yml").read_text()
+    assert "contents: read" in workflow
+    assert "administration:" not in workflow
+    assert "write-all" not in workflow
+    assert "contents: write" not in workflow

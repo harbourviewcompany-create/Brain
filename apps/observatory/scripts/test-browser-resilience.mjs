@@ -1,0 +1,120 @@
+/**
+ * Runs only against a loopback Next production build with an isolated in-process
+ * sovereign runtime. Fault injection is browser-local and explicitly separate
+ * from real authenticated BFF reads. Never accepts a deployed target.
+ */
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { chromium, webkit } from "playwright";
+
+const base = "http://127.0.0.1:3000";
+const evidenceDir = "evidence";
+fs.mkdirSync(evidenceDir, { recursive: true });
+const report = { scope: "isolated in-process runtime; not historical or production parity", commit: process.env.GITHUB_SHA ?? null, engines: [], failures: [] };
+
+for (const key of ["BRAIN_API_URL", "BRAIN_API_KEY", "DATABASE_URL", "BRAIN_WORKER_DATABASE_URL", "POSTGRES_URL", "POSTGRES_PRISMA_URL", "POSTGRES_URL_NON_POOLING", "NEON_DATABASE_URL", "BLOB_READ_WRITE_TOKEN"]) {
+  assert(!process.env[key], `isolation violated: ${key} configured`);
+}
+assert.equal((await fetch(base + "/api/brain/health")).status, 401, "unauthenticated BFF must reject");
+const storageState = JSON.parse(fs.readFileSync("/tmp/isolated-operator-state.json", "utf8"));
+
+for (const [name, engine, viewport] of [
+  ["chromium", chromium, { width: 1440, height: 1000 }],
+  ["webkit", webkit, { width: 390, height: 844 }],
+]) {
+  const entry = { name, viewport, checks: [], pageErrors: [], consoleErrors: [], serverErrors: [] };
+  report.engines.push(entry);
+  let browser;
+  try {
+    browser = await engine.launch({ headless: true });
+    const context = await browser.newContext({ viewport, storageState });
+    // The local cookie's Secure attribute is intentionally adapted only by the
+    // existing CI storage-state helper for loopback HTTP.
+    const health = await context.request.get(base + "/api/brain/health");
+    assert.equal(health.status(), 200, "authenticated health");
+    const status = await health.json();
+    assert.equal(status.persistence, "in-process", "test must never touch external memory");
+    const denied = await context.request.get(base + "/api/brain/not-an-allowed-path");
+    assert.equal(denied.status(), 404);
+    assert.equal((await denied.json()).detail, "path_not_allowed");
+    const beliefs = await context.request.get(base + "/api/brain/beliefs");
+    assert.equal(beliefs.status(), 200);
+    const beliefRows = (await beliefs.json()).items;
+    assert(Array.isArray(beliefRows) && beliefRows.length >= 2, "real isolated runtime returns beliefs");
+    entry.checks.push("authenticated actual BFF, in-process runtime and allowlist");
+
+    const page = await context.newPage();
+    page.on("pageerror", error => entry.pageErrors.push(String(error)));
+    page.on("console", message => { if (message.type() === "error") entry.consoleErrors.push(message.text()); });
+    page.on("response", response => { if (response.status() >= 500) entry.serverErrors.push(`${response.status()} ${new URL(response.url()).pathname}`); });
+    let reads = 0;
+    let fault = "none";
+    const target = "**/api/brain/contradictions";
+    await page.route(target, async route => {
+      reads += 1;
+      if (fault === "legacy") {
+        await route.fulfill({ json: { items: [{
+          id: "ci-legacy-contradiction", left: beliefRows[0].id, right: beliefRows[1].id,
+          created_at: "2026-01-01T00:00:00Z", status: "open",
+        }] } });
+      } else if (fault === "malformed") {
+        await route.fulfill({ json: { items: { invalid: true } } });
+      } else {
+        await route.continue();
+      }
+    });
+    assert.equal((await page.goto(base, { waitUntil: "domcontentloaded" }))?.status(), 200);
+    await page.waitForFunction(() => {
+      const text = document.querySelector('[aria-label="Live Brain status"]')?.textContent ?? "";
+      return !text.includes("SYNC") && /CYCLES[1-9]/.test(text.replace(/\s/g, ""));
+    }, { timeout: 30000 });
+    assert.match(await page.title(), /Brain Observatory/i);
+    await page.getByRole("button", { name: "Graph", exact: true }).click();
+    await page.getByRole("dialog", { name: "Brain cognitive graph inspector" }).waitFor();
+    await page.getByRole("button", { name: "Close cognitive graph inspector" }).click();
+    entry.checks.push("real runtime renders and graph opens/closes");
+    await page.screenshot({ path: `${evidenceDir}/${name}-baseline.png`, fullPage: true });
+
+    fault = "legacy";
+    await page.waitForResponse(response => response.url().endsWith("/api/brain/contradictions"), { timeout: 30000 });
+    await page.getByText("STALE OBSERVATION", { exact: true }).waitFor({ timeout: 30000 });
+    await page.getByRole("button", { name: "Graph", exact: true }).click();
+    await page.getByRole("dialog").waitFor();
+    await page.getByRole("button", { name: "Close cognitive graph inspector" }).click();
+    entry.checks.push("historical relationship schema does not crash browser");
+    await page.screenshot({ path: `${evidenceDir}/${name}-legacy.png`, fullPage: true });
+
+    fault = "malformed";
+    await page.waitForResponse(response => response.url().endsWith("/api/brain/contradictions"), { timeout: 30000 });
+    await page.getByText("READ DEGRADATION", { exact: true }).waitFor();
+    entry.checks.push("malformed envelope reported");
+
+    fault = "none";
+    const before = reads;
+    await page.waitForResponse(response => response.url().endsWith("/api/brain/contradictions"), { timeout: 30000 });
+    await page.waitForFunction(() => {
+      const value = document.querySelector('[aria-label="Live Brain status"]')?.textContent ?? "";
+      return !value.includes("SYNC") && !value.includes("UNAVAILABLE");
+    });
+    assert(reads > before, "polling continued after malformed input");
+    await page.getByRole("button", { name: "Graph", exact: true }).click();
+    await page.getByRole("dialog").waitFor();
+    await page.getByRole("button", { name: "Close cognitive graph inspector" }).click();
+    const dimensions = await page.evaluate(() => ({ width: innerWidth, scrollWidth: document.documentElement.scrollWidth }));
+    entry.dimensions = dimensions;
+    assert(dimensions.scrollWidth <= dimensions.width + 2, "horizontal overflow");
+    assert.equal(entry.pageErrors.length, 0, "uncaught page errors");
+    assert.equal(entry.serverErrors.length, 0, "unexpected server errors");
+    assert.equal(entry.consoleErrors.length, 0, "browser console errors");
+    entry.checks.push("real transport resumed, graph responsive, no uncaught errors or overflow");
+    await page.screenshot({ path: `${evidenceDir}/${name}-recovered.png`, fullPage: true });
+    await context.close();
+  } catch (error) {
+    report.failures.push(`${name}: ${error instanceof Error ? error.stack : String(error)}`);
+  } finally {
+    await browser?.close();
+  }
+}
+fs.writeFileSync(`${evidenceDir}/browser-resilience.json`, JSON.stringify(report, null, 2));
+console.log(JSON.stringify(report, null, 2));
+assert.equal(report.failures.length, 0, "isolated browser certification failed");
