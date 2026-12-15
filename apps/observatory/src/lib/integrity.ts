@@ -74,15 +74,15 @@ export function normalizeIdArray(
 export interface ContradictionLike {
   id?: string;
   belief_ids?: unknown;
+  left?: unknown;
+  right?: unknown;
   supporting_evidence_ids?: unknown;
   contradicting_evidence_ids?: unknown;
-  [key: string]: unknown;
 }
 
 export interface OpportunityLike {
   id?: string;
   belief_ids?: unknown;
-  [key: string]: unknown;
 }
 
 export function normalizeContradictionRecord<T extends ContradictionLike>(
@@ -90,6 +90,13 @@ export function normalizeContradictionRecord<T extends ContradictionLike>(
 ): NormalizeResult<T> {
   const id = typeof item.id === "string" ? item.id : "unknown";
   const belief = normalizeIdArray(item.belief_ids, `contradiction:${id}.belief_ids`);
+  // Legacy sovereign records explicitly identify the two beliefs as left/right.
+  // Preserve those attributable links; do not infer evidence attribution.
+  if (belief.issues.some((issue) => issue.kind === "missing") &&
+      typeof item.left === "string" && item.left.trim() &&
+      typeof item.right === "string" && item.right.trim()) {
+    belief.value = [item.left, item.right];
+  }
   const supporting = normalizeIdArray(
     item.supporting_evidence_ids,
     `contradiction:${id}.supporting_evidence_ids`
@@ -149,11 +156,11 @@ export function normalizeContradictionList<T extends ContradictionLike>(
   const issues: IntegrityIssue[] = [];
   for (let i = 0; i < items.length; i += 1) {
     const entry = items[i];
-    if (!entry || typeof entry !== "object") {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry) || typeof entry.id !== "string" || !entry.id.trim()) {
       issues.push({
         path: `${path}[${i}]`,
         kind: "malformed",
-        detail: "record is not an object",
+        detail: "record must be an object with a nonempty string id",
       });
       continue;
     }
@@ -190,11 +197,11 @@ export function normalizeOpportunityList<T extends OpportunityLike>(
   const issues: IntegrityIssue[] = [];
   for (let i = 0; i < items.length; i += 1) {
     const entry = items[i];
-    if (!entry || typeof entry !== "object") {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry) || typeof entry.id !== "string" || !entry.id.trim()) {
       issues.push({
         path: `${path}[${i}]`,
         kind: "malformed",
-        detail: "record is not an object",
+        detail: "record must be an object with a nonempty string id",
       });
       continue;
     }
@@ -216,4 +223,38 @@ export function formatIntegrityErrors(issues: IntegrityIssue[]): string[] {
           : "";
       return `integrity:${issue.path}: ${issue.kind}: ${issue.detail}${counts}`;
     });
+}
+
+/** Read the raw envelope before any fallback can conceal a missing collection. */
+export function readListEnvelope(value: unknown, path: string): NormalizeResult<unknown[]> {
+  if (value == null) return { value: [], issues: [{ path, kind: "missing", detail: "response envelope absent" }] };
+  if (typeof value !== "object" || Array.isArray(value)) {
+    return { value: [], issues: [{ path, kind: "malformed", detail: "expected response object" }] };
+  }
+  const items = (value as { items?: unknown }).items;
+  if (items == null) return { value: [], issues: [{ path, kind: "missing", detail: "items collection absent" }] };
+  if (!Array.isArray(items)) return { value: [], issues: [{ path, kind: "malformed", detail: "items must be an array" }] };
+  return { value: items, issues: [] };
+}
+
+export function hasIntegrityFailure(issues: readonly IntegrityIssue[]): boolean {
+  return issues.some((issue) => issue.kind !== "empty");
+}
+
+/** A degraded observation never advances the last fully validated timestamp. */
+export function observationFreshness(capturedAt: string, previousVerifiedAt: string | null, errors: readonly string[], issues: readonly IntegrityIssue[]) {
+  const stale = errors.length > 0 || hasIntegrityFailure(issues);
+  return { stale, verifiedAt: stale ? previousVerifiedAt : capturedAt };
+}
+
+/** A deterministic, delimiter-safe representation of JSON payloads. */
+export function canonicalObservation(value: unknown): string {
+  function canonical(input: unknown): unknown {
+    if (Array.isArray(input)) return input.map(canonical);
+    if (input !== null && typeof input === "object") {
+      return Object.fromEntries(Object.entries(input).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([key, item]) => [key, canonical(item)]));
+    }
+    return input;
+  }
+  return JSON.stringify(canonical(value));
 }

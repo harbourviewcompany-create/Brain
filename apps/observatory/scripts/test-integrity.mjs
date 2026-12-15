@@ -1,6 +1,6 @@
 /**
  * Deterministic regression tests for Observatory relationship integrity.
- * Mirrors src/lib/integrity.ts contracts without requiring a TS test runner.
+ * Executes the actual production integrity implementation.
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -13,78 +13,16 @@ function assert(condition, message) {
   if (!condition) failures.push(message);
 }
 
-function normalizeIdArray(value, pathName) {
-  if (value === undefined || value === null) {
-    return { value: [], issues: [{ path: pathName, kind: "missing", detail: "relationship collection absent" }] };
-  }
-  if (!Array.isArray(value)) {
-    return {
-      value: [],
-      issues: [{ path: pathName, kind: "malformed", detail: `expected array, received ${typeof value}` }],
-    };
-  }
-  const preserved = [];
-  let rejected = 0;
-  for (const item of value) {
-    if (typeof item === "string" && item.trim()) preserved.push(item);
-    else rejected += 1;
-  }
-  const issues = [];
-  if (rejected > 0) {
-    issues.push({
-      path: pathName,
-      kind: "rejected_element",
-      detail: `${rejected} non-string or empty element(s) rejected`,
-      rejectedCount: rejected,
-      preservedCount: preserved.length,
-    });
-  }
-  if (value.length === 0) {
-    issues.push({ path: pathName, kind: "empty", detail: "relationship collection present and empty", preservedCount: 0 });
-  }
-  return { value: preserved, issues };
-}
-
-function normalizeContradictionRecord(item) {
-  const id = typeof item.id === "string" ? item.id : "unknown";
-  const belief = normalizeIdArray(item.belief_ids, `contradiction:${id}.belief_ids`);
-  const supporting = normalizeIdArray(item.supporting_evidence_ids, `contradiction:${id}.supporting_evidence_ids`);
-  const contradicting = normalizeIdArray(item.contradicting_evidence_ids, `contradiction:${id}.contradicting_evidence_ids`);
-  return {
-    value: {
-      ...item,
-      belief_ids: belief.value,
-      supporting_evidence_ids: supporting.value,
-      contradicting_evidence_ids: contradicting.value,
-    },
-    issues: [...belief.issues, ...supporting.issues, ...contradicting.issues],
-  };
-}
-
-function normalizeContradictionList(items) {
-  if (items === undefined || items === null) {
-    return { value: [], issues: [{ path: "contradictions", kind: "missing", detail: "collection absent" }] };
-  }
-  if (!Array.isArray(items)) {
-    return {
-      value: [],
-      issues: [{ path: "contradictions", kind: "malformed", detail: `expected array, received ${typeof items}` }],
-    };
-  }
-  const value = [];
-  const issues = [];
-  for (let i = 0; i < items.length; i += 1) {
-    const entry = items[i];
-    if (!entry || typeof entry !== "object") {
-      issues.push({ path: `contradictions[${i}]`, kind: "malformed", detail: "record is not an object" });
-      continue;
-    }
-    const normalized = normalizeContradictionRecord(entry);
-    value.push(normalized.value);
-    issues.push(...normalized.issues);
-  }
-  return { value, issues };
-}
+// Transpile the actual production module, not a duplicate implementation.
+const { default: ts } = await import("typescript");
+const source = fs.readFileSync(path.join(root, "src/lib/integrity.ts"), "utf8");
+const compiled = ts.transpileModule(source, {
+  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
+}).outputText;
+const {
+  normalizeIdArray, normalizeContradictionRecord, normalizeContradictionList,
+  normalizeOpportunityList, readListEnvelope, observationFreshness, canonicalObservation,
+} = await import("data:text/javascript;base64," + Buffer.from(compiled).toString("base64"));
 
 {
   const r = normalizeIdArray(undefined, "t.belief_ids");
@@ -143,6 +81,32 @@ function normalizeContradictionList(items) {
   assert(r.issues.some((i) => i.path === "contradictions[1]"), "index path for bad record");
 }
 
+{
+  const r = normalizeContradictionList([{ id: "legacy", left: "b1", right: "b2" }, [], {}]);
+  assert(JSON.stringify(r.value[0].belief_ids) === '["b1","b2"]', "legacy sovereign belief links preserved");
+  assert(r.value.length === 1 && r.issues.some((i) => i.kind === "missing"), "invalid records rejected and legacy gap reported");
+}
+{
+  const r = normalizeOpportunityList([{ id: "o1", belief_ids: ["b1", null] }, null]);
+  assert(r.value.length === 1 && r.value[0].belief_ids[0] === "b1" && r.issues.length === 2, "opportunity normalization");
+}
+{
+  assert(readListEnvelope({}, "x").issues[0].kind === "missing", "missing envelope items diagnosed");
+  assert(readListEnvelope({ items: {} }, "x").issues[0].kind === "malformed", "invalid envelope items diagnosed");
+  assert(readListEnvelope({ items: [] }, "x").issues.length === 0, "explicit empty collection valid");
+}
+{
+  const prior = "2026-01-01T00:00:00Z", current = "2026-01-01T00:01:00Z";
+  assert(observationFreshness(current, prior, ["read failed"], []).verifiedAt === prior, "failed read cannot advance verifiedAt");
+  assert(observationFreshness(current, null, [], [{path:"x",kind:"missing",detail:"missing"}]).verifiedAt === null, "first degraded read not verified");
+  assert(observationFreshness(current, prior, [], []).verifiedAt === current, "valid read advances verifiedAt");
+}
+{
+  assert(canonicalObservation({b:1,a:2}) === canonicalObservation({a:2,b:1}), "canonical object order");
+  assert(canonicalObservation(["a,b"]) !== canonicalObservation(["a","b"]), "delimiter collision prevented");
+  assert(canonicalObservation({source:"a",target:"b",weight:1}) !== canonicalObservation({source:"a",target:"b",weight:2}), "edge change preserved");
+}
+
 const integritySrc = fs.readFileSync(path.join(root, "src/lib/integrity.ts"), "utf8");
 for (const token of [
   "normalizeIdArray",
@@ -165,7 +129,7 @@ for (const token of [
   "AbortController",
   "generationRef",
   "stale: true",
-  "relationKey",
+  "canonicalObservation",
   "integrityIssues",
 ]) {
   assert(hookSrc.includes(token), `useBrainObservatory must include ${token}`);
@@ -177,4 +141,4 @@ if (failures.length) {
   for (const failure of failures) console.error(" -", failure);
   process.exit(1);
 }
-console.log("integrity regressions passed (10 cases + source contracts)");
+console.log("production integrity module regression cases and source contracts passed");
