@@ -104,3 +104,24 @@ export async function observe(surface: Surface, signal: AbortSignal): Promise<Ob
   if (!response.ok) throw new ReadFailure(response.status);
   return decodeObservation(surface, await response.json());
 }
+
+export type CognitiveActivity = { observedAt: string; truncated: boolean; items: { id: string; summary: string; type: string; at: string; aggregate: string; correlation: string | null; causation: string | null }[] };
+function timestamp(value: unknown): string {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}T/.test(value) || !Number.isFinite(Date.parse(value)) || !/(Z|[+-]\d{2}:\d{2})$/.test(value)) throw new Error("Invalid activity timestamp");
+  return value;
+}
+export function decodeCognitiveActivity(value: unknown): CognitiveActivity {
+  const data = object(value);
+  if (data.contract !== "recorded-cognition-v1" || typeof data.truncated !== "boolean" || !Array.isArray(data.items) || data.items.length > 50) throw new Error("Invalid activity contract");
+  const seen = new Set<string>();
+  return { observedAt: timestamp(data.observed_at), truncated: data.truncated, items: data.items.map((raw: unknown) => {
+    const item = object(raw);
+    const id = identity(item.id);
+    if (seen.has(id)) throw new Error("Duplicate activity identity");
+    seen.add(id);
+    return { id, summary: text(item.summary), type: identity(item.event_type), at: timestamp(item.occurred_at),
+      aggregate: identity(item.aggregate_type) + " " + identity(item.aggregate_id),
+      correlation: item.correlation_id === null ? null : identity(item.correlation_id),
+      causation: item.causation_id === null ? null : identity(item.causation_id) };
+  }) };
+}

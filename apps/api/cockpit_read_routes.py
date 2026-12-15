@@ -14,7 +14,44 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import NAMESPACE_URL, uuid5
 
+from fastapi import HTTPException
+
 from brain.attention import AttentionMarket, AttentionSignal
+
+# Public-facing labels describe recorded operations, never inferred model thoughts.
+_ACTIVITY_LABELS = {
+    "observation.received": "Observation received",
+    "attention.scored": "Attention evaluated",
+    "memory.working_stored": "Working memory stored",
+    "memory.working_evicted": "Working memory evicted",
+    "evidence.created": "Evidence recorded",
+    "belief.created": "Belief created",
+    "belief.updated": "Belief revised",
+    "contradiction.detected": "Contradiction detected",
+    "cognitive_task.selected": "Cognitive task selected",
+    "prediction.resolved": "Prediction resolved",
+    "outcome.recorded": "Outcome recorded",
+    "learning.attribution_recorded": "Learning attribution recorded",
+    "graph.edge_rewired": "Graph relationship revised",
+    "cycle.completed": "Cognitive cycle completed",
+    "dream.night_phase": "Consolidation phase recorded",
+}
+
+
+def _activity_item(event: Any) -> dict[str, Any]:
+    # Deliberately exclude free-form stimulus, metadata, task payloads and
+    # private model internals. No synthetic timestamp or correlation identity.
+    return {
+        "id": str(event.id),
+        "event_type": event.event_type,
+        "summary": _ACTIVITY_LABELS[event.event_type],
+        "occurred_at": event.occurred_at.isoformat(),
+        "aggregate_type": str(event.aggregate_type),
+        "aggregate_id": str(event.aggregate_id),
+        "correlation_id": str(event.correlation_id) if event.correlation_id else None,
+        "causation_id": str(event.causation_id) if event.causation_id else None,
+    }
+
 
 _attention_market = AttentionMarket()
 
@@ -212,6 +249,25 @@ def _learning_event_item(event: Any) -> dict[str, Any]:
 
 def register_cockpit_read_routes(app: Any, *, api_module: Any) -> None:
     """Register the cockpit read model on the canonical FastAPI app."""
+
+    @app.get("/cognitive-activity")
+    def cognitive_activity():
+        """Bounded observation of recorded events, not an active-run heartbeat."""
+        store = _event_store(api_module)
+        recent = getattr(store, "read_recent", None)
+        if not callable(recent):
+            raise HTTPException(status_code=503, detail="bounded_event_reader_unavailable")
+        try:
+            events = list(recent(event_types=set(_ACTIVITY_LABELS), limit=51))
+            items = [_activity_item(event) for event in events[:50]]
+        except Exception:
+            raise HTTPException(status_code=503, detail="cognitive_activity_unavailable") from None
+        return {
+            "contract": "recorded-cognition-v1",
+            "items": items,
+            "truncated": len(events) > 50,
+            "observed_at": datetime.now(UTC).isoformat(),
+        }
 
     @app.get("/signals")
     def list_signals():

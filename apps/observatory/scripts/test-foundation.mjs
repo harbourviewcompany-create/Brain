@@ -9,7 +9,7 @@ const dir = mkdtempSync(path.join(tmpdir(), "foundation-contract-"));
 try {
   execFileSync(process.execPath, ["node_modules/typescript/bin/tsc", "src/lib/operator-foundation.ts", "--outDir", dir, "--module", "esnext", "--target", "es2022", "--moduleResolution", "bundler", "--strict"], { stdio: "inherit" });
   await rename(path.join(dir, "operator-foundation.js"), path.join(dir, "operator-foundation.mjs"));
-  const { decodeObservation, decodeReceipt } = await import(pathToFileURL(path.join(dir, "operator-foundation.mjs")).href);
+  const { decodeObservation, decodeReceipt, decodeCognitiveActivity } = await import(pathToFileURL(path.join(dir, "operator-foundation.mjs")).href);
   assert.equal(decodeObservation("health", { status: "ok", beliefs: 0 }).fields[4].value, "0");
   assert.throws(() => decodeObservation("health", { status: {} }));
   assert.throws(() => decodeObservation("health", { status: "ok", beliefs: -1 }));
@@ -36,5 +36,12 @@ try {
   assert.equal(explicitProbability.find(f=>f.label==="Confidence").value,"0.7");
   assert.throws(()=>decodeObservation("predictions",{items:[{...canonicalPrediction,confidence:1.1}]}));
   assert.throws(()=>decodeObservation("predictions",{items:[{...canonicalPrediction,confidence:null}]}));
+  const activityRow = {id:"e1",event_type:"cycle.completed",summary:"Cognitive cycle completed",occurred_at:"2026-12-15T12:00:00+00:00",aggregate_type:"cycle",aggregate_id:"c1",correlation_id:"c1",causation_id:null};
+  const activity = {contract:"recorded-cognition-v1",observed_at:"2026-12-15T12:01:00Z",truncated:false,items:[activityRow]};
+  assert.equal(decodeCognitiveActivity(activity).items[0].correlation,"c1");
+  assert.throws(()=>decodeCognitiveActivity({...activity,items:[activityRow,activityRow]}));
+  assert.throws(()=>decodeCognitiveActivity({...activity,observed_at:"unknown"}));
+  assert.throws(()=>decodeCognitiveActivity({...activity,contract:"simulated"}));
+  assert.throws(()=>decodeCognitiveActivity({...activity,items:[{...activityRow,causation_id:undefined}]}));
   console.log("Foundation runtime contract tests passed");
 } finally { await rm(dir, { recursive: true, force: true }); }
