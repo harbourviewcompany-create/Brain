@@ -237,6 +237,31 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
   assert(retained[0] === "contradiction:x.supporting_evidence_ids", "mixed observations identify retained fields");
 }
 
+{
+  // Real authority selector; replace I/O adapters, never duplicate selection logic.
+  const {resolveRuntimeAuthority} = await loadProduction("src/lib/brain-upstream.ts", source =>
+    source.replace('import { getVercelOidcToken } from "@vercel/oidc";', 'const getVercelOidcToken = async () => "";')
+      .replace('import { handleSovereign } from "@/lib/sovereign-brain";', 'const handleSovereign = async () => { throw new Error("unexpected fallback"); };'));
+  const valid = {BRAIN_API_URL:"https://brain.example.com/api",BRAIN_API_ALLOWED_HOSTS:"brain.example.com",VERCEL:"1"};
+  assert(resolveRuntimeAuthority(valid).mode === "upstream", "approved exact upstream");
+  for (const env of [
+    {...valid,BRAIN_API_ALLOWED_HOSTS:""},
+    {...valid,BRAIN_API_ALLOWED_HOSTS:"example.com"},
+    {...valid,BRAIN_API_URL:"https://evil.example.com/api"},
+    {...valid,BRAIN_API_URL:"http://brain.example.com/api"},
+    {...valid,BRAIN_API_URL:"https://user:secret@brain.example.com/api"},
+    {...valid,BRAIN_API_URL:"https://brain.example.com:8080/api"},
+    {...valid,BRAIN_API_URL:"https://brain.example.com/api?bad=1"},
+    {...valid,BRAIN_API_URL:"https://brain.example.com/api#bad"},
+    {...valid,BRAIN_RUNTIME_MODE:"sovereign"},
+    {...valid,BRAIN_API_URL:""},
+    {VERCEL:"1",OBSERVATORY_ISOLATED_TEST:"1"},
+    {NODE_ENV:"production"},
+  ]) assert(resolveRuntimeAuthority(env).mode === "blocked", "invalid or ambiguous source must never fall through to sovereign");
+  assert(resolveRuntimeAuthority({VERCEL:"1",BRAIN_RUNTIME_MODE:"sovereign"}).mode === "sovereign", "explicit sovereign selection");
+  assert(resolveRuntimeAuthority({NODE_ENV:"production",OBSERVATORY_ISOLATED_TEST:"1"}).mode === "sovereign", "isolated CI selection");
+}
+
 const integritySrc = fs.readFileSync(path.join(root, "src/lib/integrity.ts"), "utf8");
 for (const token of [
   "normalizeIdArray",

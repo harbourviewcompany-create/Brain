@@ -23,6 +23,7 @@ jobs:
       run:
         working-directory: apps/observatory
     env:
+      OBSERVATORY_ISOLATED_TEST: "1"
       BRAIN_API_URL: ""
       BRAIN_API_KEY: ""
       BRAIN_API_ALLOWED_HOSTS: ""
