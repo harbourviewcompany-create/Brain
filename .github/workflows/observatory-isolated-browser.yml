@@ -45,6 +45,11 @@ jobs:
           node-version: 22
       - name: Install exact application dependencies
         run: npm ci --no-audit --no-fund
+      - name: Produce lockfile repair evidence if clean install failed
+        if: failure()
+        run: |
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+          git diff -- package-lock.json
       - name: Verify app and produce production build
         run: npm run verify
       - name: Install isolated browser tooling
