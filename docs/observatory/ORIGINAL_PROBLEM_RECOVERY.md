@@ -8,11 +8,11 @@ Restore the original operator Observatory with genuine Brain cognitive records a
 
 | Gate | Required evidence | Current status |
 |---|---|---|
-| Runtime authority | Exact approved source, authenticated read path, no automatic alternate memory selection | Candidate correction in this branch; hosting configuration not verified |
-| Historical memory | Original snapshot/ledger provenance, read-only inspection, identity and record reconciliation, isolated restore | HOLD; authoritative original bytes/database ownership not proven |
+| Runtime authority | Exact approved source, authenticated read path, no automatic alternate memory selection | Candidate authority guard implemented; legacy production configuration independently verified incompatible with zero-cost policy |
+| Historical memory | Original snapshot/ledger provenance, read-only inspection, identity and record reconciliation, isolated restore | HOLD; original Supabase inspected: bootstrap-only records, not accumulated cognitive memory |
 | Live execution | Persisted execution/event IDs, timestamps and liveness from actual runtime, not polling-driven or inferred activity | HOLD |
 | Source integrity | 21 independently validated endpoint contracts, explicit degradation and retention, upstream origin and age evidence | Local validation implemented; upstream authority not certified |
-| Rendering | Exact-head Chromium and WebKit fully styled render, graph interactions, zero unhandled errors and fault recovery | Chromium passed prior head; native WebKit investigation running |
+| Rendering | Exact-head Chromium and WebKit fully styled render, graph interactions, zero unhandled errors and fault recovery | Chromium passed prior head; native WebKit still fails; physical iPhone not tested |
 | Device | Physical iPhone Safari, authorized genuine source, reconnection and sustained interaction | Not performed |
 | Release | Security and restore gates, exact-head CI, explicit owner authorization | HOLD; original archive assets also missing |
 
@@ -50,3 +50,25 @@ Restore the original operator Observatory with genuine Brain cognitive records a
 ### Completed discovery evidence (0cbb9a5)
 
 Workflow 49664207261 completed successfully as a discovery operation, not historical certification. Artifact 16938691333 contains metadata only. Blob credential not configured in GitHub; Turso credentials not configured; PostgreSQL connection value failed initial URI validation. No original memory bytes were recovered. The follow-up probe accepts libpq keyword and supported URI DSNs but requires the original Brain Supabase project identity before making a connection. Do not copy production credentials into logs or substitute unrelated projects.
+
+## Original Supabase restoration and read-only inspection (2026-12-15)
+
+Owner explicitly authorized pausing Jozef's World and reactivating the existing Brain project. Management API independently confirmed Brain ACTIVE_HEALTHY, Jozef's World INACTIVE and Harbourview Platform ACTIVE_HEALTHY. No new project or plan upgrade was initiated.
+
+Source: existing project fkvwjhevjjfoiyoaeuzf. SQL used read-only transactions; event and inbox fingerprint queries returned transaction_read_only=on. All 22 public application tables were counted.
+
+| Relation | Exact count |
+|---|---:|
+| brain_events | 1 |
+| sensory_inbox | 1 |
+| actions, belief_evidence, beliefs, bitemporal_facts, cognitive_cycle_runs, cognitive_experiment_results, cognitive_experiments, cognitive_tasks, entities, evidence, graph_edges, graph_nodes, homeostatic_snapshots, memory_items, neuromodulator_snapshots, observations, outcomes, projection_checkpoints, rewire_events, sources | 0 each |
+| storage.objects | 0 |
+| storage.buckets | 0 |
+
+Ledger event: system.initialized, aggregate_type=brain, occurred_at=2026-08-23T05:15:46.620704Z. SHA-256 of PostgreSQL to_jsonb(row)::text (UTF-8): 36c728df41b388572ea44ed593c42dcbd0234906d335d1c646f3a899cb8e2173. Whole ledger ordered row-digest concatenation SHA-256: 25296099e97f40a8b364205951d77eda3b7be6105da7d3103748ea5107e437c8.
+
+Inbox source_key=system.bootstrap, pending, attempts=0, created_at=2026-08-23T05:25:29.240590Z; never claimed or completed. Row fingerprint by the same PostgreSQL method: c9acd7380f5bf43395f101f78db61f1ed7240191aa61fe64873b54a91e1def22.
+
+Five recorded Supabase migrations, all dated 2026-08-23: brain_init, cognitive_runtime, cognitive_security_hardening, cognitive_database_tuning, continuous_cognition. No sovereign_snapshot relation was present in the inspected application schema.
+
+Conclusion: this original project contains bootstrap state only. It does not provide the accumulated historical cognition sought by the owner. The observed fingerprints identify the inspected records, not independent proof of a complete earlier history. No data was changed. Do not seed or run cognition, point production at this project, or treat the accessible project as the verified accumulated-memory authority. Pursue authentic Vercel Blob snapshot or original Railway ledger/backup. Historical recovery and production release remain HOLD.
