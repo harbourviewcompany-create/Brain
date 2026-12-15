@@ -362,6 +362,9 @@ class HeartbeatService:
         deferred = getattr(getattr(self.learning, "predictions", None), "deferred_status", None)
         if callable(deferred):
             out["deferred_learning"] = deferred()
+            retry_status = getattr(self.learning.predictions, "deferred_retry_status", None)
+            if callable(retry_status):
+                out["deferred_retry_control"] = retry_status()
         try:
             out["mind"] = self._runner.mind.status()
         except Exception:
