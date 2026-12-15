@@ -63,22 +63,24 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 /** Soft request: null on 404 only. Auth errors still throw so cockpit shows them. */
 async function requestOptional<T>(path: string, signal?: AbortSignal): Promise<T | null> {
-  try {
-    const res = await fetch(`${BFF}${path}`, {
-      headers: { "content-type": "application/json" },
-      cache: "no-store",
-      signal,
-    });
-    if (res.status === 404) return null;
-    if (!res.ok) {
-      const body = await res.text().catch(() => "");
-      throw new Error(`Brain API ${res.status}: ${body || res.statusText}`);
-    }
-    return res.json() as Promise<T>;
-  } catch (e) {
-    if (e instanceof Error && e.message.includes("404")) return null;
-    throw e;
+  const res = await fetch(`${BFF}${path}`, {
+    headers: { "content-type": "application/json" },
+    cache: "no-store",
+    signal,
+  });
+  if (res.status === 404) return null;
+  if (!res.ok) {
+    const body = await res.text().catch(() => "");
+    throw new Error(`Brain API ${res.status}: ${body || res.statusText}`);
   }
+  return res.json() as Promise<T>;
+}
+
+function optionalItems<T>(data: { items: T[] } | null, path: string, signal?: AbortSignal): T[] {
+  // The Observatory supplies a signal and must distinguish unavailable from empty.
+  if (data === null && !signal) return [];
+  if (!data || !Array.isArray(data.items)) throw new Error(`${path}: items unavailable or malformed`);
+  return data.items;
 }
 
 export async function getHealth(signal?: AbortSignal): Promise<HealthResponse> {
@@ -231,12 +233,12 @@ export async function getOrganismSelfState(signal?: AbortSignal): Promise<Organi
 
 export async function listOrganismCuriosity(signal?: AbortSignal): Promise<OrganismCuriosityTask[]> {
   const data = await requestOptional<{ items: OrganismCuriosityTask[] }>("/organism/curiosity", signal);
-  return data?.items ?? [];
+  return optionalItems(data, "/organism/curiosity", signal);
 }
 
 export async function listOrganismAgencyActions(signal?: AbortSignal): Promise<OrganismAgencyAction[]> {
   const data = await requestOptional<{ items: OrganismAgencyAction[] }>("/organism/agency-actions", signal);
-  return data?.items ?? [];
+  return optionalItems(data, "/organism/agency-actions", signal);
 }
 
 export async function approveOrganismAgencyAction(actionId: string, approvedBy: string) {
@@ -248,7 +250,7 @@ export async function approveOrganismAgencyAction(actionId: string, approvedBy: 
 
 export async function listOrganismQuarantine(signal?: AbortSignal): Promise<OrganismQuarantineItem[]> {
   const data = await requestOptional<{ items: OrganismQuarantineItem[] }>("/organism/quarantine", signal);
-  return data?.items ?? [];
+  return optionalItems(data, "/organism/quarantine", signal);
 }
 
 export async function getOrganismPersistenceStatus(signal?: AbortSignal): Promise<OrganismPersistenceStatus | null> {

@@ -258,3 +258,50 @@ export function canonicalObservation(value: unknown): string {
   }
   return JSON.stringify(canonical(value));
 }
+
+/** Retain only previously observed fields that the new record does not supply.
+ * A malformed field cannot freeze the entire live collection. Explicit empty
+ * arrays and valid incoming links are authoritative for that observation.
+ */
+export function reconcileRelationshipRecords<T extends { id?: string }>(
+  current: NormalizeResult<T[]>, previous: readonly T[], prefix: string, fields: readonly (keyof T & string)[]
+): T[] {
+  const known = new Map(previous.map((item) => [item.id, item]));
+  return current.value.map((item) => {
+    const prior = known.get(item.id);
+    if (!prior) return item;
+    const next = { ...item };
+    for (const field of fields) {
+      const missing = current.issues.some((issue) => issue.path === `${prefix}:${item.id}.${field}` &&
+        (issue.kind === "missing" || issue.kind === "malformed"));
+      const incoming = item[field];
+      const old = prior[field];
+      if (missing && Array.isArray(incoming) && incoming.length === 0 &&
+          Array.isArray(old) && old.every((id) => typeof id === "string" && id.trim())) {
+        next[field] = old;
+      }
+    }
+    return next;
+  });
+}
+
+/** A bounded poll settles even if an underlying transport ignores cancellation. */
+export async function runPollWithDeadline<T>(pending: Promise<T>, controller: AbortController, deadlineMs: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
+  try {
+    const cancellation = new Promise<never>((_, reject) => {
+      onAbort = () => reject(new DOMException("poll cancelled", "AbortError"));
+      if (controller.signal.aborted) onAbort();
+      else controller.signal.addEventListener("abort", onAbort, { once: true });
+      timer = setTimeout(() => {
+        reject(new Error("poll deadline exceeded"));
+        controller.abort();
+      }, deadlineMs);
+    });
+    return await Promise.race([pending, cancellation]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    if (onAbort) controller.signal.removeEventListener("abort", onAbort);
+  }
+}

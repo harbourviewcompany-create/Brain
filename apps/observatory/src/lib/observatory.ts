@@ -37,7 +37,7 @@ function strings(value: unknown): string[] {
 }
 
 function timestamp(value: Record<string, unknown>): string | undefined {
-  const candidate = value.updated_at ?? value.created_at ?? value.valid_from ?? value.known_at;
+  const candidate = value.updated_at ?? value.created_at ?? value.occurred_at ?? value.valid_from ?? value.known_at;
   return typeof candidate === "string" && candidate ? candidate : undefined;
 }
 
@@ -496,28 +496,30 @@ export function buildCognitiveScene(snapshot: ObservatorySnapshot): CognitiveSce
     addEdge(sceneByObject.get(beliefId ?? ""), nodeId, "forecasts", confidence);
   });
 
+  const reportedNumber = (value: unknown) => typeof value === "number" && Number.isFinite(value) ? value.toFixed(2) : "not reported";
   [...snapshot.outcomes].sort((a, b) => a.id.localeCompare(b.id)).forEach((outcome) => {
     const payload = record(outcome);
     const layer = layerForPayload(payload);
-    const accuracy = clamp(number(outcome.prediction_accuracy));
+    const accuracyReported = typeof outcome.prediction_accuracy === "number" && Number.isFinite(outcome.prediction_accuracy);
+    const accuracy = accuracyReported ? clamp(outcome.prediction_accuracy) : 0;
     const nodeId = idFor("outcome", outcome.id);
     addNode({
       id: nodeId,
       objectId: outcome.id,
       kind: "outcome",
       layer,
-      label: `Outcome · ${Math.round(accuracy * 100)}% accuracy`,
-      summary: `Value created ${number(outcome.value_created).toFixed(2)}`,
+      label: accuracyReported ? `Outcome · ${Math.round(accuracy * 100)}% accuracy` : "Outcome · accuracy not reported",
+      summary: `Value created ${reportedNumber(outcome.value_created)}`,
       ...(layer === "diagnostic" ? band(outcome.id, 0.48, 0.54, 0.84, 0.92) : arc(outcome.id, 0.71, 0.79, 0.15, 0.09, 0, Math.PI)),
       size: layer === "diagnostic" ? 7 : 8 + accuracy * 9,
       importance: layer === "diagnostic" ? 0.34 : 0.5 + accuracy * 0.38,
       timestamp: timestamp(payload),
       route: "/learning",
       metrics: [
-        metric("accuracy", `${Math.round(accuracy * 100)}%`, accuracy > 0.7 ? "success" : "warning"),
-        metric("value", number(outcome.value_created).toFixed(2)),
-        metric("trust impact", number(outcome.trust_impact).toFixed(2)),
-        metric("legal risk", number(outcome.legal_risk).toFixed(2)),
+        metric("accuracy", accuracyReported ? `${Math.round(accuracy * 100)}%` : "not reported", accuracyReported && accuracy > 0.7 ? "success" : "warning"),
+        metric("value", reportedNumber(outcome.value_created)),
+        metric("trust impact", reportedNumber(outcome.trust_impact)),
+        metric("legal risk", reportedNumber(outcome.legal_risk)),
         metric("channel", layer),
       ],
       payload,

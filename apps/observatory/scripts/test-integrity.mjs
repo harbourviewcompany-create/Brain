@@ -22,6 +22,7 @@ const compiled = ts.transpileModule(source, {
 const {
   normalizeIdArray, normalizeContradictionRecord, normalizeContradictionList,
   normalizeOpportunityList, readListEnvelope, observationFreshness, canonicalObservation,
+  reconcileRelationshipRecords, runPollWithDeadline,
 } = await import("data:text/javascript;base64," + Buffer.from(compiled).toString("base64"));
 
 {
@@ -105,6 +106,73 @@ const {
   assert(canonicalObservation({b:1,a:2}) === canonicalObservation({a:2,b:1}), "canonical object order");
   assert(canonicalObservation(["a,b"]) !== canonicalObservation(["a","b"]), "delimiter collision prevented");
   assert(canonicalObservation({source:"a",target:"b",weight:1}) !== canonicalObservation({source:"a",target:"b",weight:2}), "edge change preserved");
+}
+
+{
+  const old = [{ id: "old", belief_ids: ["prior"], supporting_evidence_ids: ["evidence"], contradicting_evidence_ids: [] }];
+  const normalized = normalizeContradictionList([
+    { id: "old", belief_ids: [], contradicting_evidence_ids: [] },
+    { id: "new", belief_ids: ["new-belief"], supporting_evidence_ids: [], contradicting_evidence_ids: [] },
+  ]);
+  const result = reconcileRelationshipRecords(normalized, old, "contradiction", ["belief_ids","supporting_evidence_ids","contradicting_evidence_ids"]);
+  assert(result.length === 2 && result[1].belief_ids[0] === "new-belief", "legacy record cannot freeze new observations");
+  assert(result[0].belief_ids.length === 0 && result[0].supporting_evidence_ids[0] === "evidence", "explicit empty wins; missing field retains prior observed link");
+}
+{
+  const controller = new AbortController();
+  assert(await runPollWithDeadline(Promise.resolve("ok"), controller, 1000) === "ok" && !controller.signal.aborted, "successful poll clears deadline");
+  const hung = new AbortController();
+  let timeout = false;
+  try { await runPollWithDeadline(new Promise(() => {}), hung, 5); } catch (error) { timeout = error.message === "poll deadline exceeded"; }
+  assert(timeout && hung.signal.aborted, "hung poll is bounded and aborts");
+  const cancelled = new AbortController();
+  const pending = runPollWithDeadline(new Promise(() => {}), cancelled, 1000);
+  cancelled.abort();
+  let aborted = false;
+  try { await pending; } catch (error) { aborted = error.name === "AbortError"; }
+  assert(aborted, "unmount cancellation settles even an uncooperative transport");
+}
+async function loadProduction(relativePath, rewrite = (source) => source) {
+  const source = fs.readFileSync(path.join(root, relativePath), "utf8");
+  const compiled = ts.transpileModule(source, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
+  }).outputText;
+  return import("data:text/javascript;base64," + Buffer.from(rewrite(compiled)).toString("base64"));
+}
+{
+  // Exercise the real sovereign writer with an isolated, deterministic store fixture.
+  const fixtureModule = `
+    const nowValue = "2026-01-01T00:00:00Z";
+    const belief = (id, statement) => ({id, statement, confidence: 0.8, state: "established", created_at: nowValue, updated_at: nowValue, version: 1, evidence_ids: [], contradiction_ids: []});
+    export const fixture = { goals: [], beliefs: new Map([["a",belief("a","Continuity without storage")],["b",belief("b","Continuity requires durable storage")]]), contradictions: [], predictions: new Map(), outcomes: [], curiosity: [], phase: "wake", ticks: 1, sleepPressure: 0.1 };
+    export const store = () => fixture;
+    export const now = () => nowValue;
+    export const clamp = (n) => Math.max(0, Math.min(1,n));
+  `;
+  const url = "data:text/javascript;base64," + Buffer.from(fixtureModule).toString("base64");
+  const {fixture} = await import(url);
+  const {evolveAfterTick} = await loadProduction("src/lib/sovereign-evolve.ts", (source) => source.replace('"./sovereign-engine"', JSON.stringify(url)));
+  evolveAfterTick();
+  const written = fixture.contradictions[0];
+  assert(JSON.stringify(written?.belief_ids) === '["a","b"]' && written?.status === "open", "real sovereign writer emits canonical belief links");
+  assert(written?.supporting_evidence_ids.length === 0 && written?.contradicting_evidence_ids.length === 0, "writer does not invent evidence attribution");
+  const normalized = normalizeContradictionList([{id:"legacy",left:"a",right:"b"}, ...fixture.contradictions]);
+  const snapshot = {
+    capturedAt:"2026-01-01T00:00:00Z", verifiedAt:null, stale:true, signature:"fixture",
+    health:null, runner:null, signals:[], evidence:[], workingMemory:null, beliefs:[...fixture.beliefs.values()],
+    predictions:[], edges:[], contradictions:normalized.value, curiosity:[], sources:[], approvals:[], opportunities:[],
+    outcomes:[{id:"out-1",prediction_id:"p1",result:"confirmed",occurred_at:"2026-01-01T00:00:00Z"}],
+    learningEvents:[], organism:null, selfState:null, organismCuriosity:[], agencyActions:[], quarantine:[], persistence:null,
+    integrityIssues:normalized.issues, errors:["legacy relationships incomplete"]
+  };
+  const {buildCognitiveScene} = await loadProduction("src/lib/observatory.ts");
+  const {buildLivingBrainModel} = await loadProduction("src/lib/living-brain.ts");
+  const scene = buildCognitiveScene(snapshot);
+  const model = buildLivingBrainModel(snapshot, scene);
+  assert(scene.nodes.some((node) => node.objectId === "legacy") && scene.nodes.some((node) => node.objectId === written.id), "real scene renders legacy and canonical contradictions");
+  assert(scene.nodes.some((node) => node.objectId === "out-1" && node.label.includes("not reported")), "unreported outcome metrics are not fabricated");
+  assert(model.outcomes[0]?.id === "out-1" && model.state === "degraded", "real living model handles legacy outcomes");
+  assert(model.warnings.some((warning) => warning.label === "OUTCOME ATTRIBUTION INCOMPLETE"), "outcome completeness warning");
 }
 
 const integritySrc = fs.readFileSync(path.join(root, "src/lib/integrity.ts"), "utf8");

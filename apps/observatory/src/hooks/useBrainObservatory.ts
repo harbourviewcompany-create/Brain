@@ -30,6 +30,8 @@ import {
   hasIntegrityFailure,
   observationFreshness,
   readListEnvelope,
+  reconcileRelationshipRecords,
+  runPollWithDeadline,
   normalizeIdArray,
   normalizeContradictionList,
   normalizeOpportunityList,
@@ -51,7 +53,15 @@ async function fetchBff<T>(path: string, signal?: AbortSignal): Promise<T> {
 }
 
 function valueOr<T>(result: PromiseSettledResult<T>, fallback: T, label: string, errors: string[]): T {
-  if (result.status === "fulfilled") return result.value;
+  if (result.status === "fulfilled") {
+    if (result.value === null || result.value === undefined || typeof result.value !== "object" ||
+        Array.isArray(result.value) !== Array.isArray(fallback) ||
+        (Array.isArray(result.value) && result.value.some((item) => !item || typeof item !== "object" || Array.isArray(item)))) {
+      errors.push(`integrity:${label}: unavailable or malformed response`);
+      return fallback;
+    }
+    return result.value;
+  }
   const reason = result.reason;
   errors.push(`${label}: ${reason instanceof Error ? reason.message : String(reason)}`);
   return fallback;
@@ -95,6 +105,7 @@ export function useBrainObservatory() {
   const [snapshot, setSnapshot] = useState<ObservatorySnapshot | null>(null);
   const [history, setHistory] = useState<ObservatorySnapshot[]>([]);
   const [loading, setLoading] = useState(true);
+  const [pollError, setPollError] = useState<string | null>(null);
   const currentRef = useRef<ObservatorySnapshot | null>(null);
   const inFlightRef = useRef(false);
   const generationRef = useRef(0);
@@ -133,7 +144,6 @@ export function useBrainObservatory() {
       const errors: string[] = [];
       const integrityIssues: IntegrityIssue[] = [];
 
-      let deadline: ReturnType<typeof setTimeout> | undefined;
       try {
         const signal = controller.signal;
         const pending = Promise.allSettled([
@@ -159,15 +169,7 @@ export function useBrainObservatory() {
           listOrganismQuarantine(signal),
           getOrganismPersistenceStatus(signal),
         ] as const);
-        const reads = await Promise.race([
-          pending,
-          new Promise<never>((_, reject) => {
-            deadline = setTimeout(() => {
-              reject(new Error("poll deadline exceeded"));
-              controller.abort();
-            }, POLL_DEADLINE_MS);
-          }),
-        ]);
+        const reads = await runPollWithDeadline(pending, controller, POLL_DEADLINE_MS);
 
         if (cancelled || generation !== generationRef.current) return;
 
@@ -176,15 +178,22 @@ export function useBrainObservatory() {
         const contradictionsNorm = rawContradictions === null ? null : normalizeContradictionList<Contradiction>(rawContradictions);
         const opportunitiesNorm = rawOpportunities === null ? null : normalizeOpportunityList<Opportunity>(rawOpportunities);
         integrityIssues.push(...(contradictionsNorm?.issues ?? []), ...(opportunitiesNorm?.issues ?? []));
-        const contradictions = contradictionsNorm && (!hasIntegrityFailure(contradictionsNorm.issues) || !previous)
-          ? contradictionsNorm.value : previous?.contradictions ?? [];
-        const opportunities = opportunitiesNorm && (!hasIntegrityFailure(opportunitiesNorm.issues) || !previous)
-          ? opportunitiesNorm.value : previous?.opportunities ?? [];
-        const evidence = listOr(reads[3], previous?.evidence ?? [], "evidence", errors).map((item) => {
+        const contradictions = contradictionsNorm
+          ? reconcileRelationshipRecords(contradictionsNorm, previous?.contradictions ?? [], "contradiction",
+              ["belief_ids", "supporting_evidence_ids", "contradicting_evidence_ids"])
+          : previous?.contradictions ?? [];
+        const opportunities = opportunitiesNorm
+          ? reconcileRelationshipRecords(opportunitiesNorm, previous?.opportunities ?? [], "opportunity", ["belief_ids"])
+          : previous?.opportunities ?? [];
+        const evidenceIssues: IntegrityIssue[] = [];
+        const evidenceRecords = listOr(reads[3], previous?.evidence ?? [], "evidence", errors).map((item) => {
           const normalized = normalizeIdArray(item.belief_ids, `evidence:${item.id}.belief_ids`);
-          integrityIssues.push(...normalized.issues);
+          evidenceIssues.push(...normalized.issues);
           return { ...item, belief_ids: normalized.value };
         });
+        integrityIssues.push(...evidenceIssues);
+        const evidence = reconcileRelationshipRecords({ value: evidenceRecords, issues: evidenceIssues },
+          previous?.evidence ?? [], "evidence", ["belief_ids"]);
 
         const capturedAt = new Date().toISOString();
         const nextWithoutSignature: Omit<ObservatorySnapshot, "signature"> = {
@@ -227,25 +236,28 @@ export function useBrainObservatory() {
           if (existing.at(-1)?.signature === next.signature) return existing;
           return [...existing, next].slice(-MAX_SNAPSHOTS);
         });
+        setPollError(null);
         setLoading(false);
       } catch (error) {
         if (cancelled || generation !== generationRef.current) return;
         if (error instanceof Error && error.name === "AbortError") return;
         const message = error instanceof Error ? error.message : String(error);
+        setPollError(message);
         if (previous) {
           const staleSnapshot: ObservatorySnapshot = {
             ...previous,
             errors: [...previous.errors.filter((entry) => !entry.startsWith("poll:")), `poll: ${message}`],
             stale: true,
           };
+          staleSnapshot.signature = signatureOf(staleSnapshot);
           currentRef.current = staleSnapshot;
           setSnapshot(staleSnapshot);
+          setHistory((existing) => existing.at(-1)?.signature === staleSnapshot.signature ? existing : [...existing, staleSnapshot].slice(-MAX_SNAPSHOTS));
         } else {
           errors.push(`poll: ${message}`);
           setLoading(false);
         }
       } finally {
-        if (deadline !== undefined) clearTimeout(deadline);
         if (generation === generationRef.current) {
           inFlightRef.current = false;
           if (!cancelled) schedule();
@@ -272,5 +284,5 @@ export function useBrainObservatory() {
     };
   }, []);
 
-  return { snapshot, history, loading };
+  return { snapshot, history, loading, pollError };
 }

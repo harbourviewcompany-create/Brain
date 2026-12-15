@@ -15,6 +15,7 @@ interface Props {
   history: ObservatorySnapshot[];
   scene: CognitiveScene;
   loading: boolean;
+  pollError?: string | null;
   onOpenGraph: () => void;
 }
 
@@ -43,8 +44,13 @@ function pct(value: number | null | undefined): string {
   return `${Math.round(Math.max(0, Math.min(1, value)) * 100)}%`;
 }
 
-function short(value: string, max = 92): string {
+function short(value: unknown, max = 92): string {
+  if (typeof value !== "string" || !value.trim()) return "not reported";
   return value.length <= max ? value : `${value.slice(0, max - 1)}…`;
+}
+
+function reportedNumber(value: unknown): string {
+  return typeof value === "number" && Number.isFinite(value) ? value.toFixed(2) : "not reported";
 }
 
 function displayDate(value?: string | null): string {
@@ -54,6 +60,7 @@ function displayDate(value?: string | null): string {
 }
 
 function payloadSummary(payload: Record<string, unknown>): string {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return "Event payload not reported";
   const candidates = [payload.rationale, payload.reason, payload.operation, payload.reward_score, payload.prediction_error];
   for (const candidate of candidates) {
     if (Array.isArray(candidate) && candidate.length) return candidate.map(String).join(" · ");
@@ -63,7 +70,7 @@ function payloadSummary(payload: Record<string, unknown>): string {
   return "Recorded cognitive change";
 }
 
-export function LivingCognitiveMachine({ snapshot, history, scene, loading, onOpenGraph }: Props) {
+export function LivingCognitiveMachine({ snapshot, history, scene, loading, pollError, onOpenGraph }: Props) {
   const model = useMemo(() => buildLivingBrainModel(snapshot, scene), [snapshot, scene]);
   const [command, setCommand] = useState("");
   const [mode, setMode] = useState<BrainCommandMode>("solve");
@@ -134,11 +141,13 @@ export function LivingCognitiveMachine({ snapshot, history, scene, loading, onOp
           <div><strong>BRAIN</strong><small>LIVING COGNITIVE MACHINE</small></div>
         </div>
         <div className={styles.liveMetrics} aria-label="Live Brain status">
-          <span><small>STATE</small><b>{loading ? "SYNC" : model.state.toUpperCase()}</b></span>
+          <span><small>STATE</small><b>{loading ? "SYNC" : !snapshot && pollError ? "UNAVAILABLE" : model.state.toUpperCase()}</b></span>
           <span><small>CYCLES</small><b>{snapshot?.runner?.ticks ?? snapshot?.health?.heartbeat?.ticks ?? 0}</b></span>
         </div>
         <button className={styles.graphButton} type="button" onClick={onOpenGraph}>Graph</button>
       </header>
+
+      {pollError && <p role="alert">Observation unavailable: {short(pollError, 240)}</p>}
 
       <section className={styles.commandIntake} aria-labelledby="command-intake-title">
         <div className={styles.conduitLabel} id="command-intake-title">COMMAND INTAKE · DURABLE PERCEPTION CONDUIT</div>
@@ -177,7 +186,7 @@ export function LivingCognitiveMachine({ snapshot, history, scene, loading, onOp
           <summary>Command history <b>{model.commandHistory.length}</b></summary>
           {model.commandHistory.length ? model.commandHistory.map((item) => (
             <button key={item.id} type="button" onClick={() => setCommand(item.content)}>
-              <span>{item.mode.toUpperCase()}</span><strong>{short(item.content, 110)}</strong><small>{displayDate(item.createdAt)} · attention {item.attention.toFixed(2)}</small>
+              <span>{item.mode.toUpperCase()}</span><strong>{short(item.content, 110)}</strong><small>{displayDate(item.createdAt)} · attention {reportedNumber(item.attention)}</small>
             </button>
           )) : <p>No operator commands are present in the durable signal stream.</p>}
         </details>
@@ -254,14 +263,14 @@ export function LivingCognitiveMachine({ snapshot, history, scene, loading, onOp
           </button>
           <button className={`${styles.region} ${styles.feedback}`} type="button" onClick={() => { setRegion("feedback"); setInspection("region"); }}>
             <span className={styles.step}>7</span><strong>FEEDBACK</strong><small>OUTCOME ATTRIBUTION</small>
-            {model.outcomes[0] ? <p>Value {model.outcomes[0].value_created.toFixed(2)}<em>prediction accuracy {pct(model.outcomes[0].prediction_accuracy)}</em></p> : <p>No attributable outcome recorded.</p>}
+            {model.outcomes[0] ? <p>Value {reportedNumber(model.outcomes[0].value_created)}<em>prediction accuracy {pct(model.outcomes[0].prediction_accuracy)}</em></p> : <p>No attributable outcome recorded.</p>}
           </button>
         </div>
 
         <button className={`${styles.region} ${styles.learning}`} type="button" onClick={() => { setRegion("learning"); setInspection("region"); }}>
           <span className={styles.step}>8</span><strong>LEARNING</strong><small>DURABLE STRUCTURAL CHANGE</small>
           <div className={styles.learningFlow}>
-            {model.learningEvents.slice(0, 4).map((event) => <span key={event.id}><i /><b>{event.event_type.replaceAll(".", " ")}</b><small>{short(payloadSummary(event.payload), 56)}</small></span>)}
+            {model.learningEvents.slice(0, 4).map((event) => <span key={event.id}><i /><b>{typeof event.event_type === "string" ? event.event_type.replaceAll(".", " ") : "Event type not reported"}</b><small>{short(payloadSummary(event.payload), 56)}</small></span>)}
             {!model.learningEvents.length && <span className={styles.empty}>No structural learning event is available on the read model.</span>}
           </div>
         </button>
@@ -314,7 +323,7 @@ export function LivingCognitiveMachine({ snapshot, history, scene, loading, onOp
       <section className={styles.evolution} aria-labelledby="evolution-title">
         <header><div><small>DURABLE HISTORY</small><h2 id="evolution-title">BRAIN EVOLUTION</h2></div><span>{model.learningEvents.length} recent changes</span></header>
         <div className={styles.evolutionTrack}>
-          {model.learningEvents.map((event) => <button key={event.id} type="button" onClick={() => { setInspection("pathway", event.aggregate_id); document.getElementById("inspect-title")?.scrollIntoView({ behavior: motion === "off" ? "auto" : "smooth", block: "start" }); }}><i /><b>{event.event_type.replaceAll(".", " ")}</b><span>{short(payloadSummary(event.payload), 80)}</span><small>{displayDate(event.occurred_at)}</small></button>)}
+          {model.learningEvents.map((event) => <button key={event.id} type="button" onClick={() => { setInspection("pathway", event.aggregate_id); document.getElementById("inspect-title")?.scrollIntoView({ behavior: motion === "off" ? "auto" : "smooth", block: "start" }); }}><i /><b>{typeof event.event_type === "string" ? event.event_type.replaceAll(".", " ") : "Event type not reported"}</b><span>{short(payloadSummary(event.payload), 80)}</span><small>{displayDate(event.occurred_at)}</small></button>)}
           {!model.learningEvents.length && <p>No durable learning-history events are available yet.</p>}
         </div>
       </section>

@@ -88,7 +88,7 @@ const EMPTY_DIFF: FieldDiff = {
 };
 
 export function BrainObservatory() {
-  const { snapshot, history, loading } = useBrainObservatory();
+  const { snapshot, history, loading, pollError } = useBrainObservatory();
   const [graphOpen, setGraphOpen] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [scrubIndex, setScrubIndex] = useState<number | null>(null);
@@ -156,6 +156,7 @@ export function BrainObservatory() {
         history={history}
         scene={liveScene}
         loading={loading}
+        pollError={pollError}
         onOpenGraph={() => setGraphOpen(true)}
       />
 
