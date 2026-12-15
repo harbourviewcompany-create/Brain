@@ -335,7 +335,9 @@ export function LivingCognitiveMachine({ snapshot, history, scene, loading, poll
           {Object.entries(snapshot.sourceObservations).map(([source, observation]) => <div key={source} data-observation-source={source} data-observation-status={observation.status}>
             <strong>{observation.endpoint} · {observation.status}</strong>
             <p>Received: {displayDate(observation.receivedAt)} · Last locally validated: {displayDate(observation.lastValidatedAt)}</p>
+            <p>Displayed payload received: {displayDate(observation.displayedAt)}</p>
             {observation.retained && <p>Displaying previously received data.</p>}
+            {observation.retainedFields.length > 0 && <p>Previously observed relationship fields retained: {observation.retainedFields.join(", ")}</p>}
             {observation.issues.length > 0 && <p>{observation.issues.join("; ")}</p>}
           </div>)}
         </div>

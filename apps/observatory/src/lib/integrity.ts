@@ -264,7 +264,8 @@ export function canonicalObservation(value: unknown): string {
  * arrays and valid incoming links are authoritative for that observation.
  */
 export function reconcileRelationshipRecords<T extends { id?: string }>(
-  current: NormalizeResult<T[]>, previous: readonly T[], prefix: string, fields: readonly (keyof T & string)[]
+  current: NormalizeResult<T[]>, previous: readonly T[], prefix: string, fields: readonly (keyof T & string)[],
+  onRetained: (path: string) => void = () => {},
 ): T[] {
   const known = new Map(previous.map((item) => [item.id, item]));
   return current.value.map((item) => {
@@ -279,6 +280,7 @@ export function reconcileRelationshipRecords<T extends { id?: string }>(
       if (missing && Array.isArray(incoming) && incoming.length === 0 &&
           Array.isArray(old) && old.every((id) => typeof id === "string" && id.trim())) {
         next[field] = old;
+        onRetained(`${prefix}:${item.id}.${field}`);
       }
     }
     return next;
@@ -314,7 +316,7 @@ export function observationSignature(snapshot: object): string {
   const sources = recordValue((snapshot as { sourceObservations?: unknown }).sourceObservations);
   if (sources) semantic.sourceObservations = Object.fromEntries(Object.entries(sources).map(([key, value]) => {
     const observation = recordValue(value);
-    return [key, { status: observation?.status, retained: observation?.retained, issues: observation?.issues }];
+    return [key, { status: observation?.status, retained: observation?.retained, retainedFields: observation?.retainedFields, issues: observation?.issues }];
   }));
   return canonicalObservation(semantic);
 }
@@ -339,6 +341,9 @@ export interface SourceObservation {
   lastValidatedAt: string | null;
   lastReceivedAt: string | null;
   retained: boolean;
+  /** Timestamp of the newest projected payload; null when no usable data exists. */
+  displayedAt: string | null;
+  retainedFields: string[];
   issues: string[];
 }
 export type SourceObservations = Record<ObservationSource, SourceObservation>;
@@ -419,17 +424,18 @@ export function validateSourcePayload(source: ObservationSource, raw: unknown): 
 export function sourceObservation(
   source: ObservationSource, previous: SourceObservation | undefined,
   attemptedAt: string, receivedAt: string | null, raw: unknown,
-  issues: readonly string[], retained: boolean,
+  issues: readonly string[], retained: boolean, retainedFields: readonly string[] = [], projected = receivedAt !== null && raw != null,
 ): SourceObservation {
   const invalid = issues.length > 0 || receivedAt === null;
   const collection = Array.isArray(raw) ? raw : recordValue(raw)?.items;
-  const status = invalid ? retained ? "stale" : receivedAt === null ? "unavailable" : "degraded"
+  const status = invalid ? retained ? "stale" : !projected ? "unavailable" : "degraded"
     : Array.isArray(collection) && collection.length === 0 ? "empty" : "fresh";
   return {
     endpoint: OBSERVATION_SOURCES[source], status, attemptedAt, receivedAt,
     lastReceivedAt: receivedAt ?? previous?.lastReceivedAt ?? null,
     lastValidatedAt: invalid ? previous?.lastValidatedAt ?? null : receivedAt,
-    retained, issues: [...issues],
+    retained, displayedAt: retained ? previous?.displayedAt ?? null : projected ? receivedAt : null,
+    retainedFields: [...retainedFields], issues: [...issues],
   };
 }
 
@@ -448,4 +454,50 @@ export function boundedSourceRead<T>(pending: Promise<T>, signal: AbortSignal, r
     if (signal.aborted) abort();
     else signal.addEventListener("abort", abort, { once: true });
   });
+}
+
+/** Reject payloads that cannot safely be rendered. Missing legacy attribution
+ * is still reported separately and may be shown with explicit missing labels.
+ * No coercion of objects into cognitive claims or graph labels is permitted. */
+export function unsafeProjectionIssues(source: ObservationSource, raw: unknown): string[] {
+  const issues: string[] = [];
+  const objects = ["health", "runner", "workingMemory", "organism", "selfState", "persistence"];
+  const bare = ["organismCuriosity", "agencyActions", "quarantine"];
+  const rows = objects.includes(source) ? [raw] : bare.includes(source) ? raw : recordValue(raw)?.items;
+  if (!Array.isArray(rows)) return ["unsafe or unavailable collection"];
+  const stringFields: Partial<Record<ObservationSource, string[]>> = {
+    health: ["status","version","database","persistence"],
+    signals: ["source_id"], evidence: ["claim","source_id"],
+    beliefs: ["statement","state"], predictions: ["statement","status","belief_id"],
+    edges: ["id","source","target","source_node_id","target_node_id","relation"],
+    contradictions: ["status"], curiosity: ["title","status","linked_object_id","linked_object_type"],
+    sources: ["name","kind","status"], approvals: ["state","action_id"],
+    opportunities: ["title","status"], outcomes: ["prediction_id","action_id"],
+    learningEvents: ["event_type","aggregate_id"], persistence: ["store"],
+  };
+  const requiredLabels: Partial<Record<ObservationSource, string[]>> = {
+    beliefs: ["statement"], curiosity: ["title"], sources: ["name"], opportunities: ["title"],
+  };
+  rows.forEach((row, index) => {
+    const obj = recordValue(row);
+    // Existing relationship normalizers handle malformed individual records;
+    // other collection types retain the previous source on malformed rows.
+    if (!obj) {
+      if (source !== "contradictions" && source !== "opportunities") issues.push(`${source}[${index}]: unsafe record`);
+      return;
+    }
+    for (const field of stringFields[source] ?? []) {
+      if (obj[field] != null && typeof obj[field] !== "string") issues.push(`${source}[${index}].${field}: unsafe non-string render value`);
+    }
+    for (const field of requiredLabels[source] ?? []) {
+      if (!str(obj[field])) issues.push(`${source}[${index}].${field}: required render label absent`);
+    }
+    if (source === "runner" && obj.ticks != null && !num(obj.ticks)) issues.push("runner.ticks: unsafe value");
+    if (source === "health") {
+      const heartbeat = recordValue(obj.heartbeat);
+      if (heartbeat?.ticks != null && !num(heartbeat.ticks)) issues.push("health.heartbeat.ticks: unsafe value");
+    }
+    if (source === "evidence" && obj.supports != null && !bool(obj.supports)) issues.push(`${source}[${index}].supports: unsafe stance`);
+  });
+  return issues;
 }

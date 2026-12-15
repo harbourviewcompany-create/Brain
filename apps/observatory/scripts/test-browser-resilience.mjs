@@ -49,6 +49,11 @@ for (const [name, engine, viewport] of [
     page.on("response", response => { if (response.status() >= 500) entry.serverErrors.push(`${response.status()} ${new URL(response.url()).pathname}`); });
     let reads = 0;
     let fault = "none";
+    let unsafeBeliefs = false;
+    await page.route("**/api/brain/beliefs", async route => {
+      if (unsafeBeliefs) await route.fulfill({json:{items:[{id:"ci-invalid-label",statement:{bad:true},confidence:0.5,state:"hypothesis"}]}});
+      else await route.continue();
+    });
     const target = "**/api/brain/contradictions";
     await page.route(target, async route => {
       reads += 1;
@@ -107,8 +112,16 @@ for (const [name, engine, viewport] of [
     });
     assert(reads > before, "polling continued after malformed input");
     await page.locator('[data-observation-source="contradictions"]:is([data-observation-status="fresh"],[data-observation-status="empty"])').waitFor({ timeout: 30000 });
+    unsafeBeliefs = true;
+    await page.locator('[data-observation-source="beliefs"][data-observation-status="stale"]').waitFor({ timeout: 30000 });
+    assert.equal(await healthRow.getAttribute("data-observation-status"), "fresh");
+    await page.getByRole("button", { name: "Graph", exact: true }).click();
+    await page.getByRole("dialog").waitFor();
+    await page.getByRole("button", { name: "Close cognitive graph inspector" }).click();
+    unsafeBeliefs = false;
+    await page.locator('[data-observation-source="beliefs"][data-observation-status="fresh"]').waitFor({ timeout: 30000 });
     await page.locator('details[aria-label="Source integrity and freshness"] summary').click();
-    entry.checks.push("all 21 sources tracked; independent health freshness, contradiction degradation and recovery");
+    entry.checks.push("all 21 sources tracked; independent health freshness, contradiction degradation and recovery; unsafe belief projection rejected");
     await page.getByRole("button", { name: "Graph", exact: true }).click();
     await page.getByRole("dialog").waitFor();
     await page.getByRole("button", { name: "Close cognitive graph inspector" }).click();

@@ -34,6 +34,7 @@ import {
   boundedSourceRead,
   sourceObservation,
   validateSourcePayload,
+  unsafeProjectionIssues,
   OBSERVATION_SOURCES,
   type ObservationSource,
   type SourceObservations,
@@ -150,6 +151,10 @@ export function useBrainObservatory() {
       const attemptedAt = new Date().toISOString();
       const received = new Map<ObservationSource, string>();
       const sourceObservations = {} as SourceObservations;
+      const retainedFields = new Map<ObservationSource, string[]>();
+      const markRetained = (source: ObservationSource) => (path: string) => {
+        retainedFields.set(source, [...(retainedFields.get(source) ?? []), path]);
+      };
       const read = <T,>(source: ObservationSource, promise: Promise<T>) =>
         boundedSourceRead(promise, controller.signal, () => received.set(source, new Date().toISOString()));
       const deadline = setTimeout(() => controller.abort(new Error("poll deadline exceeded")), POLL_DEADLINE_MS);
@@ -158,12 +163,15 @@ export function useBrainObservatory() {
         const issueStart = integrityIssues.length;
         const raw = result.status === "fulfilled" ? result.value : undefined;
         const validation = result.status === "fulfilled" ? validateSourcePayload(source, raw) : ["read unavailable"];
-        const value = project();
-        const details = [...validation, ...errors.slice(errorStart), ...formatIntegrityErrors(integrityIssues.slice(issueStart))];
+        const unsafe = result.status === "fulfilled" ? unsafeProjectionIssues(source, raw) : [];
+        const value = unsafe.length ? fallback : project();
+        const details = [...validation, ...unsafe, ...errors.slice(errorStart), ...formatIntegrityErrors(integrityIssues.slice(issueStart))];
         const prior = previous?.sourceObservations?.[source];
-        const retained = !!prior?.lastReceivedAt && details.length > 0 && value === fallback;
-        sourceObservations[source] = sourceObservation(source, prior, attemptedAt, received.get(source) ?? null, raw, details, retained);
-        if (validation.length) errors.push(...validation.map(issue => `source:${source}: ${issue}`));
+        const usedFallback = details.length > 0 && value === fallback;
+        const retained = !!prior?.displayedAt && usedFallback;
+        const projected = result.status === "fulfilled" && !usedFallback && raw != null;
+        sourceObservations[source] = sourceObservation(source, prior, attemptedAt, received.get(source) ?? null, raw, details, retained, retainedFields.get(source), projected);
+        if (validation.length || unsafe.length) errors.push(...[...validation, ...unsafe].map(issue => `source:${source}: ${issue}`));
         return value;
       };
       try {
@@ -201,7 +209,7 @@ export function useBrainObservatory() {
           if (raw === null) return fallback;
           const normalized = normalizeContradictionList<Contradiction>(raw);
           integrityIssues.push(...normalized.issues);
-          return reconcileRelationshipRecords(normalized, fallback, "contradiction", ["belief_ids", "supporting_evidence_ids", "contradicting_evidence_ids"]);
+          return reconcileRelationshipRecords(normalized, fallback, "contradiction", ["belief_ids", "supporting_evidence_ids", "contradicting_evidence_ids"], markRetained("contradictions"));
         });
         const opportunities = track("opportunities", reads[12], previous?.opportunities ?? [], () => {
           const fallback = previous?.opportunities ?? [];
@@ -209,7 +217,7 @@ export function useBrainObservatory() {
           if (raw === null) return fallback;
           const normalized = normalizeOpportunityList<Opportunity>(raw);
           integrityIssues.push(...normalized.issues);
-          return reconcileRelationshipRecords(normalized, fallback, "opportunity", ["belief_ids"]);
+          return reconcileRelationshipRecords(normalized, fallback, "opportunity", ["belief_ids"], markRetained("opportunities"));
         });
         const evidence = track("evidence", reads[3], previous?.evidence ?? [], () => {
           const fallback = previous?.evidence ?? [];
@@ -222,7 +230,7 @@ export function useBrainObservatory() {
             return { ...item, belief_ids: result.value };
           });
           integrityIssues.push(...evidenceIssues);
-          return reconcileRelationshipRecords({ value: normalized, issues: evidenceIssues }, fallback, "evidence", ["belief_ids"]);
+          return reconcileRelationshipRecords({ value: normalized, issues: evidenceIssues }, fallback, "evidence", ["belief_ids"], markRetained("evidence"));
         });
 
         const capturedAt = new Date().toISOString();
@@ -282,7 +290,7 @@ export function useBrainObservatory() {
             sourceObservations: Object.fromEntries(Object.keys(OBSERVATION_SOURCES).map(key => {
               const source = key as ObservationSource;
               const prior = previous.sourceObservations?.[source];
-              return [source, sourceObservation(source, prior, attemptedAt, null, undefined, ["poll assembly failed"], !!prior?.lastReceivedAt)];
+              return [source, sourceObservation(source, prior, attemptedAt, null, undefined, ["poll assembly failed"], !!prior?.displayedAt)];
             })) as SourceObservations,
           };
           staleSnapshot.signature = signatureOf(staleSnapshot);

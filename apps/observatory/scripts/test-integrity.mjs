@@ -23,7 +23,7 @@ const {
   normalizeIdArray, normalizeContradictionRecord, normalizeContradictionList,
   normalizeOpportunityList, readListEnvelope, observationFreshness, canonicalObservation,
   reconcileRelationshipRecords, runPollWithDeadline, observationSignature,
-  OBSERVATION_SOURCES, sourceObservation, validateSourcePayload, boundedSourceRead,
+  OBSERVATION_SOURCES, sourceObservation, validateSourcePayload, boundedSourceRead, unsafeProjectionIssues,
 } = await import("data:text/javascript;base64," + Buffer.from(compiled).toString("base64"));
 
 {
@@ -203,6 +203,38 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
   controller.abort(new Error("deadline"));
   const result = await joined;
   assert(result[0].status === "fulfilled" && result[1].status === "rejected" && arrivals === 1, "deadline preserves completed independent reads");
+}
+
+{
+  const objects = {
+    health: {status:"ok",version:"1",persistence:"in-process"},
+    runner: {ticks:1,total_processed:0},
+    workingMemory: {size:0,capacity:9,observed_at:null},
+    organism: {self_state:{}}, selfState: {current_focus_summary:null},
+    persistence: {store:"isolated",reachable:true}
+  };
+  const bare = new Set(["organismCuriosity","agencyActions","quarantine"]);
+  const time = "2026-01-01T00:00:00Z";
+  for (const source of Object.keys(OBSERVATION_SOURCES)) {
+    const valid = objects[source] ?? (bare.has(source) ? [] : {items:[]});
+    const issues = validateSourcePayload(source, valid);
+    assert(issues.length === 0, `${source}: valid contract accepted`);
+    assert(unsafeProjectionIssues(source, valid).length === 0, `${source}: valid projection`);
+    const verified = sourceObservation(source, undefined, time, time, valid, issues, false);
+    assert(verified.lastValidatedAt === time && verified.displayedAt === time, `${source}: validation and projection independently recorded`);
+    const invalid = validateSourcePayload(source, null);
+    assert(invalid.length > 0, `${source}: missing payload rejected`);
+    const degraded = sourceObservation(source, verified, time, null, undefined, invalid, true, [], false);
+    assert(degraded.status === "stale" && degraded.lastValidatedAt === time && degraded.displayedAt === time, `${source}: stale retained evidence`);
+  }
+  assert(unsafeProjectionIssues("beliefs", {items:[{id:"x",statement:{bad:true}}]}).length > 0, "object cannot be rendered as a belief label");
+  assert(unsafeProjectionIssues("health", {status:{bad:true}}).length > 0, "unsafe health label rejected");
+  assert(unsafeProjectionIssues("runner", {ticks:{bad:true}}).length > 0, "unsafe runner metric rejected");
+  assert(unsafeProjectionIssues("contradictions", {items:[{id:"x",left:"a",right:"b"}]}).length === 0, "legacy contradiction is render-safe but unverified");
+  const retained = [];
+  const normal = normalizeContradictionList([{id:"x",belief_ids:["b"],contradicting_evidence_ids:[]}]);
+  reconcileRelationshipRecords(normal,[{id:"x",belief_ids:["a"],supporting_evidence_ids:["e"],contradicting_evidence_ids:[]}],"contradiction",["supporting_evidence_ids"],p=>retained.push(p));
+  assert(retained[0] === "contradiction:x.supporting_evidence_ids", "mixed observations identify retained fields");
 }
 
 const integritySrc = fs.readFileSync(path.join(root, "src/lib/integrity.ts"), "utf8");
