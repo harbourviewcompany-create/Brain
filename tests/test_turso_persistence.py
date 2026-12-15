@@ -26,7 +26,7 @@ def uid(value: int) -> UUID:
 def event(
     value: int,
     *,
-    event_type: str = "belief.updated",
+    event_type: str = "fixture.updated",
     seconds: int = 0,
     causation: int | None = None,
     correlation: int | None = None,
@@ -64,19 +64,19 @@ def test_append_is_idempotent_and_preserves_causation_correlation(db):
     assert rows[0] == original
     assert rows[0].causation_id == uid(91)
     assert rows[0].correlation_id == uid(92)
-    assert store.count_by_type(["belief.updated"]) == {"belief.updated": 1}
+    assert store.count_by_type(["fixture.updated"]) == {"fixture.updated": 1}
 
 
 def test_append_many_matches_postgres_submitted_count_semantics(db):
     store = TursoEventStore(db)
     first = event(1)
-    second = event(2, event_type="cycle.completed")
+    second = event(2, event_type="fixture.completed")
 
     assert store.append_many([first, second, first]) == 3
     assert [item.id for item in store.read_all()] == [first.id, second.id]
-    assert store.count_by_type(["belief.updated", "cycle.completed"]) == {
-        "belief.updated": 1,
-        "cycle.completed": 1,
+    assert store.count_by_type(["fixture.updated", "fixture.completed"]) == {
+        "fixture.updated": 1,
+        "fixture.completed": 1,
     }
 
 
@@ -169,7 +169,7 @@ def test_compaction_preserves_complete_replay_across_archive_and_hot_history(db)
     assert result["segment_id"]
     assert len(result["sha256"]) == 64
     assert [item.id for item in store.read_all()] == [uid(1), uid(2), uid(3), uid(4)]
-    assert [item.id for item in store.read_recent(event_types=["belief.updated"], limit=4)] == [
+    assert [item.id for item in store.read_recent(event_types=["fixture.updated"], limit=4)] == [
         uid(4), uid(3), uid(2), uid(1)
     ]
     assert [item.id for item in store.read_after(old[1].occurred_at, old[1].id)] == [uid(3), uid(4)]
@@ -258,15 +258,25 @@ def test_storage_pressure_thresholds_are_machine_deterministic():
 
 
 def test_turso_cognition_counters_accept_shared_api_refresh_budget(db):
-    store = TursoBrainStore(db=db)
-    store.event_store.append(event(1, event_type="cycle.completed"))
     from brain.adapters.turso_cognition import TursoSensoryInbox
-    TursoSensoryInbox(db).enqueue(source_key="fixture", content="report", claim="claim")
-    assert store.cognition_counters(5.0)["cycle.completed"] == 1
-    assert store.cognition_counters(5.0)["signal.enqueued"] == 1
-    store.event_store.append(event(3, event_type="cycle.completed"))
-    assert store.cognition_counters(5.0)["cycle.completed"] == 2
+    from brain.cycle import CognitiveCycle, CognitiveStimulus
+
+    store = TursoBrainStore(db=db)
+    inbox = TursoSensoryInbox(db)
+    owner = inbox.acquire_execution()
+    assert owner is not None
+    for count in (1, 2):
+        item_id = inbox.enqueue(source_key="fixture", content="report", claim="claim")
+        item = inbox.claim_next(owner)
+        staged = inbox.stage_cycle(owner)
+        result = CognitiveCycle(staged).process(CognitiveStimulus(
+            content="report", source_id="fixture", claim="claim",
+            metadata={"inbox_id": str(item_id), "claim_attempt": item["attempts"]}))
+        inbox.commit_staged_cycle(owner, item, result, staged)
+        assert store.cognition_counters(5.0)["cycle.completed"] == count
+        assert store.cognition_counters(5.0)["signal.enqueued"] == count
     assert store.cognition_counters()["cycle.completed"] == 2
+    inbox.release_execution(owner)
 
 
 @pytest.mark.parametrize("table", ["brain_events", "brain_event_type_counts"])
@@ -788,3 +798,52 @@ def test_protected_ingress_retry_requires_durable_queue_contract(db):
     assert retry.id == receipt.id
     assert ledger.read_all() == before
     assert inbox.stats()["total"] == 1
+
+
+@pytest.mark.parametrize("kind", [
+    "belief.created", "belief.updated", "evidence.created",
+    "contradiction.detected", "observation.received", "cycle.completed",
+])
+@pytest.mark.parametrize("owned", [False, True])
+def test_generic_writer_cannot_fabricate_core_transaction_events(db, kind, owned):
+    from brain.adapters.turso_cognition import TursoSensoryInbox
+
+    store = TursoEventStore(db)
+    inbox = TursoSensoryInbox(db)
+    owner = inbox.acquire_execution() if owned else None
+    baseline = event(1)
+    store.append(baseline)
+    forged = event(2, event_type=kind)
+    with pytest.raises(ValueError, match="authorized cognitive transaction"):
+        store.append(forged)
+    with pytest.raises(ValueError, match="authorized cognitive transaction"):
+        store.append_many([event(3), forged])
+    assert store.read_all() == [baseline]
+    assert db.fetchone("SELECT count(*) AS n FROM brain_event_ids")["n"] == 1
+    assert store.count_by_type([kind]) == {}
+    for table in ("beliefs", "evidence", "brain_cognitive_cycle_journal"):
+        assert db.fetchone(f"SELECT count(*) AS n FROM {table}")["n"] == 0
+    if owner is not None:
+        inbox.release_execution(owner)
+
+
+def test_direct_authorized_belief_learning_preserves_core_event_contract(db):
+    from brain.domain import Evidence
+    from brain.runtime import BrainRuntime
+
+    store = TursoBrainStore(db=db)
+    runtime = BrainRuntime(store)
+    belief = runtime.create_belief("An attributable observation", .5)
+    evidence = Evidence("An attributable observation", "independent-source", .8)
+    updated = runtime.learn(belief, evidence, True)
+    history = store.read_all()
+    assert {e.event_type for e in history} == {
+        "belief.created", "belief.updated", "evidence.created",
+    }
+    assert updated.version == 2
+    assert evidence.id in updated.supporting_evidence
+    assert db.fetchone("SELECT version FROM beliefs WHERE id=?", (str(belief.id),))["version"] == 2
+    for record in history:
+        with pytest.raises(ValueError, match="authorized cognitive transaction"):
+            store.append(record)
+    assert store.read_all() == history
