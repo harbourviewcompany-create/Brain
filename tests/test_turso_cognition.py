@@ -1563,3 +1563,111 @@ def test_atomic_cycle_forecast_survives_cold_restart_and_links_receipt(tmp_path)
         assert inbox.stats()["completed"] == 1
     finally:
         db.close()
+
+
+def test_deferred_learning_accepts_while_owned_and_recovers_after_restart(tmp_path):
+    from brain.adapters.turso_learning_store import (
+        TursoAttributionStore, TursoEdgeStore, TursoPredictionStore, TursoSourceStore,
+    )
+    from brain.learning import LearningService
+
+    path = str(tmp_path / "deferred-restart.sqlite")
+    db = TursoDatabase(path)
+    svc, edge, pred, outcome = _learning_fixture(db)
+    inbox = TursoSensoryInbox(db)
+    owner = inbox.acquire_execution()
+    operation = svc.predictions.enqueue_deferred_outcome(svc, outcome)
+    assert svc.predictions.enqueue_deferred_outcome(svc, outcome) == operation
+    with pytest.raises(ValueError, match="ownership"):
+        svc.predictions.drain_deferred_outcome(svc)
+    assert svc.predictions.deferred_status() == {"pending": 1, "completed": 0}
+    assert db.fetchone("SELECT count(*) AS n FROM brain_learning_receipts")["n"] == 0
+    inbox.release_execution(owner)
+    db.close()
+    db = TursoDatabase(path)
+    try:
+        svc = LearningService(TursoEventStore(db), predictions=TursoPredictionStore(db),
+                              edges=TursoEdgeStore(db), attributions=TursoAttributionStore(db),
+                              sources=TursoSourceStore(db))
+        result = svc.predictions.drain_deferred_outcome(svc)
+        assert result.attribution.outcome_id == outcome.id
+        assert svc.predictions.deferred_status() == {"pending": 0, "completed": 1}
+        before = svc.event_store.read_all()
+        assert svc.predictions.drain_deferred_outcome(svc) is None
+        assert svc.record_outcome(outcome) == result
+        assert svc.event_store.read_all() == before
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("fault", ["brain_learning_receipts", "brain_learning_adaptation", "brain_deferred_operations"])
+def test_deferred_completion_fault_rolls_back_learning(tmp_path, fault):
+    db = TursoDatabase(str(tmp_path / "deferred-fault.sqlite"))
+    try:
+        svc, edge, pred, outcome = _learning_fixture(db)
+        svc.predictions.enqueue_deferred_outcome(svc, outcome)
+        before = svc.event_store.read_all()
+        verb = "UPDATE" if fault == "brain_deferred_operations" else "INSERT"
+        db.execute(f"CREATE TRIGGER deferred_fault BEFORE {verb} ON {fault} "
+                   "BEGIN SELECT RAISE(ABORT,'deferred fault'); END")
+        db.commit()
+        with pytest.raises(Exception, match="deferred fault"):
+            svc.predictions.drain_deferred_outcome(svc)
+        assert svc.event_store.read_all() == before
+        assert svc.predictions.get(pred.id).status == pred.status
+        assert svc.edges.get_edge(edge.id) == edge
+        assert svc.predictions.deferred_status() == {"pending": 1, "completed": 0}
+        assert db.fetchone("SELECT count(*) AS n FROM brain_learning_receipts")["n"] == 0
+        db.execute("DROP TRIGGER deferred_fault")
+        db.commit()
+        assert svc.predictions.drain_deferred_outcome(svc).attribution.outcome_id == outcome.id
+        assert svc.predictions.deferred_status() == {"pending": 0, "completed": 1}
+    finally:
+        db.close()
+
+
+def test_deferred_operation_rejects_identity_and_payload_conflict(tmp_path):
+    from dataclasses import replace
+
+    db = TursoDatabase(str(tmp_path / "deferred-conflict.sqlite"))
+    try:
+        svc, edge, pred, outcome = _learning_fixture(db)
+        svc.predictions.enqueue_deferred_outcome(svc, outcome)
+        with pytest.raises(ValueError, match="identity conflicts"):
+            svc.predictions.enqueue_deferred_outcome(svc, replace(outcome, value_created=.2))
+        db.execute("UPDATE brain_deferred_operations SET request_sha256=?", ("0" * 64,))
+        db.commit()
+        before = svc.event_store.read_all()
+        with pytest.raises(ValueError, match="request integrity mismatch"):
+            svc.predictions.drain_deferred_outcome(svc)
+        assert svc.event_store.read_all() == before
+        assert svc.predictions.deferred_status() == {"pending": 1, "completed": 0}
+    finally:
+        db.close()
+
+
+def test_deferred_concurrent_workers_share_one_learning_receipt(tmp_path):
+    from brain.adapters.turso_learning_store import (
+        TursoAttributionStore, TursoEdgeStore, TursoPredictionStore, TursoSourceStore,
+    )
+    from brain.learning import LearningService
+
+    path = str(tmp_path / "deferred-concurrent.sqlite")
+    a, b = TursoDatabase(path), TursoDatabase(path)
+    try:
+        first, edge, pred, outcome = _learning_fixture(a)
+        second = LearningService(TursoEventStore(b), predictions=TursoPredictionStore(b),
+                                 edges=TursoEdgeStore(b), attributions=TursoAttributionStore(b),
+                                 sources=TursoSourceStore(b))
+        first.predictions.enqueue_deferred_outcome(first, outcome)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(lambda svc: svc.predictions.drain_deferred_outcome(svc),
+                                    [first, second]))
+        assert any(result is not None for result in results)
+        assert a.fetchone("SELECT count(*) AS n FROM brain_learning_receipts")["n"] == 1
+        assert a.fetchone("SELECT count(*) AS n FROM brain_learning_adaptation")["n"] == 1
+        assert first.predictions.deferred_status() == {"pending": 0, "completed": 1}
+        assert first.event_store.count_by_type(["outcome.recorded"]) == {"outcome.recorded": 1}
+    finally:
+        a.close()
+        b.close()

@@ -250,7 +250,9 @@ class HeartbeatService:
         finally:
             self._runner.execution_reservation = None
         self.inbox.release_execution(reservation)
-        return {**result, "execution": "completed", "ownership_generation": reservation[1]}
+        deferred = self._runner.drain_deferred_learning()
+        return {**result, "execution": "completed", "ownership_generation": reservation[1],
+                "deferred_learning": deferred}
 
     def _tick_owned(self, *, max_items: int = 1) -> dict[str, Any]:
         if not self._bootstrapped:
@@ -357,6 +359,9 @@ class HeartbeatService:
         }
         if callable(getattr(self.inbox, "execution_status", None)):
             out["ownership"] = self.inbox.execution_status()
+        deferred = getattr(getattr(self.learning, "predictions", None), "deferred_status", None)
+        if callable(deferred):
+            out["deferred_learning"] = deferred()
         try:
             out["mind"] = self._runner.mind.status()
         except Exception:
@@ -372,6 +377,7 @@ class HeartbeatService:
         action_id: UUID | None = None,
         source_keys: list[str] | None = None,
         edge_ids: list[UUID] | None = None,
+        outcome_id: UUID | None = None,
     ) -> Any:
         return self._runner.inject_outcome(
             value_created=value_created,
@@ -380,6 +386,7 @@ class HeartbeatService:
             action_id=action_id,
             source_keys=source_keys,
             edge_ids=edge_ids,
+            outcome_id=outcome_id,
         )
 
 

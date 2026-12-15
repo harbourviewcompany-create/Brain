@@ -165,6 +165,24 @@ CREATE TABLE IF NOT EXISTS brain_learning_receipts (
     event_ids TEXT NOT NULL,
     committed_at TEXT NOT NULL
 );
+-- Durable deferred operations. Only outcome learning is supported initially.
+-- Completion is committed in the same transaction as its learning receipt.
+CREATE TABLE IF NOT EXISTS brain_deferred_operations (
+    operation_id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL CHECK(kind='outcome_learning.v1'),
+    outcome_id TEXT NOT NULL UNIQUE,
+    request_sha256 TEXT NOT NULL,
+    request_payload TEXT NOT NULL,
+    topology TEXT NOT NULL,
+    state TEXT NOT NULL CHECK(state IN ('pending','completed')),
+    accepted_at TEXT NOT NULL,
+    completed_at TEXT,
+    CHECK((state='pending' AND completed_at IS NULL) OR
+          (state='completed' AND completed_at IS NOT NULL))
+);
+CREATE INDEX IF NOT EXISTS brain_deferred_operations_pending
+    ON brain_deferred_operations(state,accepted_at,operation_id);
+
 -- Append-only adaptation journal ordered by serialized learning commits.
 CREATE TABLE IF NOT EXISTS brain_learning_adaptation (
     sequence INTEGER PRIMARY KEY CHECK(sequence > 0),

@@ -5,7 +5,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Any, Callable
-from uuid import UUID, uuid4
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from .cycle import CognitiveCycle, CognitiveStimulus
 from .domain import Outcome
@@ -45,11 +45,26 @@ class ContinuousCognitionRunner:
                 self.cycle.hydrate_beliefs(from_checkpoint=False)
                 result = self._run_once_owned()
                 self.inbox.release_execution(reservation)
+                self.drain_deferred_learning()
                 return result
             finally:
                 # On failure retain durable ownership for reconciliation.
                 self.execution_reservation = None
         return self._run_once_owned()
+
+    def drain_deferred_learning(self) -> dict[str, Any]:
+        store = getattr(self.learning, "predictions", None)
+        drain = getattr(store, "drain_deferred_outcome", None)
+        if not callable(drain):
+            return {"supported": False}
+        try:
+            result = drain(self.learning)
+            return {"supported": True, "processed": int(result is not None)}
+        except Exception as exc:
+            # The atomic receipt transaction rolls back, or a subsequent
+            # attempt can reconcile its committed receipt. Never guess success.
+            log.exception("deferred learning attempt did not complete")
+            return {"supported": True, "processed": 0, "error": type(exc).__name__}
 
     def _claim_next(self) -> dict[str, Any] | None:
         if self.execution_reservation is not None:
@@ -290,11 +305,14 @@ class ContinuousCognitionRunner:
         edge_ids: list | None = None,
         action_id=None,
         prediction_id=None,
+        outcome_id: UUID | None = None,
     ) -> Any:
         if self.learning is None:
             return None
+        identity = outcome_id or uuid4()
         outcome = Outcome(
-            action_id=action_id or uuid4(),
+            id=identity,
+            action_id=action_id or uuid5(NAMESPACE_URL, f"brain:runner-outcome-action:v1:{identity}"),
             value_created=value_created,
             prediction_accuracy=prediction_accuracy,
             operator_time_cost=operator_time_cost,
@@ -302,6 +320,21 @@ class ContinuousCognitionRunner:
             edge_ids=list(edge_ids or []),
             prediction_id=prediction_id if prediction_id is not None else None,
         )
+        durable = getattr(getattr(self.learning, "predictions", None), "enqueue_deferred_outcome", None)
+        if callable(durable):
+            options = dict(prediction_id=prediction_id, edge_ids=list(edge_ids or []) or None,
+                           source_keys=list(source_keys or [ENDOGENOUS_SOURCE_KEY]), evidence_id=None)
+            # Submission failures must be visible; never acknowledge work that
+            # may not have been accepted. Once accepted, only the durable queue
+            # can authorize subsequent attempts, not the disposable buffer.
+            durable(self.learning, outcome, **options)
+            try:
+                result = self.learning.record_outcome(outcome, **options)
+            except Exception:
+                log.exception("accepted deferred outcome remains pending", extra={"outcome_id": str(identity)})
+                return None
+            self.mind.buffer_outcome(outcome)
+            return result
         try:
             if hasattr(self.learning, "record_outcome"):
                 result = self.learning.record_outcome(
