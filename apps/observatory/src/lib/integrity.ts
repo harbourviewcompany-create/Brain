@@ -305,3 +305,10 @@ export async function runPollWithDeadline<T>(pending: Promise<T>, controller: Ab
     if (onAbort) controller.signal.removeEventListener("abort", onAbort);
   }
 }
+
+/** Do not include the previous signature or sampling clocks in semantic history. */
+export function observationSignature(snapshot: object): string {
+  return canonicalObservation(Object.fromEntries(Object.entries(snapshot).filter(([key]) =>
+    key !== "capturedAt" && key !== "verifiedAt" && key !== "signature"
+  )));
+}

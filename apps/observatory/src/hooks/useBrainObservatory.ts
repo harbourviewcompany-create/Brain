@@ -26,7 +26,7 @@ import type { Contradiction, ListResponse, Opportunity } from "@/types/brain";
 import type { ObservedGraphEdge, ObservatorySnapshot, RunnerStatus } from "@/types/observatory";
 import {
   formatIntegrityErrors,
-  canonicalObservation,
+  observationSignature,
   hasIntegrityFailure,
   observationFreshness,
   readListEnvelope,
@@ -96,9 +96,7 @@ function relationshipEnvelope<T>(result: PromiseSettledResult<ListResponse<T>>, 
 }
 
 function signatureOf(snapshot: Omit<ObservatorySnapshot, "signature">): string {
-  // Exclude the poll clock so unchanged observations do not fill history.
-  const semantic = { ...snapshot, capturedAt: null, verifiedAt: null };
-  return canonicalObservation(semantic);
+  return observationSignature(snapshot);
 }
 
 export function useBrainObservatory() {

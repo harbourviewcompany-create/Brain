@@ -22,7 +22,7 @@ const compiled = ts.transpileModule(source, {
 const {
   normalizeIdArray, normalizeContradictionRecord, normalizeContradictionList,
   normalizeOpportunityList, readListEnvelope, observationFreshness, canonicalObservation,
-  reconcileRelationshipRecords, runPollWithDeadline,
+  reconcileRelationshipRecords, runPollWithDeadline, observationSignature,
 } = await import("data:text/javascript;base64," + Buffer.from(compiled).toString("base64"));
 
 {
@@ -106,6 +106,8 @@ const {
   assert(canonicalObservation({b:1,a:2}) === canonicalObservation({a:2,b:1}), "canonical object order");
   assert(canonicalObservation(["a,b"]) !== canonicalObservation(["a","b"]), "delimiter collision prevented");
   assert(canonicalObservation({source:"a",target:"b",weight:1}) !== canonicalObservation({source:"a",target:"b",weight:2}), "edge change preserved");
+  const stale = {capturedAt:"t1",verifiedAt:"t0",stale:true,errors:["timeout"],signature:"previous"};
+  assert(observationSignature(stale) === observationSignature({...stale,signature:observationSignature(stale),capturedAt:"t2"}), "repeated stale samples never recursively embed previous signatures");
 }
 
 {
@@ -197,7 +199,7 @@ for (const token of [
   "AbortController",
   "generationRef",
   "stale: true",
-  "canonicalObservation",
+  "observationSignature",
   "integrityIssues",
 ]) {
   assert(hookSrc.includes(token), `useBrainObservatory must include ${token}`);
