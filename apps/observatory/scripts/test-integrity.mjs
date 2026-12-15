@@ -262,6 +262,30 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
   assert(resolveRuntimeAuthority({NODE_ENV:"production",OBSERVATORY_ISOLATED_TEST:"1"}).mode === "sovereign", "isolated CI selection");
 }
 
+{
+  const { historicalSelection, isolatedKernelAllowed, historicalDigest, verifiedHistoricalPayload, historicalHydrator } = await loadProduction("src/lib/historical-memory.ts");
+  const fixture = { version:"v",ticks:0,processed:0,identityDigest:"original",phase:"wake",focus:null,goals:[],goalLock:null,lastDelta:"original",lastCycle:null,selfPhase:"observing",sleepPressure:0,stress:0,wm:[],beliefs:[{id:"historic",statement:"original",confidence:0.5,state:"established"}],evidence:[],predictions:[],outcomes:[],signals:[],contradictions:[],curiosity:[],learning:[],edges:[] };
+  const hash = historicalDigest(fixture);
+  const selection = historicalSelection({BRAIN_SOVEREIGN_MEMORY_SOURCE:"blob",BRAIN_SOVEREIGN_MEMORY_SHA256:hash});
+  assert(selection?.source === "blob", "historical source explicitly selected");
+  assert(verifiedHistoricalPayload(fixture,selection) === fixture, "exact historical payload accepted");
+  assert(verifiedHistoricalPayload({...fixture,focus:"altered"},selection) === null, "altered snapshot blocked");
+  assert(verifiedHistoricalPayload({...fixture,beliefs:[...fixture.beliefs,...fixture.beliefs]},selection) === null, "duplicate records blocked");
+  assert(historicalSelection({BRAIN_SOVEREIGN_MEMORY_SOURCE:"blob"}) === null, "unanchored historical memory blocked");
+  assert(!isolatedKernelAllowed({VERCEL:"1",OBSERVATORY_ISOLATED_TEST:"1"}), "hosted seed exception forbidden");
+  assert(!isolatedKernelAllowed({NODE_ENV:"production",OBSERVATORY_ISOLATED_TEST:"1",DATABASE_URL:"configured"}), "test kernel cannot touch remote persistence");
+  assert(isolatedKernelAllowed({NODE_ENV:"production",OBSERVATORY_ISOLATED_TEST:"1"}), "isolated CI remains available");
+  let loads=0,applies=0,resolve;
+  const pending = new Promise(r=>resolve=r);
+  const hydrate = historicalHydrator(()=>{loads++;return pending;},()=>{applies++;});
+  const a=hydrate(),b=hydrate();
+  resolve(fixture);
+  assert((await a) && (await b) && loads===1 && applies===1, "single-flight restoration publishes once");
+  let attempts=0;
+  const retry = historicalHydrator(async()=> ++attempts===1 ? null : fixture,()=>{});
+  assert(!(await retry()) && await retry() && attempts===2, "failed recovery remains retryable without seeding");
+}
+
 const integritySrc = fs.readFileSync(path.join(root, "src/lib/integrity.ts"), "utf8");
 for (const token of [
   "normalizeIdArray",

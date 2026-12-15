@@ -25,6 +25,7 @@ export function resolveRuntimeAuthority(env: Record<string, string | undefined>)
   let parsed: URL;
   try { parsed = new URL(configured); } catch { return blocked("upstream_url_invalid"); }
   if (parsed.protocol !== "https:" || parsed.username || parsed.password || parsed.port || parsed.search || parsed.hash) return blocked("upstream_url_invalid");
+  // Railway origins are unsupported upstreams under the zero-cost policy.
   if (parsed.hostname.toLowerCase().endsWith(".railway.app")) return blocked("upstream_provider_unsupported");
   const allowedUpstreamHosts = new Set((env.BRAIN_API_ALLOWED_HOSTS || "").split(",").map(host => host.trim().toLowerCase()).filter(Boolean));
   if (!allowedUpstreamHosts.has(parsed.hostname.toLowerCase())) return blocked("upstream_hostname_not_allowed");

@@ -31,3 +31,11 @@ Restore the original operator Observatory with genuine Brain cognitive records a
 - 7ba56e0: primary CI and isolated revenue migration passed; extended CSS/driver diagnostics running at inspection.
 - Original archive bytes: issue #52. No replacement or placeholder qualifies.
 - Existing wiring documents describe multiple historical runtime architectures. Reconcile deployed configuration and historical store before choosing a production authority.
+
+## 2026-12-15 read-only hosting reconciliation
+
+- Vercel project brain, production project ID prj_Fr14GlGBNeae7coqrnhgXteHC0jA. Configured BRAIN_API_URL resolves to the legacy Railway host brain-api-live-production.up.railway.app. Project metadata lists no BRAIN_API_ALLOWED_HOSTS or BRAIN_RUNTIME_MODE; no hidden production variables were reported. Existing zero-cost policy rejects Railway. Do not deploy a configuration change before source reconciliation.
+- Original Supabase Brain project fkvwjhevjjfoiyoaeuzf is INACTIVE; historical contents cannot be inspected in its current state. No reactivation or paid upgrade authorized.
+- Vercel lists both remote database and private Blob credentials, but presence alone establishes neither reachability nor authoritative data. Latest attempted production deployment (7044e98) was cancelled; previous ready production deployment metadata identifies 0a76c0a.
+- 7ba56e0: full primary CI, worker privileges and revenue migration passed; Chromium passed. WebKit static baseline crashed; six altered static variants rendered, while live software rendering crashed. Since multiple alterations passed, the specific causal CSS family is not established.
+- Historical recovery candidate now requires explicit source and independently established canonical SHA-256; reads avoid DDL and automatic provider fallback. Nonisolated sovereign writes and cron advancement remain on HOLD. This is a preservation boundary, not proof that historical bytes have been recovered. No production settings changed.

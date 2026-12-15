@@ -1,4 +1,5 @@
-import { appendEvent, loadSnapshot, persistenceStatus, saveSnapshot, type SnapshotPayload } from "./sovereign-persist";
+import { appendEvent, loadHistoricalSnapshot, persistenceStatus, saveSnapshot, type SnapshotPayload } from "./sovereign-persist";
+import { historicalHydrator, historicalSelection, isolatedKernelAllowed } from "./historical-memory";
 import { clamp, ensureSeeded, health, ingestCommand, items, listBeliefs, now, status, store, tick } from "./sovereign-engine";
 import { evolveAfterTick } from "./sovereign-evolve";
 
@@ -39,19 +40,19 @@ function toPayload(): SnapshotPayload {
 
 function applyPayload(snap: SnapshotPayload) {
   const s = store();
-  s.ticks = snap.ticks || 0;
-  s.processed = snap.processed || snap.ticks || 0;
-  s.identityDigest = snap.identityDigest || s.identityDigest;
-  if (snap.phase) s.phase = snap.phase as typeof s.phase;
-  s.focus = snap.focus ?? s.focus;
-  if (snap.goals?.length) s.goals = snap.goals;
-  s.goalLock = snap.goalLock ?? null;
-  s.lastDelta = snap.lastDelta || s.lastDelta;
-  s.lastCycle = snap.lastCycle ?? s.lastCycle;
-  s.selfPhase = snap.selfPhase || s.selfPhase;
-  s.sleepPressure = snap.sleepPressure ?? s.sleepPressure;
-  s.stress = snap.stress ?? s.stress;
-  if (snap.wm?.length) s.wm = snap.wm;
+  s.ticks = snap.ticks;
+  s.processed = snap.processed;
+  s.identityDigest = snap.identityDigest;
+  s.phase = snap.phase as typeof s.phase;
+  s.focus = snap.focus;
+  s.goals = snap.goals;
+  s.goalLock = snap.goalLock;
+  s.lastDelta = snap.lastDelta;
+  s.lastCycle = snap.lastCycle;
+  s.selfPhase = snap.selfPhase;
+  s.sleepPressure = snap.sleepPressure;
+  s.stress = snap.stress;
+  s.wm = snap.wm;
   const fill = <T extends { id: string }>(rows: unknown[] | undefined, map: Map<string, T>) => {
     if (!Array.isArray(rows)) return;
     map.clear();
@@ -72,21 +73,20 @@ function applyPayload(snap: SnapshotPayload) {
   s.seeded = s.beliefs.size > 0;
 }
 
-async function hydrateFromDb() {
-  const s = store();
-  if (s.hydrated) return;
-  s.hydrated = true;
-  const snap = await loadSnapshot();
-  if (snap && snap.ticks > 0 && Array.isArray(snap.beliefs) && snap.beliefs.length) applyPayload(snap);
-}
+const restoreHistorical = historicalHydrator(async () => {
+  const selection = historicalSelection(process.env);
+  return selection ? loadHistoricalSnapshot(selection) : null;
+}, applyPayload);
 
 function persistSoon(eventType = "snapshot.flush") {
+  if (!isolatedKernelAllowed(process.env)) return;
   const s = store();
   void saveSnapshot(toPayload());
   void appendEvent(s.ticks, eventType, { focus: s.focus, phase: s.phase, ticks: s.ticks });
 }
 
 export async function flushPersistence() {
+  if (!isolatedKernelAllowed(process.env)) throw new Error("historical_memory_write_hold");
   const s = store();
   await saveSnapshot(toPayload());
   await appendEvent(s.ticks, "cron.flush", { focus: s.focus, phase: s.phase, ticks: s.ticks });
@@ -95,17 +95,17 @@ export async function flushPersistence() {
 export async function handleSovereign(pathSegments: string[], method: string, bodyText?: string | null): Promise<Response | null> {
   const head = pathSegments[0] || "";
   const sub = pathSegments[1] || "";
-  ensureSeeded();
-  await hydrateFromDb();
-  const s = store();
-  if (s.ticks === 0) {
-    think(8);
-    persistSoon("bootstrap.first_lap");
-  } else if (method === "GET" && (head === "health" || head === "ready" || head === "runner" || head === "organism")) {
-    think(1);
-    persistSoon("endogenous.poll");
-  }
+  const isolated = isolatedKernelAllowed(process.env);
   const hdr = { "cache-control": "no-store" };
+  if (!isolated) {
+    if (method !== "GET" && method !== "HEAD") return Response.json({ detail: "historical_memory_write_hold" }, { status: 503, headers: hdr });
+    if (!(await restoreHistorical())) return Response.json({ detail: "historical_memory_unverified", hint: "An independently verified original snapshot and explicit source are required." }, { status: 503, headers: hdr });
+  } else {
+    ensureSeeded();
+    if (store().ticks === 0) think(8);
+    else if (method === "GET" && (head === "health" || head === "ready" || head === "runner" || head === "organism")) think(1);
+  }
+  const s = store();
   if (head === "health" || head === "ready") return Response.json(health(), { headers: hdr });
   if (head === "runner") return Response.json({ ticks: s.ticks, total_processed: s.processed, working_memory_size: s.wm.length, inbox: { pending: 0, processing: 0, total: s.signals.length }, circadian_phase: s.phase, is_awake: s.phase !== "rest", status: "running" }, { headers: hdr });
   if (head === "beliefs" && method === "GET") return Response.json(items(listBeliefs()), { headers: hdr });
@@ -140,7 +140,7 @@ export async function handleSovereign(pathSegments: string[], method: string, bo
     }
     if (sub === "curiosity") return Response.json(items(s.curiosity.map((c) => ({ id: c.id, question: c.title, status: c.status, priority: c.priority, expected_value: c.priority }))), { headers: hdr });
     if (sub === "agency-actions" || sub === "quarantine") return Response.json(items([]), { headers: hdr });
-    if (sub === "persistence") return Response.json({ store: "sovereign", reachable: true, mode: persistenceStatus().mode, identity_digest: s.identityDigest, last_error: persistenceStatus().lastError, last_saved_at: persistenceStatus().lastSavedAt }, { headers: hdr });
+    if (sub === "persistence") return Response.json({ store: "sovereign", reachable: !isolated && persistenceStatus().ready, mode: persistenceStatus().mode, historical_read_only: !isolated, identity_digest: s.identityDigest, last_error: persistenceStatus().lastError, last_saved_at: persistenceStatus().lastSavedAt }, { headers: hdr });
     return Response.json({
       self_model_phase: st.self_model_phase, open_curiosity: st.open_curiosity, last_focus: st.focus,
       stress_index: st.stress_index, contradiction_load: st.contradiction_load, circadian_phase: st.circadian_phase,
