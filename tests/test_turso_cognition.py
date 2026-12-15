@@ -1682,7 +1682,6 @@ def test_deferred_concurrent_workers_share_one_learning_receipt(tmp_path):
 
 def test_deferred_poison_request_does_not_block_independent_learning(tmp_path):
     from dataclasses import replace
-    from brain.adapters.turso_learning_store import DeferredNotReady
 
     db = TursoDatabase(str(tmp_path / "deferred-poison.sqlite"))
     try:
