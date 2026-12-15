@@ -18,6 +18,8 @@ import type {
 } from "@/types/brain";
 import type { LearningEvent, ObservedEvidence, WorkingMemoryObservation } from "@/types/living-brain";
 
+export type { IntegrityIssue, IntegrityKind } from "@/lib/integrity";
+
 export type SceneKind =
   | "organism"
   | "signal"
@@ -94,6 +96,12 @@ export interface ObservatorySnapshot {
   quarantine: OrganismQuarantineItem[];
   persistence: OrganismPersistenceStatus | null;
   errors: string[];
+  /** Structured integrity diagnostics from the last successful poll assembly. */
+  integrityIssues: import("@/lib/integrity").IntegrityIssue[];
+  /** Wall-clock of the last successfully assembled observation (may equal capturedAt). */
+  verifiedAt: string | null;
+  /** True when the displayed snapshot was retained because a newer poll failed integrity/assembly. */
+  stale: boolean;
   signature: string;
 }
 
