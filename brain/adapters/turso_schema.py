@@ -215,6 +215,18 @@ CREATE TABLE IF NOT EXISTS brain_cognition_owner (
 );
 INSERT OR IGNORE INTO brain_cognition_owner(singleton,generation) VALUES (1,0);
 
+-- Operational checkpoints are subordinate to the fenced owner, not cognitive
+-- evidence or a second writer authority. No historical activity is backfilled.
+CREATE TABLE IF NOT EXISTS brain_execution_progress (
+    generation INTEGER NOT NULL CHECK(generation > 0),
+    sequence INTEGER NOT NULL CHECK(sequence > 0),
+    phase TEXT NOT NULL,
+    inbox_id TEXT REFERENCES brain_sensory_inbox(id),
+    cycle_id TEXT,
+    recorded_at TEXT NOT NULL,
+    PRIMARY KEY(generation,sequence)
+);
+
 CREATE TABLE IF NOT EXISTS brain_cognitive_cycle_journal (
     inbox_id TEXT PRIMARY KEY REFERENCES brain_sensory_inbox(id),
     cycle_id TEXT NOT NULL UNIQUE,

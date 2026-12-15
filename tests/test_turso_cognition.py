@@ -1590,3 +1590,53 @@ def test_execution_observation_preserves_claim_facts_across_connections(tmp_path
     finally:
         other.close()
         db.close()
+
+
+def test_progress_is_fenced_durable_and_freshness_is_not_ownership(tmp_path):
+    path = str(tmp_path / "progress.sqlite")
+    writer_db, reader_db = TursoDatabase(path), TursoDatabase(path)
+    try:
+        writer, reader = TursoSensoryInbox(writer_db), TursoSensoryInbox(reader_db)
+        owner = writer.acquire_execution()
+        assert owner is not None
+        reserved = reader.observe_execution()["progress"]
+        assert reserved["sequence"] == 1 and reserved["phase"] == "reserved"
+        assert reserved["state"] == "recent_checkpoint"
+        with pytest.raises(SensoryClaimConflict):
+            writer.report_progress((str(uuid4()), owner[1]), "computing")
+        writer.report_progress(owner, "checking_queue")
+        assert reader.observe_execution()["progress"]["sequence"] == 2
+        writer_db.execute("UPDATE brain_execution_progress SET recorded_at='2000-01-01T00:00:00Z' WHERE generation=? AND sequence=2", (owner[1],))
+        writer_db.commit()
+        stale = reader.observe_execution()
+        assert stale["held"] and stale["progress"]["state"] == "stale_checkpoint"
+        assert writer.acquire_execution() is None
+        writer.release_execution(owner)
+        assert reader.observe_execution()["progress"]["state"] == "released"
+        with pytest.raises(SensoryClaimConflict):
+            writer.report_progress(owner, "computing")
+        next_owner = writer.acquire_execution()
+        assert next_owner[1] == owner[1] + 1
+        assert reader.observe_execution()["progress"]["sequence"] == 1
+        assert reader_db.fetchone("SELECT count(*) AS n FROM brain_execution_progress WHERE generation=?", (owner[1],))["n"] == 3
+        writer.release_execution(next_owner)
+    finally:
+        reader_db.close()
+        writer_db.close()
+
+
+def test_real_heartbeat_records_staged_and_committed_checkpoints(tmp_path, monkeypatch):
+    monkeypatch.setenv("TURSO_DATABASE_URL", str(tmp_path / "progress-runtime.sqlite"))
+    monkeypatch.delenv("BRAIN_TENANT_MODE", raising=False)
+    api = SimpleNamespace()
+    store = configure_api_module(api)
+    api.heartbeat.auto_predict = False
+    api.heartbeat.perceive(content="fixture observation", claim="fixture claim", source_key="fixture")
+    result = api.heartbeat.tick()
+    assert result["processed_this_call"] == 1
+    rows = store.event_store.db.fetchall("SELECT phase,cycle_id FROM brain_execution_progress ORDER BY generation,sequence")
+    phases = [row["phase"] for row in rows]
+    assert phases[0] == "reserved" and phases[-1] == "released"
+    assert phases.index("observation.received") < phases.index("cycle.completed") < phases.index("committed")
+    assert next(row["cycle_id"] for row in rows if row["phase"] == "committed") == result["cycles"][0]["cycle_id"]
+    store.event_store.db.close()

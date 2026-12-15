@@ -48,5 +48,9 @@ try {
   assert.throws(()=>decodeCognitiveActivity({...activity,execution:{...execution,held:false}}));
   assert.throws(()=>decodeCognitiveActivity({...activity,execution:{...execution,items:[{...execution.items[0],status:"active"}]}}));
   assert.equal(decodeCognitiveActivity({...activity,execution:null}).execution,null);
+  const progress = {sequence:2,phase:"computing",recorded_at:"2026-12-15T12:00:00Z",age_seconds:2,state:"recent_checkpoint",inbox_id:null,cycle_id:null};
+  assert.equal(decodeCognitiveActivity({...activity,execution:{...execution,progress}}).execution.progress.state,"recent_checkpoint");
+  assert.throws(()=>decodeCognitiveActivity({...activity,execution:{...execution,progress:{...progress,age_seconds:31}}}));
+  assert.equal(decodeCognitiveActivity({...activity,execution:{...execution,progress:{...progress,age_seconds:31,state:"stale_checkpoint"}}}).execution.progress.state,"stale_checkpoint");
   console.log("Foundation runtime contract tests passed");
 } finally { await rm(dir, { recursive: true, force: true }); }

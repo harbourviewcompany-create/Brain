@@ -241,12 +241,14 @@ class HeartbeatService:
         # Rehydrate under exclusive ownership before any bootstrap or cycle.
         # A failure is intentionally NOT released; partial writes require
         # reconciliation before another writer may continue.
-        self._cycle._belief_cache.clear()
-        self._cycle.hydrate_beliefs(from_checkpoint=False)
-        self._bootstrapped = False
         self._runner.execution_reservation = reservation
         try:
+            self._runner._progress("rehydrating")
+            self._cycle._belief_cache.clear()
+            self._cycle.hydrate_beliefs(from_checkpoint=False)
+            self._bootstrapped = False
             result = self._tick_owned(max_items=max_items)
+            self._runner._progress("tick_finished")
         finally:
             self._runner.execution_reservation = None
         self.inbox.release_execution(reservation)
@@ -254,6 +256,7 @@ class HeartbeatService:
 
     def _tick_owned(self, *, max_items: int = 1) -> dict[str, Any]:
         if not self._bootstrapped:
+            self._runner._progress("bootstrapping")
             self.bootstrap_mind()
         processed: list[dict[str, Any]] = []
         for _ in range(max(1, max_items)):

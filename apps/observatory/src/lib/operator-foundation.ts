@@ -105,11 +105,23 @@ export async function observe(surface: Surface, signal: AbortSignal): Promise<Ob
   return decodeObservation(surface, await response.json());
 }
 
-export type ExecutionObservation = { generation: number; held: boolean; acquiredAt: string | null; truncated: boolean; items: {id: string; status: "processing" | "failed"; attempts: number; claimedAt: string | null}[] };
+export type ExecutionProgress = {sequence: number; phase: string; recordedAt: string; ageSeconds: number | null; state: "recent_checkpoint" | "stale_checkpoint" | "released"; inboxId: string | null; cycleId: string | null};
+export type ExecutionObservation = { progress: ExecutionProgress | null; generation: number; held: boolean; acquiredAt: string | null; truncated: boolean; items: {id: string; status: "processing" | "failed"; attempts: number; claimedAt: string | null}[] };
 export type CognitiveActivity = { execution: ExecutionObservation | null; observedAt: string; truncated: boolean; items: { id: string; summary: string; type: string; at: string; aggregate: string; correlation: string | null; causation: string | null }[] };
 function timestamp(value: unknown): string {
   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}T/.test(value) || !Number.isFinite(Date.parse(value)) || !/(Z|[+-]\d{2}:\d{2})$/.test(value)) throw new Error("Invalid activity timestamp");
   return value;
+}
+function decodeProgress(raw: unknown, held: boolean): ExecutionProgress | null {
+  if (raw === null || raw === undefined) return null;
+  const p = object(raw);
+  const sequence = Number(count(p.sequence));
+  if (sequence < 1 || (p.state !== "recent_checkpoint" && p.state !== "stale_checkpoint" && p.state !== "released")) throw new Error("Invalid progress state");
+  const ageSeconds = p.age_seconds === null ? null : Number(num(p.age_seconds));
+  const fresh = ageSeconds !== null && ageSeconds >= 0 && ageSeconds <= 30;
+  if (p.state !== (held ? fresh ? "recent_checkpoint" : "stale_checkpoint" : "released")) throw new Error("Inconsistent progress freshness");
+  return {sequence,phase:identity(p.phase),recordedAt:timestamp(p.recorded_at),ageSeconds,state:p.state,
+    inboxId:p.inbox_id === null ? null : identity(p.inbox_id),cycleId:p.cycle_id === null ? null : identity(p.cycle_id)};
 }
 function decodeExecution(raw: unknown): ExecutionObservation | null {
   if (raw === null || raw === undefined) return null;
@@ -119,7 +131,7 @@ function decodeExecution(raw: unknown): ExecutionObservation | null {
   const acquiredAt = data.acquired_at === null ? null : timestamp(data.acquired_at);
   if (data.held !== (acquiredAt !== null)) throw new Error("Inconsistent reservation");
   const seen = new Set<string>();
-  return { generation, held: data.held, acquiredAt, truncated: data.truncated, items: data.items.map((raw: unknown) => {
+  return { progress: decodeProgress(data.progress, data.held), generation, held: data.held, acquiredAt, truncated: data.truncated, items: data.items.map((raw: unknown) => {
     const item = object(raw);
     const id = identity(item.id);
     if (seen.has(id) || (item.status !== "processing" && item.status !== "failed")) throw new Error("Invalid execution claim");

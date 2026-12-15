@@ -46,6 +46,16 @@ export function CognitiveActivity({ onUnauthorized }: { onUnauthorized: () => vo
         <h3>Execution ownership and claims</h3>
         {data.execution ? <>
           <p>{data.execution.held ? "Reservation held · worker liveness unverified" : "No reservation held · runtime liveness unverified"}. Generation {data.execution.generation}.</p>
+          {data.execution.progress && <div>
+            <h4>Latest execution checkpoint</h4>
+            <p>{state !== "received" ? "Historical checkpoint · freshness unknown" :
+              data.execution.progress.state === "recent_checkpoint" ? "Recent progress at last observation · not proof of ongoing execution" :
+              data.execution.progress.state === "stale_checkpoint" ? "Progress stale · execution may be interrupted or waiting" : "Reservation released"}</p>
+            <p>{data.execution.progress.phase.replaceAll("_"," ").replaceAll("."," · ")} · checkpoint {data.execution.progress.sequence}</p>
+            <time dateTime={data.execution.progress.recordedAt}>{data.execution.progress.recordedAt}</time>
+            {data.execution.progress.cycleId && <p>Cycle: <code>{data.execution.progress.cycleId}</code></p>}
+            <p>Staged computation checkpoints do not establish committed cognitive changes.</p>
+          </div>}
           {data.execution.acquiredAt && <p>Reservation acquired: <time dateTime={data.execution.acquiredAt}>{data.execution.acquiredAt}</time></p>}
           {data.execution.items.length === 0 && <p>No processing or failed claims returned; this does not establish inactivity.</p>}
           {data.execution.truncated && <p>Only the latest 20 unresolved claims are shown.</p>}

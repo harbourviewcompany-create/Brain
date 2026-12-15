@@ -56,6 +56,18 @@ CORE_CYCLE_AGGREGATE_EVENTS = frozenset({
 })
 
 
+PROGRESS_PHASES = frozenset({
+    "reserved", "rehydrating", "bootstrapping", "checking_queue",
+    "claim_processing", "staging", "computing", "committing",
+    "committed", "post_cycle", "endogenous", "tick_finished", "released",
+    "observation.received", "attention.scored", "memory.working_stored",
+    "evidence.created", "belief.updated", "contradiction.detected",
+    "cognitive_task.selected", "cycle.completed",
+})
+STAGED_PROGRESS_PHASES = PROGRESS_PHASES & CORE_CYCLE_EVENT_TYPES
+PROGRESS_FRESH_SECONDS = 30
+
+
 class StagedCycleEvents:
     """Private core-cycle event buffer, never an independent durable writer."""
     def __init__(self, history: list[BrainEvent], revision: int,
@@ -64,9 +76,12 @@ class StagedCycleEvents:
         self.revision = revision
         self.belief_rows = belief_rows or {}
         self.events: list[BrainEvent] = []
+        self.progress = None
 
     def append(self, event: BrainEvent) -> None:
         self.events.append(event)
+        if self.progress is not None and event.event_type in STAGED_PROGRESS_PHASES:
+            self.progress(event)
 
     def read_all(self) -> list[BrainEvent]:
         return self.history + self.events
@@ -107,6 +122,8 @@ class TursoSensoryInbox:
                    RETURNING generation""",
                 (owner, self._now()),
             ).fetchall()
+            if rows:
+                self._append_progress(conn, int(rows[0][0]), "reserved")
         return (owner, int(rows[0][0])) if rows else None
 
     def release_execution(self, reservation: tuple[str, int]) -> None:
@@ -121,6 +138,35 @@ class TursoSensoryInbox:
             ).fetchall()
             if len(rows) != 1:
                 raise SensoryClaimConflict("execution release requires exact owner and reconciled queue")
+            self._append_progress(conn, reservation[1], "released")
+
+    @staticmethod
+    def _append_progress(conn, generation: int, phase: str, inbox_id=None, cycle_id=None) -> None:
+        conn.execute(
+            """INSERT INTO brain_execution_progress
+               (generation,sequence,phase,inbox_id,cycle_id,recorded_at)
+               SELECT ?,coalesce(max(sequence),0)+1,?,?,?,
+                      strftime('%Y-%m-%dT%H:%M:%fZ','now')
+               FROM brain_execution_progress WHERE generation=?""",
+            (generation, phase, str(inbox_id) if inbox_id else None,
+             str(cycle_id) if cycle_id else None, generation),
+        )
+
+    def report_progress(self, reservation: tuple[str, int], phase: str, *,
+                        inbox_id: UUID | None = None, cycle_id: UUID | None = None) -> None:
+        """Record cooperative execution milestones; never renew or steal ownership."""
+        if phase not in PROGRESS_PHASES - {"reserved", "released"}:
+            raise ValueError("unsupported execution phase")
+        with self._transaction() as conn:
+            self._fence(conn, reservation)
+            if inbox_id is not None:
+                claim = conn.execute(
+                    "SELECT 1 FROM brain_sensory_inbox WHERE id=? AND status IN ('processing','completed')",
+                    (str(inbox_id),),
+                ).fetchone()
+                if claim is None:
+                    raise SensoryClaimConflict("progress requires a recorded claim")
+            self._append_progress(conn, reservation[1], phase, inbox_id, cycle_id)
 
     def execution_status(self) -> dict[str, Any]:
         row = self.db.fetchone("SELECT generation,owner,acquired_at FROM brain_cognition_owner WHERE singleton=1")
@@ -139,15 +185,35 @@ class TursoSensoryInbox:
         """
         rows = self.db.fetchall(
             """SELECT o.generation, (o.owner IS NOT NULL) AS held, o.acquired_at,
-                      i.id AS inbox_id, i.status, i.attempts, i.claimed_at
+                      i.id AS inbox_id, i.status, i.attempts, i.claimed_at,
+                      p.sequence, p.phase, p.inbox_id AS progress_inbox_id,
+                      p.cycle_id AS progress_cycle_id, p.recorded_at,
+                      (julianday('now')-julianday(p.recorded_at))*86400 AS age_seconds
                FROM brain_cognition_owner o
+               LEFT JOIN brain_execution_progress p ON p.generation=o.generation
+                 AND p.sequence=(SELECT max(sequence) FROM brain_execution_progress
+                                 WHERE generation=o.generation)
                LEFT JOIN brain_sensory_inbox i ON i.status IN ('processing','failed')
                WHERE o.singleton=1 ORDER BY i.claimed_at DESC,i.id DESC LIMIT 21"""
         )
         if not rows:
             raise SensoryClaimConflict("execution ownership record unavailable")
         first = rows[0]
+        progress = None
+        if first["sequence"] is not None:
+            age = first["age_seconds"]
+            # Negative ages (including clock rollback) cannot establish freshness.
+            fresh = age is not None and 0 <= age <= PROGRESS_FRESH_SECONDS
+            held = bool(first["held"])
+            state = ("recent_checkpoint" if fresh else "stale_checkpoint") if held else "released"
+            progress = {
+                "sequence": int(first["sequence"]), "phase": first["phase"],
+                "recorded_at": first["recorded_at"], "age_seconds": age,
+                "state": state, "inbox_id": first["progress_inbox_id"],
+                "cycle_id": first["progress_cycle_id"],
+            }
         return {
+            "progress": progress,
             "contract": "durable-claims-v1",
             "generation": int(first["generation"]),
             "held": bool(first["held"]),
