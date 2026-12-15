@@ -39,3 +39,10 @@ Restore the original operator Observatory with genuine Brain cognitive records a
 - Vercel lists both remote database and private Blob credentials, but presence alone establishes neither reachability nor authoritative data. Latest attempted production deployment (7044e98) was cancelled; previous ready production deployment metadata identifies 0a76c0a.
 - 7ba56e0: full primary CI, worker privileges and revenue migration passed; Chromium passed. WebKit static baseline crashed; six altered static variants rendered, while live software rendering crashed. Since multiple alterations passed, the specific causal CSS family is not established.
 - Historical recovery candidate now requires explicit source and independently established canonical SHA-256; reads avoid DDL and automatic provider fallback. Nonisolated sovereign writes and cron advancement remain on HOLD. This is a preservation boundary, not proof that historical bytes have been recovered. No production settings changed.
+
+## Recovery discovery execution
+
+- f967eca: exact-head primary, worker privilege and revenue migration workflows passed. Chromium rendered certification passed; WebKit native crash remains. Static baseline passed on this run, so prior static CSS results are not deterministic and cannot establish a specific causal property.
+- Railway connector listed no projects and denied viewer access to the documented recovery project. Do not conclude the historical volume is deleted.
+- File-library search located no original backup. Private Blob content is not exposed by the Vercel connector; the restricted discovery workflow uses only existing repository secrets and uploads metadata, not memory contents. Missing credentials or an unanchored candidate cannot be treated as a historical GO.
+- Turso ledger discovery is read-only and deliberately bypasses schema-initializing runtime constructors. No source migration, import, hosting change or paid resource creation is authorized.

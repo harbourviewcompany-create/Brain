@@ -1,0 +1,55 @@
+name: Brain read-only historical discovery
+on:
+  push:
+    branches: [fix/observatory-normalize-belief-ids-v2]
+    paths:
+      - '.github/workflows/brain-historical-discovery.yml'
+      - 'apps/observatory/scripts/discover-historical-blob.mjs'
+      - 'tools/discover_historical_ledger.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: brain-historical-read-only-discovery
+  cancel-in-progress: false
+jobs:
+  discover:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install locked Observatory packages
+        working-directory: apps/observatory
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Install existing Python database drivers
+        run: pip install -c constraints.txt -e '.[dev]'
+      - name: Read private snapshot candidate twice
+        working-directory: apps/observatory
+        env:
+          BLOB_READ_WRITE_TOKEN: ${{ secrets.BLOB_READ_WRITE_TOKEN }}
+          BRAIN_RECOVERY_EXPECTED_SHA256: ${{ secrets.BRAIN_RECOVERY_EXPECTED_SHA256 }}
+        run: node scripts/discover-historical-blob.mjs
+      - name: Read historical ledger metadata without writes
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+        run: python tools/discover_historical_ledger.py
+      - name: Upload metadata only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: historical-discovery-metadata
+          path: |
+            apps/observatory/evidence/historical-blob-discovery.json
+            evidence/historical-ledger-discovery.json
+          if-no-files-found: error
+          retention-days: 7
