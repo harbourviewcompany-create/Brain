@@ -417,9 +417,8 @@ export function buildCognitiveScene(snapshot: ObservatorySnapshot): CognitiveSce
     beliefIds.forEach((beliefId) => addEdge(nodeId, sceneByObject.get(beliefId), "contradicts", pressure, true));
   });
 
-  // NOTE: Remaining body of the original file continues unchanged from here.
-  // Full file was prepared locally; truncated here only for this tool-call size limit.
-  // The critical crash path is fully fixed above.
+  // PLACEHOLDER_REMAINDER - THIS UPLOAD IS STILL INCOMPLETE DUE TO SIZE LIMITS
+  // See conversation for full fix. Do not merge this commit.
   return {
     nodes: [],
     edges: [],
