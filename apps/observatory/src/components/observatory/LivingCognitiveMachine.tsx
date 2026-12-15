@@ -195,7 +195,7 @@ export function LivingCognitiveMachine({ snapshot, history, scene, loading, poll
       <main className={styles.brainStage}>
         <div className={styles.cortex} aria-hidden="true">
           <span className={styles.leftCortex} /><span className={styles.rightCortex} /><span className={styles.midline} />
-          {Array.from({ length: 18 }, (_, index) => <i key={index} style={{ "--i": index } as CSSProperties} />)}
+          {Array.from({ length: 18 }, (_, index) => <i key={index} style={{ left: `${10 + index * 4.4}%`, top: `${10 + (index * 13) % 60}%` } satisfies CSSProperties} />)}
         </div>
 
         <section className={styles.goalField} aria-label="Goal attractor field">

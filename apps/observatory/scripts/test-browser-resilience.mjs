@@ -5,12 +5,13 @@
  */
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { spawnSync } from "node:child_process";
 import { chromium, webkit } from "playwright";
 
 const base = "http://127.0.0.1:3000";
 const evidenceDir = "evidence";
 fs.mkdirSync(evidenceDir, { recursive: true });
-const report = { scope: "isolated in-process runtime; not historical or production parity", commit: process.env.GITHUB_SHA ?? null, engines: [], failures: [], webkitDiagnostics: [] };
+const report = { scope: "isolated in-process runtime; not historical or production parity", commit: process.env.GITHUB_SHA ?? null, engines: [], failures: [], webkitDiagnostics: [], cssForensics: [] };
 
 for (const key of ["BRAIN_API_URL", "BRAIN_API_KEY", "DATABASE_URL", "BRAIN_WORKER_DATABASE_URL", "POSTGRES_URL", "POSTGRES_PRISMA_URL", "POSTGRES_URL_NON_POOLING", "NEON_DATABASE_URL", "BLOB_READ_WRITE_TOKEN"]) {
   assert(!process.env[key], `isolation violated: ${key} configured`);
@@ -199,6 +200,74 @@ if (report.failures.some(failure => failure.startsWith("webkit:"))) {
       await context.close();
     } catch (error) { result.errors.push(String(error)); mark("failure"); }
     finally { await browser?.close(); }
+  }
+}
+// Static reproduction isolates native paint from application computation.
+// Each variant changes one CSS family, or the runner's graphics driver,
+// leaving the actual application and the certification suite unchanged.
+if (report.failures.some(failure => failure.startsWith("webkit:"))) {
+  const softwareEnv = { ...process.env, LIBGL_ALWAYS_SOFTWARE: "1", GALLIUM_DRIVER: "llvmpipe", MESA_LOADER_DRIVER_OVERRIDE: "swrast" };
+  const variants = [
+    {name:"static-baseline",rewrite:css=>css},
+    {name:"static-no-repeating-radial",rewrite:css=>css.replace(/repeating-radial-gradient\(/g,"radial-gradient(")},
+    {name:"static-no-gradients",rewrite:css=>css.replace(/(?:repeating-)?(?:radial|linear)-gradient\((?:[^()]|\([^()]*\))*\)/g,"transparent")},
+    {name:"static-no-animations",rewrite:css=>css.replace(/(?<![\w-])(?:-webkit-)?animation(?:-[\w-]+)?\s*:[^;}]+/g,"animation:none")},
+    {name:"static-no-sticky",rewrite:css=>css.replace(/position\s*:\s*(?:-webkit-)?sticky\b/g,"position:relative")},
+    {name:"static-no-shadows",rewrite:css=>css.replace(/(?<![\w-])(?:box-shadow|text-shadow)\s*:[^;}]+/g,"box-shadow:none")},
+    {name:"static-no-isolation",rewrite:css=>css.replace(/isolation\s*:\s*isolate/g,"isolation:auto")},
+    {name:"static-software-rendering",env:softwareEnv,rewrite:css=>css},
+    {name:"live-software-rendering",env:softwareEnv,live:true,rewrite:css=>css},
+  ];
+  const memory = () => {
+    const out = spawnSync("ps",["-eo","pid,ppid,rss,comm"],{encoding:"utf8"});
+    return (out.stdout ?? "").split("\n").filter(line=>/WebKit|MiniBrowser|WebProcess|GPUProcess|NetworkProcess/.test(line)).map(line=>line.trim());
+  };
+  for (const variant of variants) {
+    const result = { mode:variant.name, passed:false, stages:[], errors:[], memory:[], rewrittenStylesheets:0 };
+    report.cssForensics.push(result);
+    let browser;
+    let sample;
+    const mark = event => result.stages.push({event,time:new Date().toISOString()});
+    try {
+      browser = await webkit.launch({headless:true, ...(variant.env ? {env:variant.env} : {})});
+      const context = await browser.newContext({viewport:{width:390,height:844},storageState,javaScriptEnabled:!!variant.live});
+      const page = await context.newPage();
+      page.on("crash",()=>mark("page-crash"));
+      page.on("pageerror",error=>result.errors.push(String(error)));
+      page.on("close",()=>mark("page-close"));
+      browser.on("disconnected",()=>mark("browser-disconnected"));
+      if (!variant.name.includes("baseline") && !variant.env) {
+        await page.route("**/*.css",async route=>{
+          const response=await route.fetch();
+          const original=await response.text();
+          const body=variant.rewrite(original);
+          if(body!==original) result.rewrittenStylesheets++;
+          await route.fulfill({response,body});
+        });
+      }
+      sample=setInterval(()=>result.memory.push({time:new Date().toISOString(),processes:memory()}),1000);
+      mark("navigate");
+      assert.equal((await page.goto(base,{waitUntil:"domcontentloaded",timeout:30000}))?.status(),200);
+      mark("document");
+      if(variant.live) {
+        await page.waitForFunction(()=>{
+          const value=document.querySelector('[aria-label="Live Brain status"]')?.textContent??"";
+          return !value.includes("SYNC") && /CYCLES[1-9]/.test(value.replace(/\s/g,""));
+        },undefined,{timeout:20000});
+        mark("hydrated");
+        await page.getByRole("button",{name:"Open full graph",exact:true}).click();
+        await page.getByRole("dialog",{name:"Brain cognitive graph inspector"}).waitFor();
+        await page.getByRole("button",{name:"Close cognitive graph inspector"}).click();
+        mark("graph-open-close");
+      }
+      await page.screenshot({path:`${evidenceDir}/webkit-forensic-${variant.name}.png`,timeout:30000});
+      mark("screenshot");
+      result.passed=result.errors.length===0 && (!variant.name.startsWith("static-no-") || result.rewrittenStylesheets>0);
+      await context.close();
+    } catch(error){result.errors.push(String(error));mark("failure");}
+    finally {if(sample)clearInterval(sample);await browser?.close();}
+    // Preserve evidence even if a later experiment times out.
+    fs.writeFileSync(`${evidenceDir}/webkit-css-forensics.json`,JSON.stringify(report.cssForensics,null,2));
   }
 }
 fs.writeFileSync(`${evidenceDir}/browser-resilience.json`, JSON.stringify(report, null, 2));
