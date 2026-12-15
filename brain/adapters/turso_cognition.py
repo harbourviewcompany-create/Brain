@@ -32,6 +32,25 @@ CORE_CYCLE_EVENT_TYPES = frozenset({
     "evidence.created", "belief.created", "belief.updated",
     "contradiction.detected", "cognitive_task.selected", "cycle.completed",
     "homeostasis.budget_pressure_updated",
+    # Helpers invoked by CognitiveCycle.process (not just inline BrainEvent calls).
+    "perception.encoded", "theory_of_mind.belief_attributed",
+    "hedonic.outcome_registered", "hedonic.pain_registered", "affect.appraised",
+    "circadian.phase_changed", "circadian.forced_wake", "executive.arbitrated",
+    "capital.metabolized", "capital.starvation", "capital.fed",
+})
+
+# Explicit bindings prevent a valid event type from modifying another aggregate.
+CORE_OBSERVATION_EVENTS = frozenset({
+    "observation.received", "attention.scored", "memory.working_stored",
+    "perception.encoded", "theory_of_mind.belief_attributed", "affect.appraised",
+})
+CORE_BELIEF_EVENTS = frozenset({
+    "belief.created", "belief.updated", "contradiction.detected",
+    "hedonic.outcome_registered", "hedonic.pain_registered",
+})
+CORE_CYCLE_AGGREGATE_EVENTS = frozenset({
+    "cycle.completed", "circadian.phase_changed", "circadian.forced_wake",
+    "executive.arbitrated",
 })
 
 
@@ -300,6 +319,35 @@ class TursoSensoryInbox:
         item_id, attempt = str(item["id"]), int(item["attempts"])
         if any(event.event_type not in CORE_CYCLE_EVENT_TYPES for event in staged.events):
             raise SensoryClaimConflict("event type outside authorized core cognitive bundle")
+        for event in staged.events:
+            if event.correlation_id != result.cycle_id:
+                raise SensoryClaimConflict("core event correlation mismatch")
+            if event.event_type in CORE_OBSERVATION_EVENTS:
+                expected = ("observation", result.observation_id)
+            elif event.event_type in CORE_BELIEF_EVENTS:
+                expected = ("belief", result.belief_id)
+            elif event.event_type in CORE_CYCLE_AGGREGATE_EVENTS:
+                expected = ("cognitive_cycle", result.cycle_id)
+            elif event.event_type == "evidence.created":
+                expected = ("evidence", result.evidence_id)
+            elif event.event_type == "cognitive_task.selected":
+                if event.aggregate_type != "cognitive_task" or event.aggregate_id not in result.task_ids:
+                    raise SensoryClaimConflict("core task aggregate mismatch")
+                continue
+            elif event.event_type == "memory.working_evicted":
+                if event.aggregate_type != "working_memory" or event.payload.get("slot_id") != str(event.aggregate_id):
+                    raise SensoryClaimConflict("core eviction aggregate mismatch")
+                continue
+            else:
+                if event.aggregate_type != "capital_ledger":
+                    raise SensoryClaimConflict("core capital aggregate mismatch")
+                continue
+            if (event.aggregate_type, event.aggregate_id) != expected:
+                raise SensoryClaimConflict("core event aggregate mismatch")
+        created = [e for e in staged.events if e.event_type == "belief.created"]
+        tasks = [e.aggregate_id for e in staged.events if e.event_type == "cognitive_task.selected"]
+        if len(created) > 1 or tasks != list(result.task_ids):
+            raise SensoryClaimConflict("core event cardinality mismatch")
         ids = [event.id for event in staged.events]
         observations = [e for e in staged.events if e.event_type == "observation.received"]
         completions = [e for e in staged.events if e.event_type == "cycle.completed"]

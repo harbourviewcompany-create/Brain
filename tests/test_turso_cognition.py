@@ -1329,3 +1329,43 @@ def test_owned_staged_cycle_cannot_borrow_authority_for_other_event_contracts(tm
         inbox.release_execution(owner)
     finally:
         db.close()
+
+
+def test_core_helper_event_inventory_allows_real_cycle_and_rejects_wrong_aggregate(tmp_path):
+    from dataclasses import replace
+    from brain.cycle import CognitiveStimulus
+    from brain.adapters.turso_cognition import CORE_CYCLE_EVENT_TYPES
+
+    db = TursoDatabase(str(tmp_path / "helper-authority.sqlite"))
+    try:
+        inbox = TursoSensoryInbox(db)
+        owner = inbox.acquire_execution()
+        item_id = inbox.enqueue(source_key="fixture", content="report", claim="claim")
+        item = inbox.claim_next(owner)
+        staged = inbox.stage_cycle(owner)
+        result = CognitiveCycle(staged).process(CognitiveStimulus(
+            content="report", source_id="fixture", claim="claim",
+            metadata={"inbox_id": str(item_id), "claim_attempt": item["attempts"]}))
+        kinds = {e.event_type for e in staged.events}
+        assert {"perception.encoded", "affect.appraised", "hedonic.outcome_registered",
+                "theory_of_mind.belief_attributed"} <= kinds <= CORE_CYCLE_EVENT_TYPES
+        before = TursoEventStore(db).read_all()
+        index = next(i for i, e in enumerate(staged.events) if e.event_type == "perception.encoded")
+        original = staged.events[index]
+        for forged, message in (
+            (replace(original, correlation_id=uuid4()), "correlation mismatch"),
+            (replace(original, aggregate_id=uuid4()), "aggregate mismatch"),
+            (replace(original, aggregate_type="belief"), "aggregate mismatch"),
+        ):
+            staged.events[index] = forged
+            with pytest.raises(SensoryClaimConflict, match=message):
+                inbox.commit_staged_cycle(owner, item, result, staged)
+            assert TursoEventStore(db).read_all() == before
+            assert inbox.get_cycle(item_id) is None
+            assert inbox.stats()["processing"] == 1
+        staged.events[index] = original
+        inbox.commit_staged_cycle(owner, item, result, staged)
+        assert inbox.get_cycle(item_id) is not None
+        inbox.release_execution(owner)
+    finally:
+        db.close()
