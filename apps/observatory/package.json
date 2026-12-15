@@ -1,6 +1,6 @@
 {
-  "name": "brain-observatory",
-  "version": "0.2.0",
+  "name": "observatory",
+  "version": "0.1.0",
   "private": true,
   "scripts": {
     "dev": "next dev",
@@ -9,28 +9,28 @@
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "test:observatory": "node scripts/verify-observatory.mjs",
-    "verify": "npm run lint && npm run typecheck && npm run test:observatory && npm run test:session && npm run build",
+    "test:integrity": "node scripts/test-integrity.mjs",
+    "verify": "npm run lint && npm run typecheck && npm run test:observatory && npm run test:integrity && npm run test:session && npm run build",
     "test:session": "node scripts/test-operator-session.mjs"
   },
   "dependencies": {
-    "@neondatabase/serverless": "^1.0.1",
-    "@vercel/blob": "^2.3.0",
-    "@vercel/oidc": "3.8.5",
-    "next": "^15.1.0",
-    "react": "^19.0.0",
-    "react-dom": "^19.0.0",
+    "@neondatabase/serverless": "^1.0.2",
+    "@vercel/blob": "^2.0.0",
+    "@vercel/oidc": "^3.0.5",
+    "next": "15.5.7",
+    "react": "19.1.2",
+    "react-dom": "19.1.2",
     "clsx": "^2.1.1"
   },
   "devDependencies": {
-    "@eslint/eslintrc": "^3.3.1",
-    "@types/node": "^20",
-    "@types/react": "^19",
-    "@types/react-dom": "^19",
-    "typescript": "^5",
+    "@types/node": "^22.13.10",
+    "@types/react": "^19.0.12",
+    "@types/react-dom": "^19.0.4",
+    "eslint": "^9.22.0",
+    "eslint-config-next": "15.5.7",
+    "typescript": "^5.8.2",
     "tailwindcss": "^3.4.17",
-    "postcss": "^8",
-    "autoprefixer": "^10",
-    "eslint": "^9",
-    "eslint-config-next": "^15.1.0"
+    "postcss": "^8.5.3",
+    "autoprefixer": "^10.4.21"
   }
 }
