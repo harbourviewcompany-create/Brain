@@ -10,7 +10,7 @@ import { chromium, webkit } from "playwright";
 const base = "http://127.0.0.1:3000";
 const evidenceDir = "evidence";
 fs.mkdirSync(evidenceDir, { recursive: true });
-const report = { scope: "isolated in-process runtime; not historical or production parity", commit: process.env.GITHUB_SHA ?? null, engines: [], failures: [] };
+const report = { scope: "isolated in-process runtime; not historical or production parity", commit: process.env.GITHUB_SHA ?? null, engines: [], failures: [], webkitDiagnostics: [] };
 
 for (const key of ["BRAIN_API_URL", "BRAIN_API_KEY", "DATABASE_URL", "BRAIN_WORKER_DATABASE_URL", "POSTGRES_URL", "POSTGRES_PRISMA_URL", "POSTGRES_URL_NON_POOLING", "NEON_DATABASE_URL", "BLOB_READ_WRITE_TOKEN"]) {
   assert(!process.env[key], `isolation violated: ${key} configured`);
@@ -22,11 +22,14 @@ for (const [name, engine, viewport] of [
   ["chromium", chromium, { width: 1440, height: 1000 }],
   ["webkit", webkit, { width: 390, height: 844 }],
 ]) {
-  const entry = { name, viewport, checks: [], pageErrors: [], consoleErrors: [], serverErrors: [] };
+  const entry = { name, viewport, checks: [], pageErrors: [], consoleErrors: [], serverErrors: [], lifecycle: [], responsePaths: [] };
+  const phase = (event) => entry.lifecycle.push({ event, time: new Date().toISOString() });
   report.engines.push(entry);
   let browser;
   try {
+    phase("launch");
     browser = await engine.launch({ headless: true });
+    browser.on("disconnected", () => phase("browser-disconnected"));
     const context = await browser.newContext({ viewport, storageState });
     // The local cookie's Secure attribute is intentionally adapted only by the
     // existing CI storage-state helper for loopback HTTP.
@@ -44,6 +47,12 @@ for (const [name, engine, viewport] of [
     entry.checks.push("authenticated actual BFF, in-process runtime and allowlist");
 
     const page = await context.newPage();
+    page.on("crash", () => phase("page-crash"));
+    page.on("close", () => phase("page-close"));
+    page.on("domcontentloaded", () => phase("domcontentloaded"));
+    page.on("load", () => phase("load"));
+    page.on("response", response => { if (entry.responsePaths.length < 150) entry.responsePaths.push({ path: new URL(response.url()).pathname, status: response.status() }); });
+    const openGraph = () => page.getByRole("button", { name: name === "webkit" ? "Open full graph" : "Graph", exact: true }).click();
     page.on("pageerror", error => entry.pageErrors.push(String(error)));
     page.on("console", message => { if (message.type() === "error") entry.consoleErrors.push(message.text()); });
     page.on("response", response => { if (response.status() >= 500) entry.serverErrors.push(`${response.status()} ${new URL(response.url()).pathname}`); });
@@ -68,13 +77,16 @@ for (const [name, engine, viewport] of [
         await route.continue();
       }
     });
+    phase("navigate-root");
     assert.equal((await page.goto(base, { waitUntil: "domcontentloaded" }))?.status(), 200);
+    phase("root-dom-ready");
     await page.waitForFunction(() => {
       const text = document.querySelector('[aria-label="Live Brain status"]')?.textContent ?? "";
       return !text.includes("SYNC") && /CYCLES[1-9]/.test(text.replace(/\s/g, ""));
-    }, { timeout: 30000 });
+    }, undefined, { timeout: 30000 });
+    phase("initial-state-rendered");
     assert.match(await page.title(), /Brain Observatory/i);
-    await page.getByRole("button", { name: "Graph", exact: true }).click();
+    await openGraph();
     await page.getByRole("dialog", { name: "Brain cognitive graph inspector" }).waitFor();
     await page.getByRole("button", { name: "Close cognitive graph inspector" }).click();
     entry.checks.push("real runtime renders and graph opens/closes");
@@ -90,7 +102,7 @@ for (const [name, engine, viewport] of [
     await page.waitForResponse(response => response.url().endsWith("/api/brain/contradictions"), { timeout: 30000 });
     await page.getByText("STALE OBSERVATION", { exact: true }).waitFor({ timeout: 30000 });
     await page.locator('[data-observation-source="contradictions"][data-observation-status="degraded"]').waitFor({ timeout: 30000 });
-    await page.getByRole("button", { name: "Graph", exact: true }).click();
+    await openGraph();
     await page.getByRole("dialog").waitFor();
     await page.getByRole("button", { name: "Close cognitive graph inspector" }).click();
     entry.checks.push("historical relationship schema does not crash browser");
@@ -115,14 +127,14 @@ for (const [name, engine, viewport] of [
     unsafeBeliefs = true;
     await page.locator('[data-observation-source="beliefs"][data-observation-status="stale"]').waitFor({ timeout: 30000 });
     assert.equal(await healthRow.getAttribute("data-observation-status"), "fresh");
-    await page.getByRole("button", { name: "Graph", exact: true }).click();
+    await openGraph();
     await page.getByRole("dialog").waitFor();
     await page.getByRole("button", { name: "Close cognitive graph inspector" }).click();
     unsafeBeliefs = false;
     await page.locator('[data-observation-source="beliefs"][data-observation-status="fresh"]').waitFor({ timeout: 30000 });
     await page.locator('details[aria-label="Source integrity and freshness"] summary').click();
     entry.checks.push("all 21 sources tracked; independent health freshness, contradiction degradation and recovery; unsafe belief projection rejected");
-    await page.getByRole("button", { name: "Graph", exact: true }).click();
+    await openGraph();
     await page.getByRole("dialog").waitFor();
     await page.getByRole("button", { name: "Close cognitive graph inspector" }).click();
     const dimensions = await page.evaluate(() => ({ width: innerWidth, scrollWidth: document.documentElement.scrollWidth }));
@@ -135,9 +147,58 @@ for (const [name, engine, viewport] of [
     await page.screenshot({ path: `${evidenceDir}/${name}-recovered.png`, fullPage: true });
     await context.close();
   } catch (error) {
+    phase("failure");
     report.failures.push(`${name}: ${error instanceof Error ? error.stack : String(error)}`);
   } finally {
     await browser?.close();
+  }
+}
+// Controlled diagnostics never count as certification. Fresh browsers isolate
+// native failures and distinguish static rendering, JS hydration, interception,
+// and compositing. Do not change production behavior or count a diagnostic as GO.
+if (report.failures.some(failure => failure.startsWith("webkit:"))) {
+  for (const mode of ["login", "root-static", "root-unintercepted", "root-intercepted", "root-no-backdrop-filter", "root-no-css"]) {
+    const result = { mode, stages: [], errors: [], responses: [], passed: false };
+    report.webkitDiagnostics.push(result);
+    let browser;
+    const mark = event => result.stages.push({ event, time: new Date().toISOString() });
+    try {
+      browser = await webkit.launch({ headless: true });
+      browser.on("disconnected", () => mark("browser-disconnected"));
+      const context = await browser.newContext({ viewport: {width:390,height:844}, storageState, javaScriptEnabled: mode !== "root-static" });
+      const page = await context.newPage();
+      page.on("crash", () => mark("page-crash"));
+      page.on("close", () => mark("page-close"));
+      page.on("domcontentloaded", () => mark("domcontentloaded"));
+      page.on("load", () => mark("load"));
+      page.on("pageerror", error => result.errors.push(String(error)));
+      page.on("response", response => { if(result.responses.length < 100) result.responses.push({path:new URL(response.url()).pathname,status:response.status()}); });
+      if (mode === "root-intercepted") await page.route("**/api/brain/contradictions", route => route.continue());
+      if (mode === "root-no-backdrop-filter" || mode === "root-no-css") {
+        await page.route("**/*.css", async route => {
+          if(mode === "root-no-css") return route.fulfill({status:200,contentType:"text/css",body:""});
+          const response = await route.fetch();
+          const body = (await response.text()).replace(/(?:-webkit-)?backdrop-filter\s*:[^;}]+/g,"backdrop-filter:none");
+          await route.fulfill({response,body});
+        });
+      }
+      mark("navigate");
+      const response = await page.goto(base + (mode === "login" ? "/login" : "/"), {waitUntil:"domcontentloaded",timeout:30000});
+      assert.equal(response?.status(),200);
+      mark("document");
+      if (mode.startsWith("root-") && mode !== "root-static") {
+        await page.waitForFunction(() => {
+          const value = document.querySelector('[aria-label="Live Brain status"]')?.textContent ?? "";
+          return !value.includes("SYNC") && /CYCLES[1-9]/.test(value.replace(/\s/g,""));
+        },undefined,{timeout:20000});
+      }
+      await page.waitForTimeout(1500);
+      await page.screenshot({path:`${evidenceDir}/webkit-diagnostic-${mode}.png`});
+      mark("screenshot");
+      result.passed = result.errors.length === 0;
+      await context.close();
+    } catch (error) { result.errors.push(String(error)); mark("failure"); }
+    finally { await browser?.close(); }
   }
 }
 fs.writeFileSync(`${evidenceDir}/browser-resilience.json`, JSON.stringify(report, null, 2));

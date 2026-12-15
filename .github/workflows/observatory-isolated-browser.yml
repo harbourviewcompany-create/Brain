@@ -70,7 +70,8 @@ jobs:
           done
           curl --silent --fail http://127.0.0.1:3000/login >/dev/null
           node scripts/ci-operator-storage-state.mjs http://127.0.0.1:3000 /tmp/isolated-operator-state.json
-          node scripts/test-browser-resilience.mjs
+          DEBUG=pw:browser node scripts/test-browser-resilience.mjs >evidence/browser-native.log 2>&1 || { cat evidence/browser-native.log; exit 1; }
+          cat evidence/browser-native.log
       - name: Upload exact-head isolated evidence
         if: always()
         uses: actions/upload-artifact@v4
