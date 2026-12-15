@@ -98,7 +98,9 @@ export interface ObservatorySnapshot {
   errors: string[];
   /** Structured integrity diagnostics from the last successful poll assembly. */
   integrityIssues: import("@/lib/integrity").IntegrityIssue[];
-  /** Wall-clock of the last successfully assembled observation (may equal capturedAt). */
+  /** Independently tracked read evidence for each of the 21 BFF endpoints. */
+  sourceObservations: import("@/lib/integrity").SourceObservations;
+  /** Wall-clock of the last observation with all local source contracts validated. */
   verifiedAt: string | null;
   /** True when the displayed snapshot was retained because a newer poll failed integrity/assembly. */
   stale: boolean;

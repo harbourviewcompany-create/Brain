@@ -31,7 +31,12 @@ import {
   observationFreshness,
   readListEnvelope,
   reconcileRelationshipRecords,
-  runPollWithDeadline,
+  boundedSourceRead,
+  sourceObservation,
+  validateSourcePayload,
+  OBSERVATION_SOURCES,
+  type ObservationSource,
+  type SourceObservations,
   normalizeIdArray,
   normalizeContradictionList,
   normalizeOpportunityList,
@@ -142,83 +147,111 @@ export function useBrainObservatory() {
       const errors: string[] = [];
       const integrityIssues: IntegrityIssue[] = [];
 
+      const attemptedAt = new Date().toISOString();
+      const received = new Map<ObservationSource, string>();
+      const sourceObservations = {} as SourceObservations;
+      const read = <T,>(source: ObservationSource, promise: Promise<T>) =>
+        boundedSourceRead(promise, controller.signal, () => received.set(source, new Date().toISOString()));
+      const deadline = setTimeout(() => controller.abort(new Error("poll deadline exceeded")), POLL_DEADLINE_MS);
+      const track = <T, R,>(source: ObservationSource, result: PromiseSettledResult<T>, fallback: R, project: () => R): R => {
+        const errorStart = errors.length;
+        const issueStart = integrityIssues.length;
+        const raw = result.status === "fulfilled" ? result.value : undefined;
+        const validation = result.status === "fulfilled" ? validateSourcePayload(source, raw) : ["read unavailable"];
+        const value = project();
+        const details = [...validation, ...errors.slice(errorStart), ...formatIntegrityErrors(integrityIssues.slice(issueStart))];
+        const prior = previous?.sourceObservations?.[source];
+        const retained = !!prior?.lastReceivedAt && details.length > 0 && value === fallback;
+        sourceObservations[source] = sourceObservation(source, prior, attemptedAt, received.get(source) ?? null, raw, details, retained);
+        if (validation.length) errors.push(...validation.map(issue => `source:${source}: ${issue}`));
+        return value;
+      };
       try {
         const signal = controller.signal;
-        const pending = Promise.allSettled([
-          getHealth(signal),
-          fetchBff<RunnerStatus>("/runner/status", signal),
-          listSignals(signal),
-          listEvidence(signal),
-          getWorkingMemoryObservation(signal),
-          listBeliefs(signal),
-          listPredictions(signal),
-          fetchBff<ListResponse<ObservedGraphEdge>>("/edges", signal),
-          listContradictions(signal),
-          listCuriosityTasks(signal),
-          listSources(signal),
-          listApprovals(signal),
-          listOpportunities(signal),
-          listOutcomes(signal),
-          listLearningEvents(signal),
-          getOrganismCockpit(signal),
-          getOrganismSelfState(signal),
-          listOrganismCuriosity(signal),
-          listOrganismAgencyActions(signal),
-          listOrganismQuarantine(signal),
-          getOrganismPersistenceStatus(signal),
+        const reads = await Promise.allSettled([
+          read("health", getHealth(signal)),
+          read("runner", fetchBff<RunnerStatus>("/runner/status", signal)),
+          read("signals", listSignals(signal)),
+          read("evidence", listEvidence(signal)),
+          read("workingMemory", getWorkingMemoryObservation(signal)),
+          read("beliefs", listBeliefs(signal)),
+          read("predictions", listPredictions(signal)),
+          read("edges", fetchBff<ListResponse<ObservedGraphEdge>>("/edges", signal)),
+          read("contradictions", listContradictions(signal)),
+          read("curiosity", listCuriosityTasks(signal)),
+          read("sources", listSources(signal)),
+          read("approvals", listApprovals(signal)),
+          read("opportunities", listOpportunities(signal)),
+          read("outcomes", listOutcomes(signal)),
+          read("learningEvents", listLearningEvents(signal)),
+          read("organism", getOrganismCockpit(signal)),
+          read("selfState", getOrganismSelfState(signal)),
+          read("organismCuriosity", listOrganismCuriosity(signal)),
+          read("agencyActions", listOrganismAgencyActions(signal)),
+          read("quarantine", listOrganismQuarantine(signal)),
+          read("persistence", getOrganismPersistenceStatus(signal)),
         ] as const);
-        const reads = await runPollWithDeadline(pending, controller, POLL_DEADLINE_MS);
+        clearTimeout(deadline);
 
         if (cancelled || generation !== generationRef.current) return;
 
-        const rawContradictions = relationshipEnvelope(reads[8], "contradictions", errors, integrityIssues);
-        const rawOpportunities = relationshipEnvelope(reads[12], "opportunities", errors, integrityIssues);
-        const contradictionsNorm = rawContradictions === null ? null : normalizeContradictionList<Contradiction>(rawContradictions);
-        const opportunitiesNorm = rawOpportunities === null ? null : normalizeOpportunityList<Opportunity>(rawOpportunities);
-        integrityIssues.push(...(contradictionsNorm?.issues ?? []), ...(opportunitiesNorm?.issues ?? []));
-        const contradictions = contradictionsNorm
-          ? reconcileRelationshipRecords(contradictionsNorm, previous?.contradictions ?? [], "contradiction",
-              ["belief_ids", "supporting_evidence_ids", "contradicting_evidence_ids"])
-          : previous?.contradictions ?? [];
-        const opportunities = opportunitiesNorm
-          ? reconcileRelationshipRecords(opportunitiesNorm, previous?.opportunities ?? [], "opportunity", ["belief_ids"])
-          : previous?.opportunities ?? [];
-        const evidenceIssues: IntegrityIssue[] = [];
-        const evidenceRecords = listOr(reads[3], previous?.evidence ?? [], "evidence", errors).map((item) => {
-          const normalized = normalizeIdArray(item.belief_ids, `evidence:${item.id}.belief_ids`);
-          evidenceIssues.push(...normalized.issues);
-          return { ...item, belief_ids: normalized.value };
+        const contradictions = track("contradictions", reads[8], previous?.contradictions ?? [], () => {
+          const fallback = previous?.contradictions ?? [];
+          const raw = relationshipEnvelope(reads[8], "contradictions", errors, integrityIssues);
+          if (raw === null) return fallback;
+          const normalized = normalizeContradictionList<Contradiction>(raw);
+          integrityIssues.push(...normalized.issues);
+          return reconcileRelationshipRecords(normalized, fallback, "contradiction", ["belief_ids", "supporting_evidence_ids", "contradicting_evidence_ids"]);
         });
-        integrityIssues.push(...evidenceIssues);
-        const evidence = reconcileRelationshipRecords({ value: evidenceRecords, issues: evidenceIssues },
-          previous?.evidence ?? [], "evidence", ["belief_ids"]);
+        const opportunities = track("opportunities", reads[12], previous?.opportunities ?? [], () => {
+          const fallback = previous?.opportunities ?? [];
+          const raw = relationshipEnvelope(reads[12], "opportunities", errors, integrityIssues);
+          if (raw === null) return fallback;
+          const normalized = normalizeOpportunityList<Opportunity>(raw);
+          integrityIssues.push(...normalized.issues);
+          return reconcileRelationshipRecords(normalized, fallback, "opportunity", ["belief_ids"]);
+        });
+        const evidence = track("evidence", reads[3], previous?.evidence ?? [], () => {
+          const fallback = previous?.evidence ?? [];
+          const rows = listOr(reads[3], fallback, "evidence", errors);
+          if (rows === fallback) return fallback;
+          const evidenceIssues: IntegrityIssue[] = [];
+          const normalized = rows.map(item => {
+            const result = normalizeIdArray(item.belief_ids, `evidence:${item.id}.belief_ids`);
+            evidenceIssues.push(...result.issues);
+            return { ...item, belief_ids: result.value };
+          });
+          integrityIssues.push(...evidenceIssues);
+          return reconcileRelationshipRecords({ value: normalized, issues: evidenceIssues }, fallback, "evidence", ["belief_ids"]);
+        });
 
         const capturedAt = new Date().toISOString();
         const nextWithoutSignature: Omit<ObservatorySnapshot, "signature"> = {
           capturedAt,
-          health: valueOr(reads[0], previous?.health ?? null, "health", errors),
-          runner: valueOr(reads[1], previous?.runner ?? null, "runner", errors),
-          signals: listOr(reads[2], previous?.signals ?? [], "signals", errors),
+          health: track("health", reads[0], previous?.health ?? null, () => valueOr(reads[0], previous?.health ?? null, "health", errors)),
+          runner: track("runner", reads[1], previous?.runner ?? null, () => valueOr(reads[1], previous?.runner ?? null, "runner", errors)),
+          signals: track("signals", reads[2], previous?.signals ?? [], () => listOr(reads[2], previous?.signals ?? [], "signals", errors)),
           evidence,
-          workingMemory: valueOr(reads[4], previous?.workingMemory ?? null, "working memory", errors),
-          beliefs: listOr(reads[5], previous?.beliefs ?? [], "beliefs", errors),
-          predictions: listOr(reads[6], previous?.predictions ?? [], "predictions", errors),
-          edges: listOr(reads[7], previous?.edges ?? [], "edges", errors),
+          workingMemory: track("workingMemory", reads[4], previous?.workingMemory ?? null, () => valueOr(reads[4], previous?.workingMemory ?? null, "working memory", errors)),
+          beliefs: track("beliefs", reads[5], previous?.beliefs ?? [], () => listOr(reads[5], previous?.beliefs ?? [], "beliefs", errors)),
+          predictions: track("predictions", reads[6], previous?.predictions ?? [], () => listOr(reads[6], previous?.predictions ?? [], "predictions", errors)),
+          edges: track("edges", reads[7], previous?.edges ?? [], () => listOr(reads[7], previous?.edges ?? [], "edges", errors)),
           contradictions,
-          curiosity: listOr(reads[9], previous?.curiosity ?? [], "curiosity", errors),
-          sources: listOr(reads[10], previous?.sources ?? [], "sources", errors),
-          approvals: listOr(reads[11], previous?.approvals ?? [], "approvals", errors),
+          curiosity: track("curiosity", reads[9], previous?.curiosity ?? [], () => listOr(reads[9], previous?.curiosity ?? [], "curiosity", errors)),
+          sources: track("sources", reads[10], previous?.sources ?? [], () => listOr(reads[10], previous?.sources ?? [], "sources", errors)),
+          approvals: track("approvals", reads[11], previous?.approvals ?? [], () => listOr(reads[11], previous?.approvals ?? [], "approvals", errors)),
           opportunities,
-          outcomes: listOr(reads[13], previous?.outcomes ?? [], "outcomes", errors),
-          learningEvents: listOr(reads[14], previous?.learningEvents ?? [], "learning events", errors),
-          organism: valueOr(reads[15], previous?.organism ?? null, "organism cockpit", errors),
-          selfState: valueOr(reads[16], previous?.selfState ?? null, "organism self-state", errors),
-          organismCuriosity: valueOr(reads[17], previous?.organismCuriosity ?? [], "organism curiosity", errors),
-          agencyActions: valueOr(reads[18], previous?.agencyActions ?? [], "organism agency", errors),
-          quarantine: valueOr(reads[19], previous?.quarantine ?? [], "organism quarantine", errors),
-          persistence: valueOr(reads[20], previous?.persistence ?? null, "organism persistence", errors),
+          outcomes: track("outcomes", reads[13], previous?.outcomes ?? [], () => listOr(reads[13], previous?.outcomes ?? [], "outcomes", errors)),
+          learningEvents: track("learningEvents", reads[14], previous?.learningEvents ?? [], () => listOr(reads[14], previous?.learningEvents ?? [], "learning events", errors)),
+          organism: track("organism", reads[15], previous?.organism ?? null, () => valueOr(reads[15], previous?.organism ?? null, "organism cockpit", errors)),
+          selfState: track("selfState", reads[16], previous?.selfState ?? null, () => valueOr(reads[16], previous?.selfState ?? null, "organism self-state", errors)),
+          organismCuriosity: track("organismCuriosity", reads[17], previous?.organismCuriosity ?? [], () => valueOr(reads[17], previous?.organismCuriosity ?? [], "organism curiosity", errors)),
+          agencyActions: track("agencyActions", reads[18], previous?.agencyActions ?? [], () => valueOr(reads[18], previous?.agencyActions ?? [], "organism agency", errors)),
+          quarantine: track("quarantine", reads[19], previous?.quarantine ?? [], () => valueOr(reads[19], previous?.quarantine ?? [], "organism quarantine", errors)),
+          persistence: track("persistence", reads[20], previous?.persistence ?? null, () => valueOr(reads[20], previous?.persistence ?? null, "organism persistence", errors)),
           errors: [...errors, ...formatIntegrityErrors(integrityIssues)],
           integrityIssues,
+          sourceObservations,
           ...observationFreshness(capturedAt, previous?.verifiedAt ?? null, errors, integrityIssues),
         };
         const next: ObservatorySnapshot = {
@@ -246,6 +279,11 @@ export function useBrainObservatory() {
             ...previous,
             errors: [...previous.errors.filter((entry) => !entry.startsWith("poll:")), `poll: ${message}`],
             stale: true,
+            sourceObservations: Object.fromEntries(Object.keys(OBSERVATION_SOURCES).map(key => {
+              const source = key as ObservationSource;
+              const prior = previous.sourceObservations?.[source];
+              return [source, sourceObservation(source, prior, attemptedAt, null, undefined, ["poll assembly failed"], !!prior?.lastReceivedAt)];
+            })) as SourceObservations,
           };
           staleSnapshot.signature = signatureOf(staleSnapshot);
           currentRef.current = staleSnapshot;
@@ -256,6 +294,7 @@ export function useBrainObservatory() {
           setLoading(false);
         }
       } finally {
+        clearTimeout(deadline);
         if (generation === generationRef.current) {
           inFlightRef.current = false;
           if (!cancelled) schedule();

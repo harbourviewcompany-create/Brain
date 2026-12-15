@@ -75,9 +75,16 @@ for (const [name, engine, viewport] of [
     entry.checks.push("real runtime renders and graph opens/closes");
     await page.screenshot({ path: `${evidenceDir}/${name}-baseline.png`, fullPage: true });
 
+    const sourceRow = page.locator('[data-observation-source="contradictions"]');
+    const healthRow = page.locator('[data-observation-source="health"]');
+    await page.locator('details[aria-label="Source integrity and freshness"] summary').click();
+    await sourceRow.waitFor();
+    assert.equal(await page.locator("[data-observation-source]").count(), 21);
+    assert.match(await healthRow.getAttribute("data-observation-status"), /fresh/);
     fault = "legacy";
     await page.waitForResponse(response => response.url().endsWith("/api/brain/contradictions"), { timeout: 30000 });
     await page.getByText("STALE OBSERVATION", { exact: true }).waitFor({ timeout: 30000 });
+    await page.locator('[data-observation-source="contradictions"][data-observation-status="degraded"]').waitFor({ timeout: 30000 });
     await page.getByRole("button", { name: "Graph", exact: true }).click();
     await page.getByRole("dialog").waitFor();
     await page.getByRole("button", { name: "Close cognitive graph inspector" }).click();
@@ -87,6 +94,8 @@ for (const [name, engine, viewport] of [
     fault = "malformed";
     await page.waitForResponse(response => response.url().endsWith("/api/brain/contradictions"), { timeout: 30000 });
     await page.getByText("READ DEGRADATION", { exact: true }).waitFor();
+    await page.locator('[data-observation-source="contradictions"][data-observation-status="stale"]').waitFor({ timeout: 30000 });
+    assert.equal(await healthRow.getAttribute("data-observation-status"), "fresh");
     entry.checks.push("malformed envelope reported");
 
     fault = "none";
@@ -97,6 +106,9 @@ for (const [name, engine, viewport] of [
       return !value.includes("SYNC") && !value.includes("UNAVAILABLE");
     });
     assert(reads > before, "polling continued after malformed input");
+    await page.locator('[data-observation-source="contradictions"]:is([data-observation-status="fresh"],[data-observation-status="empty"])').waitFor({ timeout: 30000 });
+    await page.locator('details[aria-label="Source integrity and freshness"] summary').click();
+    entry.checks.push("all 21 sources tracked; independent health freshness, contradiction degradation and recovery");
     await page.getByRole("button", { name: "Graph", exact: true }).click();
     await page.getByRole("dialog").waitFor();
     await page.getByRole("button", { name: "Close cognitive graph inspector" }).click();

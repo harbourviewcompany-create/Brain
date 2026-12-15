@@ -308,7 +308,144 @@ export async function runPollWithDeadline<T>(pending: Promise<T>, controller: Ab
 
 /** Do not include the previous signature or sampling clocks in semantic history. */
 export function observationSignature(snapshot: object): string {
-  return canonicalObservation(Object.fromEntries(Object.entries(snapshot).filter(([key]) =>
-    key !== "capturedAt" && key !== "verifiedAt" && key !== "signature"
-  )));
+  const semantic = Object.fromEntries(Object.entries(snapshot).filter(([key]) =>
+    key !== "capturedAt" && key !== "verifiedAt" && key !== "signature" && key !== "sourceObservations"
+  ));
+  const sources = recordValue((snapshot as { sourceObservations?: unknown }).sourceObservations);
+  if (sources) semantic.sourceObservations = Object.fromEntries(Object.entries(sources).map(([key, value]) => {
+    const observation = recordValue(value);
+    return [key, { status: observation?.status, retained: observation?.retained, issues: observation?.issues }];
+  }));
+  return canonicalObservation(semantic);
+}
+
+/** Per-endpoint read evidence. Validation is local, not a proof of upstream truth. */
+export const OBSERVATION_SOURCES = {
+  health: "/health", runner: "/runner/status", signals: "/signals", evidence: "/evidence",
+  workingMemory: "/working-memory", beliefs: "/beliefs", predictions: "/predictions",
+  edges: "/edges", contradictions: "/contradictions", curiosity: "/curiosity",
+  sources: "/sources", approvals: "/approvals", opportunities: "/opportunities",
+  outcomes: "/outcomes", learningEvents: "/learning-events", organism: "/organism/cockpit",
+  selfState: "/organism/self-state", organismCuriosity: "/organism/curiosity",
+  agencyActions: "/organism/agency-actions", quarantine: "/organism/quarantine",
+  persistence: "/organism/persistence/status",
+} as const;
+export type ObservationSource = keyof typeof OBSERVATION_SOURCES;
+export interface SourceObservation {
+  endpoint: string;
+  status: "fresh" | "empty" | "degraded" | "stale" | "unavailable";
+  attemptedAt: string;
+  receivedAt: string | null;
+  lastValidatedAt: string | null;
+  lastReceivedAt: string | null;
+  retained: boolean;
+  issues: string[];
+}
+export type SourceObservations = Record<ObservationSource, SourceObservation>;
+
+function recordValue(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
+}
+const str = (value: unknown) => typeof value === "string" && value.trim().length > 0;
+const num = (value: unknown) => typeof value === "number" && Number.isFinite(value);
+const ids = (value: unknown) => Array.isArray(value) && value.every(str);
+const date = (value: unknown) => typeof value === "string" && Number.isFinite(Date.parse(value));
+const bool = (value: unknown) => typeof value === "boolean";
+
+/** Validate the observable fields that support the UI's semantic claims. Missing
+ * legacy fields remain diagnostics; successful transport alone is not validation. */
+export function validateSourcePayload(source: ObservationSource, raw: unknown): string[] {
+  const issues: string[] = [];
+  const check = (obj: Record<string, unknown>, path: string, field: string, predicate: (v: unknown) => boolean) => {
+    if (!predicate(obj[field])) issues.push(`${path}.${field}: missing or invalid`);
+  };
+  const objectSources: ObservationSource[] = ["health", "runner", "workingMemory", "organism", "selfState", "persistence"];
+  if (objectSources.includes(source)) {
+    const obj = recordValue(raw);
+    if (!obj) return ["response missing or not an object"];
+    const require = (field: string, predicate: (v: unknown) => boolean) => check(obj, source, field, predicate);
+    switch (source) {
+      case "health": require("status", str); require("version", str); require("persistence", str); break;
+      case "runner": require("ticks", num); require("total_processed", num); break;
+      case "workingMemory": require("size", v => v === null || num(v)); require("capacity", v => v === null || num(v)); require("observed_at", v => v === null || date(v)); break;
+      case "organism": if (!recordValue(obj.self_state) && !recordValue(obj.workspace) && !recordValue(obj.conscious_focus)) issues.push("organism: no recognizable cockpit read model"); break;
+      case "selfState": if (!("current_focus_summary" in obj) && !("memory_pressure" in obj) && !("belief_count" in obj)) issues.push("selfState: no recognizable self-state"); break;
+      case "persistence": require("store", str); require("reachable", bool); break;
+    }
+    return issues;
+  }
+  const bare = source === "organismCuriosity" || source === "agencyActions" || source === "quarantine";
+  const collection = bare ? raw : recordValue(raw)?.items;
+  if (!Array.isArray(collection)) return ["items collection missing or malformed"];
+  const seen = new Set<string>();
+  collection.forEach((value, index) => {
+    const path = `${source}[${index}]`;
+    const obj = recordValue(value);
+    if (!obj) { issues.push(`${path}: invalid record`); return; }
+    const require = (field: string, predicate: (v: unknown) => boolean) => check(obj, path, field, predicate);
+    if (source !== "edges") {
+      require("id", str);
+      if (typeof obj.id === "string") {
+        if (seen.has(obj.id)) issues.push(`${path}.id: duplicate`);
+        seen.add(obj.id);
+      }
+    }
+    switch (source) {
+      case "signals": require("created_at", date); require("attention_score", num); require("source_id", str); break;
+      case "evidence": require("claim", str); require("source_id", str); require("reliability", num); require("supports", v => v === null || bool(v)); require("belief_ids", ids); break;
+      case "beliefs": require("statement", str); require("confidence", num); require("state", str);
+        if (obj.evidence_ids !== undefined) require("evidence_ids", ids);
+        if (obj.contradiction_ids !== undefined) require("contradiction_ids", ids);
+        break;
+      case "predictions": require("forecast_probability", num); break;
+      case "edges": if (!str(obj.source ?? obj.source_node_id) || !str(obj.target ?? obj.target_node_id)) issues.push(`${path}: missing endpoints`);
+        require("relation", str); require("weight", num); require("confidence", num); break;
+      case "contradictions": require("belief_ids", ids); require("supporting_evidence_ids", ids); require("contradicting_evidence_ids", ids); require("status", str); break;
+      case "opportunities": require("belief_ids", ids); require("title", str); require("status", str); require("expected_value", num); require("risk_score", num); break;
+      case "curiosity": require("title", str); require("priority", num); require("status", str); break;
+      case "sources": require("name", str); require("trust_score", num); require("status", str); break;
+      case "approvals": require("action_id", str); require("state", str); break;
+      case "outcomes": require("value_created", num); require("prediction_accuracy", num); if (!date(obj.created_at ?? obj.occurred_at)) issues.push(`${path}: timestamp missing or invalid`); break;
+      case "learningEvents": require("event_type", str); require("occurred_at", date); require("payload", v => recordValue(v) !== null); break;
+      case "organismCuriosity": if (!str(obj.question ?? obj.title)) issues.push(`${path}: question missing`); break;
+      case "agencyActions": if (!str(obj.state ?? obj.approval_status)) issues.push(`${path}: state missing`); break;
+      case "quarantine": require("reason", str); break;
+    }
+  });
+  return issues;
+}
+
+/** Preserve the distinction between reception, validation, and retained display. */
+export function sourceObservation(
+  source: ObservationSource, previous: SourceObservation | undefined,
+  attemptedAt: string, receivedAt: string | null, raw: unknown,
+  issues: readonly string[], retained: boolean,
+): SourceObservation {
+  const invalid = issues.length > 0 || receivedAt === null;
+  const collection = Array.isArray(raw) ? raw : recordValue(raw)?.items;
+  const status = invalid ? retained ? "stale" : receivedAt === null ? "unavailable" : "degraded"
+    : Array.isArray(collection) && collection.length === 0 ? "empty" : "fresh";
+  return {
+    endpoint: OBSERVATION_SOURCES[source], status, attemptedAt, receivedAt,
+    lastReceivedAt: receivedAt ?? previous?.lastReceivedAt ?? null,
+    lastValidatedAt: invalid ? previous?.lastValidatedAt ?? null : receivedAt,
+    retained, issues: [...issues],
+  };
+}
+
+/** Abort only unfinished reads; already settled independent sources survive a deadline. */
+export function boundedSourceRead<T>(pending: Promise<T>, signal: AbortSignal, received: () => void): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    let done = false;
+    const finish = () => {
+      if (done) return false;
+      done = true;
+      signal.removeEventListener("abort", abort);
+      return true;
+    };
+    const abort = () => { if (finish()) reject(signal.reason ?? new DOMException("poll cancelled", "AbortError")); };
+    pending.then(value => { if (finish()) { received(); resolve(value); } }, error => { if (finish()) reject(error); });
+    if (signal.aborted) abort();
+    else signal.addEventListener("abort", abort, { once: true });
+  });
 }

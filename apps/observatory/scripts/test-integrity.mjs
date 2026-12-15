@@ -23,6 +23,7 @@ const {
   normalizeIdArray, normalizeContradictionRecord, normalizeContradictionList,
   normalizeOpportunityList, readListEnvelope, observationFreshness, canonicalObservation,
   reconcileRelationshipRecords, runPollWithDeadline, observationSignature,
+  OBSERVATION_SOURCES, sourceObservation, validateSourcePayload, boundedSourceRead,
 } = await import("data:text/javascript;base64," + Buffer.from(compiled).toString("base64"));
 
 {
@@ -175,6 +176,33 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
   assert(scene.nodes.some((node) => node.objectId === "out-1" && node.label.includes("not reported")), "unreported outcome metrics are not fabricated");
   assert(model.outcomes[0]?.id === "out-1" && model.state === "degraded", "real living model handles legacy outcomes");
   assert(model.warnings.some((warning) => warning.label === "OUTCOME ATTRIBUTION INCOMPLETE"), "outcome completeness warning");
+}
+
+{
+  assert(Object.keys(OBSERVATION_SOURCES).length === 21, "all 21 source contracts registered");
+  const t1 = "2026-01-01T00:00:00Z", t2 = "2026-01-01T00:01:00Z";
+  const empty = sourceObservation("contradictions", undefined, t1, t1, {items:[]}, [], false);
+  assert(empty.status === "empty" && empty.lastValidatedAt === t1, "explicit empty independently validated");
+  const malformed = sourceObservation("contradictions", empty, t2, t2, {items:{}}, validateSourcePayload("contradictions", {items:{}}), true);
+  assert(malformed.status === "stale" && malformed.lastValidatedAt === t1 && malformed.lastReceivedAt === t2, "invalid response retains validation clock");
+  const missing = sourceObservation("health", undefined, t2, null, undefined, ["timeout"], false);
+  assert(missing.status === "unavailable" && missing.lastValidatedAt === null, "never-observed source unavailable");
+  assert(validateSourcePayload("contradictions", {items:[{id:"x",left:"a",right:"b"}]}).length > 0, "legacy identifiers not silently certified");
+  assert(validateSourcePayload("beliefs", {items:[{id:"a",statement:"x",confidence:0.5,state:"hypothesis"}]}).length === 0, "valid belief shape");
+  assert(validateSourcePayload("beliefs", {items:[{id:"a",statement:[],confidence:"0.5",state:"hypothesis"}]}).length > 0, "malformed belief fields detected");
+  const recovered = sourceObservation("contradictions", malformed, t2, t2, {items:[]}, [], false);
+  assert(recovered.lastValidatedAt === t2 && recovered.status === "empty", "recovery advances only its own clock");
+  assert(observationSignature({sourceObservations:{contradictions:empty}}) === observationSignature({sourceObservations:{contradictions:{...empty,receivedAt:t2,lastValidatedAt:t2}}}), "freshness clocks do not churn semantic history");
+  assert(observationSignature({sourceObservations:{contradictions:empty}}) !== observationSignature({sourceObservations:{contradictions:malformed}}), "freshness transitions affect history");
+  const controller = new AbortController();
+  let arrivals = 0;
+  const fast = boundedSourceRead(Promise.resolve("healthy"), controller.signal, () => arrivals++);
+  const slow = boundedSourceRead(new Promise(() => {}), controller.signal, () => arrivals++);
+  const joined = Promise.allSettled([fast, slow]);
+  await fast;
+  controller.abort(new Error("deadline"));
+  const result = await joined;
+  assert(result[0].status === "fulfilled" && result[1].status === "rejected" && arrivals === 1, "deadline preserves completed independent reads");
 }
 
 const integritySrc = fs.readFileSync(path.join(root, "src/lib/integrity.ts"), "utf8");

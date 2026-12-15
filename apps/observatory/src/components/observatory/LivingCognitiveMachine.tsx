@@ -328,6 +328,18 @@ export function LivingCognitiveMachine({ snapshot, history, scene, loading, poll
         </div>
       </section>
 
+      {snapshot && <details aria-label="Source integrity and freshness">
+        <summary>Source integrity and freshness ({Object.keys(snapshot.sourceObservations).length} endpoints)</summary>
+        <p>Validation reflects the local read contract, not independent proof of upstream truth or durability.</p>
+        <div style={{ display: "grid", gap: 8, overflowWrap: "anywhere" }}>
+          {Object.entries(snapshot.sourceObservations).map(([source, observation]) => <div key={source} data-observation-source={source} data-observation-status={observation.status}>
+            <strong>{observation.endpoint} · {observation.status}</strong>
+            <p>Received: {displayDate(observation.receivedAt)} · Last locally validated: {displayDate(observation.lastValidatedAt)}</p>
+            {observation.retained && <p>Displaying previously received data.</p>}
+            {observation.issues.length > 0 && <p>{observation.issues.join("; ")}</p>}
+          </div>)}
+        </div>
+      </details>}
       <footer className={styles.footer}>
         <span>Observed {snapshot ? displayDate(snapshot.capturedAt) : "not yet"}</span>
         <label>Motion <select value={motion} onChange={(event) => updateMotion(event.target.value as MotionMode)}><option value="auto">Auto</option><option value="reduced">Reduced</option><option value="off">Off</option></select></label>
