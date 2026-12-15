@@ -46,3 +46,7 @@ Restore the original operator Observatory with genuine Brain cognitive records a
 - Railway connector listed no projects and denied viewer access to the documented recovery project. Do not conclude the historical volume is deleted.
 - File-library search located no original backup. Private Blob content is not exposed by the Vercel connector; the restricted discovery workflow uses only existing repository secrets and uploads metadata, not memory contents. Missing credentials or an unanchored candidate cannot be treated as a historical GO.
 - Turso ledger discovery is read-only and deliberately bypasses schema-initializing runtime constructors. No source migration, import, hosting change or paid resource creation is authorized.
+
+### Completed discovery evidence (0cbb9a5)
+
+Workflow 49664207261 completed successfully as a discovery operation, not historical certification. Artifact 16938691333 contains metadata only. Blob credential not configured in GitHub; Turso credentials not configured; PostgreSQL connection value failed initial URI validation. No original memory bytes were recovered. The follow-up probe accepts libpq keyword and supported URI DSNs but requires the original Brain Supabase project identity before making a connection. Do not copy production credentials into logs or substitute unrelated projects.

@@ -21,11 +21,26 @@ def postgres():
     dsn = os.environ.get("DATABASE_URL", "")
     if not dsn:
         return {"status": "not_configured"}
-    if not dsn.startswith(("postgres://", "postgresql://")):
-        return {"status": "invalid_remote_configuration"}
     try:
         import psycopg
-        with psycopg.connect(dsn, connect_timeout=8, options="-c default_transaction_read_only=on -c statement_timeout=15000") as conn:
+        from psycopg.conninfo import conninfo_to_dict
+
+        # Accept valid URI and libpq keyword DSNs, but never probe an unrelated
+        # project or reveal the supplied value, hostname, username or password.
+        if dsn.startswith("postgresql+psycopg://"):
+            dsn = "postgresql://" + dsn.removeprefix("postgresql+psycopg://")
+        try:
+            config = conninfo_to_dict(dsn.strip())
+        except Exception:
+            return {"status": "invalid_remote_configuration"}
+        ref = "fkvwjhevjjfoiyoaeuzf"
+        host = config.get("host", "").lower()
+        username = config.get("user", "").lower()
+        direct = host == f"db.{ref}.supabase.co"
+        pooler = host.endswith(".pooler.supabase.com") and username.endswith(f".{ref}")
+        if not (direct or pooler) or any(key in config for key in ("service", "hostaddr", "passfile")):
+            return {"status": "original_project_identity_not_confirmed"}
+        with psycopg.connect(dsn, connect_timeout=8, sslmode="require", options="-c default_transaction_read_only=on -c statement_timeout=15000") as conn:
             with conn.cursor() as cur:
                 cur.execute("SHOW transaction_read_only")
                 if cur.fetchone()[0] != "on":
