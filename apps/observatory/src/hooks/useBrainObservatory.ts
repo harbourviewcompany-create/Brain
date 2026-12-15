@@ -22,7 +22,7 @@ import {
   listSignals,
   listSources,
 } from "@/lib/api";
-import type { ListResponse } from "@/types/brain";
+import type { Contradiction, ListResponse, Opportunity } from "@/types/brain";
 import type { ObservedGraphEdge, ObservatorySnapshot, RunnerStatus } from "@/types/observatory";
 
 const LIVE_POLL_MS = 5_000;
@@ -49,18 +49,24 @@ function listOr<T>(result: PromiseSettledResult<ListResponse<T>>, fallback: T[],
 }
 
 function asStringArray(value: unknown): string[] {
-  return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
+  if (!Array.isArray(value)) return [];
+  return value.filter((item): item is string => typeof item === "string");
 }
 
-/** Ensure nested id arrays exist so scene builders never crash on undefined.map */
-function normalizeSnapshotCollections<T extends Record<string, unknown>>(items: T[], keys: string[]): T[] {
-  return items.map((item) => {
-    const next = { ...item };
-    for (const key of keys) {
-      next[key] = asStringArray(next[key]) as T[Extract<keyof T, string>];
-    }
-    return next;
-  });
+function normalizeContradiction(item: Contradiction): Contradiction {
+  return {
+    ...item,
+    belief_ids: asStringArray(item.belief_ids),
+    supporting_evidence_ids: asStringArray(item.supporting_evidence_ids),
+    contradicting_evidence_ids: asStringArray(item.contradicting_evidence_ids),
+  };
+}
+
+function normalizeOpportunity(item: Opportunity): Opportunity {
+  return {
+    ...item,
+    belief_ids: asStringArray(item.belief_ids),
+  };
 }
 
 function entityKey(value: unknown): string {
@@ -190,17 +196,11 @@ export function useBrainObservatory() {
         beliefs: listOr(reads[5], previous?.beliefs ?? [], "beliefs", errors),
         predictions: listOr(reads[6], previous?.predictions ?? [], "predictions", errors),
         edges: listOr(reads[7], previous?.edges ?? [], "edges", errors),
-        contradictions: normalizeSnapshotCollections(
-          listOr(reads[8], previous?.contradictions ?? [], "contradictions", errors) as Record<string, unknown>[],
-          ["belief_ids", "supporting_evidence_ids", "contradicting_evidence_ids"]
-        ) as any,
+        contradictions: listOr(reads[8], previous?.contradictions ?? [], "contradictions", errors).map(normalizeContradiction),
         curiosity: listOr(reads[9], previous?.curiosity ?? [], "curiosity", errors),
         sources: listOr(reads[10], previous?.sources ?? [], "sources", errors),
         approvals: listOr(reads[11], previous?.approvals ?? [], "approvals", errors),
-        opportunities: normalizeSnapshotCollections(
-          listOr(reads[12], previous?.opportunities ?? [], "opportunities", errors) as Record<string, unknown>[],
-          ["belief_ids"]
-        ) as any,
+        opportunities: listOr(reads[12], previous?.opportunities ?? [], "opportunities", errors).map(normalizeOpportunity),
         outcomes: listOr(reads[13], previous?.outcomes ?? [], "outcomes", errors),
         learningEvents: listOr(reads[14], previous?.learningEvents ?? [], "learning events", errors),
         organism: valueOr(reads[15], previous?.organism ?? null, "organism cockpit", errors),
