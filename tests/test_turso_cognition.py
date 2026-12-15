@@ -1369,3 +1369,104 @@ def test_core_helper_event_inventory_allows_real_cycle_and_rejects_wrong_aggrega
         inbox.release_execution(owner)
     finally:
         db.close()
+
+
+@pytest.mark.parametrize("table", ["beliefs", "brain_event_ids", "brain_events", "brain_event_type_counts"])
+def test_foundational_bootstrap_is_atomic_and_retry_safe(tmp_path, table):
+    from brain.endogenous import seed_foundational_beliefs
+
+    db = TursoDatabase(str(tmp_path / "bootstrap-fault.sqlite"))
+    try:
+        inbox = TursoSensoryInbox(db)
+        db.execute(f"CREATE TRIGGER bootstrap_fault BEFORE INSERT ON {table} "
+                   "BEGIN SELECT RAISE(ABORT,'bootstrap fault'); END")
+        db.commit()
+        with pytest.raises(Exception, match="bootstrap fault"):
+            inbox.bootstrap_foundations()
+        for name in ("beliefs", "brain_event_ids", "brain_events", "brain_event_type_counts"):
+            assert db.fetchone(f"SELECT count(*) AS n FROM {name}")["n"] == 0
+        db.execute("DROP TRIGGER bootstrap_fault")
+        db.commit()
+        expected = len(seed_foundational_beliefs())
+        assert inbox.bootstrap_foundations() == expected
+        before = TursoEventStore(db).read_all()
+        assert inbox.bootstrap_foundations() == 0
+        assert TursoEventStore(db).read_all() == before
+        assert len(before) == expected
+        assert all(e.payload["independent_evidence_eligible"] is False for e in before)
+        assert db.fetchone("SELECT count(*) AS n FROM beliefs")["n"] == expected
+    finally:
+        db.close()
+
+
+def test_foundational_bootstrap_requires_exact_owner_and_survives_restart(tmp_path):
+    from brain.events import BrainEvent
+
+    path = str(tmp_path / "bootstrap-owner.sqlite")
+    db = TursoDatabase(path)
+    inbox = TursoSensoryInbox(db)
+    owner = inbox.acquire_execution()
+    assert owner is not None
+    with pytest.raises(SensoryClaimConflict, match="owner"):
+        inbox.bootstrap_foundations()
+    with pytest.raises(SensoryClaimConflict, match="owner"):
+        inbox.bootstrap_foundations((str(uuid4()), owner[1]))
+    assert inbox.bootstrap_foundations(owner) > 0
+    history = TursoEventStore(db).read_all()
+    with pytest.raises(ValueError, match="authorized bootstrap transaction"):
+        TursoEventStore(db).append(BrainEvent("belief.seeded", "belief", uuid4(), {}))
+    inbox.release_execution(owner)
+    db.close()
+    db = TursoDatabase(path)
+    try:
+        inbox = TursoSensoryInbox(db)
+        assert inbox.bootstrap_foundations() == 0
+        assert TursoEventStore(db).read_all() == history
+    finally:
+        db.close()
+
+
+def test_concurrent_foundational_bootstraps_do_not_duplicate_seeds(tmp_path):
+    from brain.endogenous import seed_foundational_beliefs
+    path = str(tmp_path / "bootstrap-concurrent.sqlite")
+    first, second = TursoDatabase(path), TursoDatabase(path)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(lambda db: TursoSensoryInbox(db).bootstrap_foundations(),
+                                    [first, second]))
+        expected = len(seed_foundational_beliefs())
+        assert sorted(results) == [0, expected]
+        assert len(TursoEventStore(first).read_all()) == expected
+        assert first.fetchone("SELECT count(*) AS n FROM beliefs")["n"] == expected
+    finally:
+        first.close()
+        second.close()
+
+
+def test_foundational_bootstrap_preserves_legacy_seed_identity(tmp_path):
+    from brain.endogenous import seed_foundational_beliefs
+    from brain.events import BrainEvent
+
+    db = TursoDatabase(str(tmp_path / "bootstrap-legacy.sqlite"))
+    try:
+        old = seed_foundational_beliefs()[0]
+        historical = BrainEvent("belief.seeded", "belief", old.id, {
+            "statement": old.statement, "confidence": old.confidence,
+            "state": str(old.state), "unknowns": list(old.unknowns),
+            "source": "endogenous_bootstrap",
+        })
+        # Historical fixture only: represent a seed from the pre-guard runtime.
+        values = TursoEventStore._event_values(historical)
+        db.execute("INSERT INTO brain_event_ids(id,occurred_at) VALUES (?,?)", (values[0], values[7]))
+        db.execute("INSERT INTO brain_events(id,event_type,aggregate_type,aggregate_id,causation_id,correlation_id,payload,occurred_at) VALUES (?,?,?,?,?,?,?,?)", values)
+        db.execute("INSERT INTO brain_event_type_counts(event_type,event_count) VALUES (?,1)", (historical.event_type,))
+        db.commit()
+        inbox = TursoSensoryInbox(db)
+        assert inbox.bootstrap_foundations() == len(seed_foundational_beliefs()) - 1
+        history = TursoEventStore(db).read_all()
+        matches = [e for e in history if e.payload["statement"] == old.statement]
+        assert matches == [historical]
+        assert db.fetchone("SELECT id FROM beliefs WHERE id=?", (str(old.id),)) is None
+        assert inbox.bootstrap_foundations() == 0
+    finally:
+        db.close()

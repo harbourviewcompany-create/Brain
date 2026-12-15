@@ -181,6 +181,7 @@ TRANSACTIONAL_LEARNING_EVENTS = frozenset({
     "outcome.recorded", "learning.attribution_recorded",
 })
 TRANSACTIONAL_INGRESS_EVENTS = frozenset({"signal.enqueued"})
+TRANSACTIONAL_BOOTSTRAP_EVENTS = frozenset({"belief.seeded"})
 
 
 class TursoEventStore:
@@ -219,6 +220,8 @@ class TursoEventStore:
                 raise ValueError("protected learning event requires an authorized learning transaction")
             if event.event_type in TRANSACTIONAL_INGRESS_EVENTS:
                 raise ValueError("protected ingress event requires an authorized queue transaction")
+            if event.event_type in TRANSACTIONAL_BOOTSTRAP_EVENTS:
+                raise ValueError("protected foundational event requires an authorized bootstrap transaction")
         with self.db._lock:
             self.db.connection.execute("BEGIN")
             try:

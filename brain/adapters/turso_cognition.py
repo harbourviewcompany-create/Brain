@@ -11,8 +11,9 @@ from contextlib import contextmanager
 from hashlib import sha256
 from datetime import datetime, timezone
 from typing import Any
-from uuid import UUID, uuid4
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
+from ..endogenous import seed_foundational_beliefs
 from ..events import BrainEvent
 from ..projections import default_projection_engine
 from ..sensory_inbox import InboxItem, SignalIdempotencyConflict
@@ -298,6 +299,69 @@ class TursoSensoryInbox:
         ).fetchall()
         if len(rows) != 1:
             raise SensoryClaimConflict("queue transition requires the active execution owner")
+
+    def bootstrap_foundations(self, reservation: tuple[str, int] | None = None) -> int:
+        """Commit only the fixed foundational policy seeds, never caller beliefs.
+
+        Historical seed events remain authoritative for their original identity.
+        Missing legacy projections are not silently repaired. New seeds have
+        deterministic identities and atomic event, projection and counter writes.
+        """
+        with self._transaction() as conn:
+            self._guard_transition(conn, reservation)
+            if conn.execute(
+                "SELECT 1 FROM brain_sensory_inbox WHERE status IN ('processing','failed') LIMIT 1"
+            ).fetchone() is not None:
+                raise SensoryClaimConflict("foundational bootstrap requires reconciled queue")
+            history = TursoEventStore(self.db).read_all()
+            beliefs = default_projection_engine().replay(history)["beliefs"]
+            existing_statements = {
+                str(value.get("statement") or "").strip() for value in beliefs.values()
+            }
+            historical_seeds = {
+                str(event.payload.get("statement") or "").strip()
+                for event in history if event.event_type == "belief.seeded"
+            }
+            projection_rows = _rows(conn.execute("SELECT id,statement FROM beliefs"))
+            persisted_statements = {row["statement"].strip() for row in projection_rows}
+            inserted = 0
+            for belief in seed_foundational_beliefs():
+                statement = belief.statement.strip()
+                if statement in existing_statements or statement in historical_seeds:
+                    continue
+                if statement in persisted_statements:
+                    raise SensoryClaimConflict("foundational belief projection requires reconciliation")
+                identity = uuid5(NAMESPACE_URL, "brain:foundational-policy:v1:" + statement)
+                event_id = uuid5(NAMESPACE_URL, "brain:foundational-policy-event:v1:" + str(identity))
+                if (identity in beliefs or any(row["id"] == str(identity) for row in projection_rows)
+                        or any(event.aggregate_id == identity for event in history)):
+                    raise SensoryClaimConflict("foundational identity requires reconciliation")
+                event = BrainEvent("belief.seeded", "belief", identity, {
+                    "statement": statement, "confidence": belief.confidence,
+                    "state": str(belief.state), "unknowns": list(belief.unknowns),
+                    "version": 1, "source": "endogenous_bootstrap",
+                    "epistemic_kind": "configured_foundational_policy",
+                    "independent_evidence_eligible": False,
+                    "policy_contract": "brain-foundational-policy-v1",
+                }, id=event_id)
+                conn.execute(
+                    """INSERT INTO beliefs(id,statement,confidence,state,unknowns,version,updated_at)
+                       VALUES (?,?,?,?,?,1,?)""",
+                    (str(identity), statement, belief.confidence, str(belief.state),
+                     _json_dumps(belief.unknowns), _iso(event.occurred_at)),
+                )
+                conn.execute("INSERT INTO brain_event_ids(id,occurred_at) VALUES (?,?)",
+                             (str(event.id), _iso(event.occurred_at)))
+                conn.execute(
+                    """INSERT INTO brain_events
+                       (id,event_type,aggregate_type,aggregate_id,causation_id,correlation_id,payload,occurred_at)
+                       VALUES (?,?,?,?,?,?,?,?)""", TursoEventStore._event_values(event))
+                conn.execute(
+                    """INSERT INTO brain_event_type_counts(event_type,event_count) VALUES (?,1)
+                       ON CONFLICT(event_type) DO UPDATE SET event_count=event_count+1""",
+                    (event.event_type,))
+                inserted += 1
+            return inserted
 
     def stage_cycle(self, reservation: tuple[str, int]) -> StagedCycleEvents:
         # Short database snapshot, not the computation transaction.
