@@ -105,16 +105,35 @@ export async function observe(surface: Surface, signal: AbortSignal): Promise<Ob
   return decodeObservation(surface, await response.json());
 }
 
-export type CognitiveActivity = { observedAt: string; truncated: boolean; items: { id: string; summary: string; type: string; at: string; aggregate: string; correlation: string | null; causation: string | null }[] };
+export type ExecutionObservation = { generation: number; held: boolean; acquiredAt: string | null; truncated: boolean; items: {id: string; status: "processing" | "failed"; attempts: number; claimedAt: string | null}[] };
+export type CognitiveActivity = { execution: ExecutionObservation | null; observedAt: string; truncated: boolean; items: { id: string; summary: string; type: string; at: string; aggregate: string; correlation: string | null; causation: string | null }[] };
 function timestamp(value: unknown): string {
   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}T/.test(value) || !Number.isFinite(Date.parse(value)) || !/(Z|[+-]\d{2}:\d{2})$/.test(value)) throw new Error("Invalid activity timestamp");
   return value;
+}
+function decodeExecution(raw: unknown): ExecutionObservation | null {
+  if (raw === null || raw === undefined) return null;
+  const data = object(raw);
+  if (data.contract !== "durable-claims-v1" || typeof data.held !== "boolean" || typeof data.truncated !== "boolean" || !Array.isArray(data.items) || data.items.length > 20) throw new Error("Invalid execution observation");
+  const generation = Number(count(data.generation));
+  const acquiredAt = data.acquired_at === null ? null : timestamp(data.acquired_at);
+  if (data.held !== (acquiredAt !== null)) throw new Error("Inconsistent reservation");
+  const seen = new Set<string>();
+  return { generation, held: data.held, acquiredAt, truncated: data.truncated, items: data.items.map((raw: unknown) => {
+    const item = object(raw);
+    const id = identity(item.id);
+    if (seen.has(id) || (item.status !== "processing" && item.status !== "failed")) throw new Error("Invalid execution claim");
+    seen.add(id);
+    const attempts = Number(count(item.attempts));
+    if (attempts < 1) throw new Error("Invalid attempt");
+    return {id, status: item.status, attempts, claimedAt: item.claimed_at === null ? null : timestamp(item.claimed_at)};
+  }) };
 }
 export function decodeCognitiveActivity(value: unknown): CognitiveActivity {
   const data = object(value);
   if (data.contract !== "recorded-cognition-v1" || typeof data.truncated !== "boolean" || !Array.isArray(data.items) || data.items.length > 50) throw new Error("Invalid activity contract");
   const seen = new Set<string>();
-  return { observedAt: timestamp(data.observed_at), truncated: data.truncated, items: data.items.map((raw: unknown) => {
+  return { execution: decodeExecution(data.execution), observedAt: timestamp(data.observed_at), truncated: data.truncated, items: data.items.map((raw: unknown) => {
     const item = object(raw);
     const id = identity(item.id);
     if (seen.has(id)) throw new Error("Duplicate activity identity");

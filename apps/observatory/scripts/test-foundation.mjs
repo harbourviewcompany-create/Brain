@@ -43,5 +43,10 @@ try {
   assert.throws(()=>decodeCognitiveActivity({...activity,observed_at:"unknown"}));
   assert.throws(()=>decodeCognitiveActivity({...activity,contract:"simulated"}));
   assert.throws(()=>decodeCognitiveActivity({...activity,items:[{...activityRow,causation_id:undefined}]}));
+  const execution = {contract:"durable-claims-v1",generation:1,held:true,acquired_at:"2026-12-15T12:00:00Z",truncated:false,items:[{id:"i1",status:"processing",attempts:1,claimed_at:"2026-12-15T12:00:00Z"}]};
+  assert.equal(decodeCognitiveActivity({...activity,execution}).execution.items[0].status,"processing");
+  assert.throws(()=>decodeCognitiveActivity({...activity,execution:{...execution,held:false}}));
+  assert.throws(()=>decodeCognitiveActivity({...activity,execution:{...execution,items:[{...execution.items[0],status:"active"}]}}));
+  assert.equal(decodeCognitiveActivity({...activity,execution:null}).execution,null);
   console.log("Foundation runtime contract tests passed");
 } finally { await rm(dir, { recursive: true, force: true }); }

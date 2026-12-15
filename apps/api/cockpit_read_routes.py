@@ -262,7 +262,19 @@ def register_cockpit_read_routes(app: Any, *, api_module: Any) -> None:
             items = [_activity_item(event) for event in events[:50]]
         except Exception:
             raise HTTPException(status_code=503, detail="cognitive_activity_unavailable") from None
+        # Read from the active runtime's own inbox, never a separate store.
+        # The claim snapshot and event slice are not one atomic observation.
+        execution = None
+        try:
+            inbox = getattr(getattr(api_module, "heartbeat", None), "inbox", None)
+            observe = getattr(inbox, "observe_execution", None)
+            if callable(observe):
+                execution = observe()
+        except Exception:
+            # Preserve recorded events; do not infer idle on an unavailable read.
+            execution = None
         return {
+            "execution": execution,
             "contract": "recorded-cognition-v1",
             "items": items,
             "truncated": len(events) > 50,

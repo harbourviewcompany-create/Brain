@@ -32,15 +32,31 @@ export function CognitiveActivity({ onUnauthorized }: { onUnauthorized: () => vo
         if (active) scheduled = setTimeout(poll, document.hidden ? 20000 : 5000);
       }
     }
-    void poll();
+    // Keep the essential startup read independent; background observation has
+    // its own single-flight budget and begins after the initial polling interval.
+    scheduled = setTimeout(poll, document.hidden ? 20000 : 5000);
     return () => { active = false; clearTimeout(scheduled); clearTimeout(deadline); controller?.abort(); };
   }, [onUnauthorized]);
   return <section className={styles.panel} aria-labelledby="cognitive-activity-heading">
     <h2 id="cognitive-activity-heading">Cognitive activity</h2>
     <p>Recorded runtime operations · automatically refreshed · not a live execution heartbeat or private thought stream.</p>
-    <p role="status">{state === "loading" ? "Requesting recorded activity" : state === "received" ? "Latest recorded activity received" : state === "unauthorized" ? "Session unavailable" : "Current observation unavailable; previous records are historical."}</p>
+    <p role="status">{state === "loading" ? "Recorded activity refresh scheduled" : state === "received" ? "Latest recorded activity received" : state === "unauthorized" ? "Session unavailable" : "Current observation unavailable; previous records are historical."}</p>
     {data && <><p>Server observation: <time dateTime={data.observedAt}>{data.observedAt}</time>. {data.truncated ? "Latest 50 events only; earlier records omitted." : "Bounded recent event view."}</p>
-      <p>Running, idle, and waiting states cannot be established from completed event records alone.</p>
+      <div aria-label="Durable execution observation">
+        <h3>Execution ownership and claims</h3>
+        {data.execution ? <>
+          <p>{data.execution.held ? "Reservation held · worker liveness unverified" : "No reservation held · runtime liveness unverified"}. Generation {data.execution.generation}.</p>
+          {data.execution.acquiredAt && <p>Reservation acquired: <time dateTime={data.execution.acquiredAt}>{data.execution.acquiredAt}</time></p>}
+          {data.execution.items.length === 0 && <p>No processing or failed claims returned; this does not establish inactivity.</p>}
+          {data.execution.truncated && <p>Only the latest 20 unresolved claims are shown.</p>}
+          <ul className={styles.records}>{data.execution.items.map(item => <li key={item.id}>
+            <strong>{item.status === "processing" ? "Claimed · completion unconfirmed" : "Failed claim · reconciliation required"}</strong>
+            <p>Attempt {item.attempts} · <code>{item.id}</code></p>
+            {item.claimedAt && <time dateTime={item.claimedAt}>{item.claimedAt}</time>}
+          </li>)}</ul>
+        </> : <p>Durable execution observation unavailable.</p>}
+        <p>Claims and event history are separately observed; neither proves current worker liveness.</p>
+      </div>
       {!data.items.length && <p>No matching events returned. This does not establish inactivity.</p>}
       <ol className={styles.records}>{data.items.map(item => <li key={item.id}>
         <strong>{item.summary}</strong> · <time dateTime={item.at}>{item.at}</time>

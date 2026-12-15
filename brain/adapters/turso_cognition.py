@@ -131,6 +131,33 @@ class TursoSensoryInbox:
                 "acquired_at": row["acquired_at"],
                 "reconciliation_required": counts["processing"] + counts["failed"] > 0}
 
+    def observe_execution(self) -> dict[str, Any]:
+        """Single-statement bounded read of durable claim/ownership facts.
+
+        Reservations have no liveness expiry: held is not proof of a running
+        process. Never return owner tokens, stimulus content or failure text.
+        """
+        rows = self.db.fetchall(
+            """SELECT o.generation, (o.owner IS NOT NULL) AS held, o.acquired_at,
+                      i.id AS inbox_id, i.status, i.attempts, i.claimed_at
+               FROM brain_cognition_owner o
+               LEFT JOIN brain_sensory_inbox i ON i.status IN ('processing','failed')
+               WHERE o.singleton=1 ORDER BY i.claimed_at DESC,i.id DESC LIMIT 21"""
+        )
+        if not rows:
+            raise SensoryClaimConflict("execution ownership record unavailable")
+        first = rows[0]
+        return {
+            "contract": "durable-claims-v1",
+            "generation": int(first["generation"]),
+            "held": bool(first["held"]),
+            "acquired_at": first["acquired_at"],
+            "items": [{"id": str(row["inbox_id"]), "status": row["status"],
+                       "attempts": int(row["attempts"]), "claimed_at": row["claimed_at"]}
+                      for row in rows[:20] if row["inbox_id"] is not None],
+            "truncated": len(rows) > 20,
+        }
+
     def reconciliation_report(self, *, limit: int = 20) -> dict[str, Any]:
         """Read-only offline forensic report; never grants authority to retry.
 

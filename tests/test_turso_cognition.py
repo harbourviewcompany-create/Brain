@@ -1563,3 +1563,30 @@ def test_atomic_cycle_forecast_survives_cold_restart_and_links_receipt(tmp_path)
         assert inbox.stats()["completed"] == 1
     finally:
         db.close()
+
+
+def test_execution_observation_preserves_claim_facts_across_connections(tmp_path):
+    path = str(tmp_path / "execution.sqlite")
+    db = TursoDatabase(path)
+    other = TursoDatabase(path)
+    try:
+        writer, reader = TursoSensoryInbox(db), TursoSensoryInbox(other)
+        assert reader.observe_execution()["held"] is False
+        item_id = writer.enqueue(source_key="fixture", content="private stimulus", claim="private claim")
+        reservation = writer.acquire_execution()
+        assert reservation is not None
+        item = writer.claim_next(reservation)
+        observed = reader.observe_execution()
+        assert observed["held"] is True
+        assert observed["generation"] == reservation[1]
+        assert observed["items"] == [{"id": str(item_id), "status": "processing",
+                                       "attempts": 1, "claimed_at": item["claimed_at"]}]
+        assert reservation[0] not in str(observed)
+        assert "private" not in str(observed)
+        writer.fail_claim(item, "private error", reservation)
+        failed = reader.observe_execution()
+        assert failed["items"][0]["status"] == "failed"
+        assert "private" not in str(failed)
+    finally:
+        other.close()
+        db.close()
