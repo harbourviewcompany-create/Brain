@@ -170,6 +170,13 @@ class TursoDatabase:
             return None
 
 
+# These event contracts require durable graph projections, receipts and/or
+# revision transitions. A generic event append has no authority to create them.
+TRANSACTIONAL_GRAPH_EVENTS = frozenset({
+    "graph.node_asserted.v1", "graph.edge_asserted.v1", "graph.edge_learned.v1",
+})
+
+
 class TursoEventStore:
     """Canonical event ledger with idempotency across hot and archived history."""
 
@@ -199,6 +206,8 @@ class TursoEventStore:
         materialized = list(events)
         if not materialized:
             return 0
+        if any(event.event_type in TRANSACTIONAL_GRAPH_EVENTS for event in materialized):
+            raise ValueError("protected graph event requires an authorized graph transaction")
         with self.db._lock:
             self.db.connection.execute("BEGIN")
             try:

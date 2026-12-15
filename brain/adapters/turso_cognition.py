@@ -23,6 +23,18 @@ class SensoryClaimConflict(RuntimeError):
     """A queue transition did not match its active claim."""
 
 
+# Core-cycle authority covers only events emitted by CognitiveCycle.process.
+# An active execution reservation does not authorize arbitrary graph, learning
+# or prediction records. Those require their own persistence contracts.
+CORE_CYCLE_EVENT_TYPES = frozenset({
+    "observation.received", "attention.scored",
+    "memory.working_stored", "memory.working_evicted",
+    "evidence.created", "belief.created", "belief.updated",
+    "contradiction.detected", "cognitive_task.selected", "cycle.completed",
+    "homeostasis.budget_pressure_updated",
+})
+
+
 class StagedCycleEvents:
     """Private core-cycle event buffer, never an independent durable writer."""
     def __init__(self, history: list[BrainEvent], revision: int,
@@ -286,6 +298,8 @@ class TursoSensoryInbox:
         may be ambiguous to the client; retain ownership for reconciliation.
         """
         item_id, attempt = str(item["id"]), int(item["attempts"])
+        if any(event.event_type not in CORE_CYCLE_EVENT_TYPES for event in staged.events):
+            raise SensoryClaimConflict("event type outside authorized core cognitive bundle")
         ids = [event.id for event in staged.events]
         observations = [e for e in staged.events if e.event_type == "observation.received"]
         completions = [e for e in staged.events if e.event_type == "cycle.completed"]

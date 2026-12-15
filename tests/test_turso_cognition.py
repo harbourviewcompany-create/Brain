@@ -1287,3 +1287,39 @@ def test_prune_head_failure_rolls_back_graph_and_outcome(tmp_path):
     assert db.fetchone("SELECT count(*) AS n FROM brain_learning_receipts")["n"] == 0
     assert db.fetchone("SELECT count(*) AS n FROM rewire_events")["n"] == 0
     db.close()
+
+
+@pytest.mark.parametrize("kind", [
+    "graph.edge_asserted.v1", "graph.edge_learned.v1", "prediction.resolved",
+    "outcome.recorded", "learning.attribution_recorded", "unregistered.event",
+])
+def test_owned_staged_cycle_cannot_borrow_authority_for_other_event_contracts(tmp_path, kind):
+    from brain.cycle import CognitiveStimulus
+    from brain.events import BrainEvent
+
+    db = TursoDatabase(str(tmp_path / "stage-authority.sqlite"))
+    try:
+        inbox = TursoSensoryInbox(db)
+        owner = inbox.acquire_execution()
+        item_id = inbox.enqueue(source_key="fixture", content="report", claim="claim")
+        item = inbox.claim_next(owner)
+        staged = inbox.stage_cycle(owner)
+        result = CognitiveCycle(staged).process(CognitiveStimulus(
+            content="report", source_id="fixture", claim="claim",
+            metadata={"inbox_id": str(item_id), "claim_attempt": item["attempts"]}))
+        before = TursoEventStore(db).read_all()
+        forged = BrainEvent(kind, "edge", uuid4(), {}, correlation_id=result.cycle_id)
+        staged.events.append(forged)
+        result.event_ids.append(forged.id)
+        with pytest.raises(SensoryClaimConflict, match="outside authorized core"):
+            inbox.commit_staged_cycle(owner, item, result, staged)
+        assert TursoEventStore(db).read_all() == before
+        assert inbox.get_cycle(item_id) is None
+        assert inbox.stats()["processing"] == 1
+        staged.events.pop()
+        result.event_ids.pop()
+        inbox.commit_staged_cycle(owner, item, result, staged)
+        assert inbox.get_cycle(item_id) is not None
+        inbox.release_execution(owner)
+    finally:
+        db.close()

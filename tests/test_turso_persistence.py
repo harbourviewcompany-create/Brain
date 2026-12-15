@@ -707,3 +707,34 @@ def test_legacy_detached_rewire_blocks_graph_identity_reuse(db):
         store.assert_graph_edge(edge, operation_id=uid(50))
     assert db.fetchone("SELECT count(*) AS n FROM graph_edges")["n"] == 0
     assert store.read_all() == []
+
+
+@pytest.mark.parametrize("kind", [
+    "graph.node_asserted.v1", "graph.edge_asserted.v1", "graph.edge_learned.v1",
+])
+def test_generic_event_append_cannot_fabricate_transactional_graph_evidence(db, kind):
+    store = TursoEventStore(db)
+    original = event(1)
+    store.append(original)
+    before = store.read_all()
+    forged = event(2, event_type=kind)
+    with pytest.raises(ValueError, match="authorized graph transaction"):
+        store.append(forged)
+    with pytest.raises(ValueError, match="authorized graph transaction"):
+        store.append_many([event(3), forged])
+    assert store.read_all() == before
+    assert db.fetchone("SELECT count(*) AS n FROM brain_event_ids")["n"] == 1
+    assert store.count_by_type([kind]) == {kind: 0}
+
+
+def test_authorized_graph_assertion_remains_available_and_generic_retry_is_denied(db):
+    from brain.domain import Edge
+    store = TursoBrainStore(db=db)
+    edge = Edge(uid(10), uid(20), "supports")
+    receipt = store.assert_graph_edge(edge, operation_id=uid(50))
+    canonical = store.read_all()
+    assert len(canonical) == 1
+    with pytest.raises(ValueError, match="authorized graph transaction"):
+        store.event_store.append(canonical[0])
+    assert store.assert_graph_edge(edge, operation_id=uid(50)) == receipt
+    assert store.read_all() == canonical
