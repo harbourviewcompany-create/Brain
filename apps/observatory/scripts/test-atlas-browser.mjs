@@ -39,6 +39,57 @@ for (const engine of [chromium, webkit]) {
     await page.getByText("Previous observation — read failed").waitFor();
     await page.getByText("Isolated test record").waitFor();
     await page.unroute("**/api/atlas/beliefs");
+    const eventAt="2026-12-15T20:00:00.000Z";
+    const event=(id,event_type="cycle.completed")=>({id,fields:{event_type,occurred_at:eventAt,correlation_id:"isolated-test-correlation"}});
+    let eventRows=[event("recorder-a"),event("recorder-b")];
+    let eventStatus=200;
+    await page.route("**/api/atlas/events",route=>route.fulfill(eventStatus===200?{json:{
+      origin:"upstream",version:1,source:"events",endpoint:"learning-events",receivedAt:new Date().toISOString(),
+      records:eventRows,totalInResponse:eventRows.length,truncated:false,nextCursorPresent:false
+    }}:{status:eventStatus,json:{detail:"isolated_failure"}}));
+    await page.getByRole("button",{name:"Chronicle",exact:true}).click();
+    const recorder=page.getByRole("region",{name:"Cognitive flight recorder"});
+    await recorder.getByText("First observed window",{exact:true}).waitFor();
+    await recorder.getByRole("button",{name:"Explore session evidence"}).click();
+    await recorder.getByText("Event ID: recorder-a",{exact:true}).waitFor();
+    await recorder.getByRole("button",{name:"Inspect reported correlation"}).first().click();
+    await recorder.getByText("Reported correlation within segment 0: isolated-test-correlation").waitFor();
+    await recorder.getByRole("button",{name:"Show all retained events"}).click();
+    eventRows=[event("recorder-b"),event("recorder-c")];
+    await page.getByRole("button",{name:"Refresh",exact:true}).click();
+    await recorder.getByText("Shared event IDs observed",{exact:true}).waitFor();
+    await recorder.getByText("3 retained observed events",{exact:false}).waitFor();
+    eventRows=[event("recorder-b","belief.created")];
+    await page.getByRole("button",{name:"Refresh",exact:true}).click();
+    await page.getByText("Conflicting event observation rejected; last accepted window retained.").waitFor();
+    await recorder.getByText("1 rejected identity or receipt conflicts.",{exact:false}).waitFor();
+    eventStatus=502;
+    await page.getByRole("button",{name:"Refresh",exact:true}).click();
+    await recorder.getByText("Read interrupted — continuity unproven",{exact:true}).waitFor();
+    eventStatus=200;
+    eventRows=[event("recorder-c"),event("recorder-d")];
+    await page.getByRole("button",{name:"Refresh",exact:true}).click();
+    await recorder.getByText("Continuity unproven — no shared IDs",{exact:true}).waitFor();
+    await recorder.getByText("4 retained observed events",{exact:false}).waitFor();
+    await page.getByRole("button",{name:"Knowledge",exact:true}).click();
+    await page.getByRole("button",{name:"Chronicle",exact:true}).click();
+    await recorder.getByText("Continuity unproven — no shared IDs",{exact:true}).waitFor();
+    eventStatus=403;
+    await page.getByRole("button",{name:"Refresh",exact:true}).click();
+    await page.getByText("Session expired").waitFor();
+    assert.equal(await recorder.count(),0);
+    await page.unroute("**/api/atlas/events");
+    // Reload to independently test the original belief-session-expiry path.
+    await page.reload();
+    await page.getByRole("heading",{name:"Cognitive Atlas"}).waitFor();
+    await page.route("**/api/atlas/beliefs", route => route.fulfill({json:{
+      origin:"upstream",version:1,source:"beliefs",endpoint:"beliefs",receivedAt:new Date().toISOString(),
+      records:[{id:"fixture-belief",fields:{statement:"Isolated test record",confidence:0.5,state:"hypothesis"}}],
+      totalInResponse:1,truncated:false,nextCursorPresent:false
+    }}));
+    await page.getByRole("button",{name:"Knowledge",exact:true}).click();
+    await page.getByText("Isolated test record").waitFor();
+    await page.unroute("**/api/atlas/beliefs");
     await page.route("**/api/atlas/beliefs", route => route.fulfill({status:401,json:{detail:"operator_session_required"}}));
     await page.getByRole("button",{name:"Refresh",exact:true}).click();
     await page.getByText("Session expired").waitFor();
