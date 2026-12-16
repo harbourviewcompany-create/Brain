@@ -89,6 +89,18 @@ export async function issueSession(
   return { value: `${expiresAt}.${signature}`, maxAge: SESSION_TTL_SECONDS };
 }
 
+/** Historical memory must never be served through the optional legacy gate. */
+export function historicalOperatorRequired(env: Record<string, string | undefined> = process.env): boolean {
+  return Boolean(env.BRAIN_SOVEREIGN_MEMORY_SOURCE?.trim() || env.BRAIN_SOVEREIGN_MEMORY_RAW_SHA256?.trim()
+    || (env.VERCEL === "1" && env.BRAIN_RUNTIME_MODE?.trim().toLowerCase() === "sovereign"));
+}
+
+/** Reject duplicate or ambiguous session cookies at the route boundary. */
+export function operatorCookieFromHeader(header: string | null): string | undefined {
+  const cookies = (header ?? "").split(";").map(part => part.trim()).filter(part => part.startsWith(OPERATOR_COOKIE + "="));
+  return cookies.length === 1 ? cookies[0].slice(OPERATOR_COOKIE.length + 1) : undefined;
+}
+
 /** Return true only for a well-formed, correctly signed, unexpired session. */
 export async function verifySession(
   config: SessionConfig,
