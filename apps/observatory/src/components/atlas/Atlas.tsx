@@ -26,20 +26,20 @@ export function Atlas() {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let controller: AbortController | undefined;
     async function poll() {
-      if (disposed || document.hidden || controller) return;
+      if (disposed || signedOut || document.hidden || controller) return;
       const active = new AbortController();
       controller = active;
       const deadline = setTimeout(() => active.abort(), 10000);
       setReads(prev => ({ ...prev, [source]: { value: prev[source]?.value ?? null, error: null, loading: true } }));
       try {
         const response = await fetch("/api/atlas/" + source, { cache: "no-store", signal: active.signal, credentials: "same-origin" });
-        if (disposed) return;
+        if (disposed || document.hidden) return;
         if (response.status === 401) { setSignedOut(true); setReads({}); return; }
         if (!response.ok) throw Error(response.status === 503 ? "Verified read authority or operator configuration unavailable." : "Observation unavailable or rejected.");
         const value = validateObservation(source, await response.json());
-        if (!disposed) { setNow(Date.now()); setReads(prev => ({ ...prev, [source]: { value, error: null, loading: false } })); }
+        if (!disposed && !document.hidden) { setNow(Date.now()); setReads(prev => ({ ...prev, [source]: { value, error: null, loading: false } })); }
       } catch (error) {
-        if (!disposed) { setNow(Date.now()); setReads(prev => ({ ...prev, [source]: { value: prev[source]?.value ?? null, error: active.signal.aborted ? "Read timed out." : error instanceof Error ? error.message : "Read failed.", loading: false } })); }
+        if (!disposed && !document.hidden) { setNow(Date.now()); setReads(prev => ({ ...prev, [source]: { value: prev[source]?.value ?? null, error: active.signal.aborted ? "Read timed out." : error instanceof Error ? error.message : "Read failed.", loading: false } })); }
       } finally {
         clearTimeout(deadline);
         controller = undefined;
