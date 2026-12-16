@@ -1,0 +1,35 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import ts from "typescript";
+const source = fs.readFileSync(new URL("../src/lib/atlas-contract.ts", import.meta.url), "utf8");
+const { outputText } = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } });
+const { projectObservation, validateObservation, observationAge, isAtlasSource, MAX_RECORDS } = await import("data:text/javascript;base64," + Buffer.from(outputText).toString("base64"));
+const now = "2026-12-15T20:00:00.000Z";
+const row = { id: "belief-1", statement: "Test fixture only", confidence: 0.5, state: "hypothesis", metadata: { secret: "never projected" } };
+const received = projectObservation("beliefs", { items: [row], next_cursor: "opaque" }, now);
+assert.equal(received.records[0].fields.statement, row.statement);
+assert.equal(received.nextCursorPresent, true);
+assert.equal("metadata" in received.records[0].fields, false);
+assert.deepEqual(validateObservation("beliefs", received), received);
+assert.equal(observationAge(received, Date.parse(now) + 30001), "stale receipt");
+assert.equal(observationAge(received, Date.parse(now) - 1), "stale receipt");
+assert.equal(observationAge(received, Date.parse(now) + 1000), "recent receipt");
+assert.equal(projectObservation("beliefs", { items: [] }, now).records.length, 0);
+assert.equal(projectObservation("beliefs", { items: Array.from({ length: MAX_RECORDS + 1 }, (_, i) => ({ ...row, id: String(i) })) }, now).truncated, true);
+for (const raw of [null, {}, { items: [null] }, { items: [row, row] }, { items: [{ ...row, confidence: 2 }] }, { items: [{ ...row, statement: {} }] }, { items: [{ ...row, created_at: "invalid" }] }, { items: [{ ...row, statement: "x".repeat(4001) }] }]) {
+  assert.throws(() => projectObservation("beliefs", raw, now));
+}
+assert.throws(() => validateObservation("evidence", received));
+assert.throws(() => validateObservation("beliefs", { ...received, records: [{ id: "1", fields: { metadata: "forbidden" } }] }));
+assert.equal(isAtlasSource("__proto__"), false);
+assert.equal(isAtlasSource("constructor"), false);
+assert.equal(isAtlasSource("tick"), false);
+const route = fs.readFileSync(new URL("../src/app/api/atlas/[source]/route.ts", import.meta.url), "utf8");
+assert.match(route, /operator_auth_unconfigured/);
+assert.match(route, /read_only_authority_unavailable/);
+assert.match(route, /redirect: "error"/);
+assert.doesNotMatch(route, /export async function (POST|PUT|PATCH|DELETE)/);
+assert.doesNotMatch(route, /import .*sovereign-brain/);
+const css = fs.readFileSync(new URL("../src/components/atlas/Atlas.module.css", import.meta.url), "utf8");
+assert.doesNotMatch(css, /@keyframes|backdrop-filter|filter:|animation:/);
+console.log("Atlas contract and structural regression checks: PASS");
