@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
-import { ATLAS_SOURCES, observationAge, validateObservation, type AtlasSource, type Observation } from "@/lib/atlas-contract";
+import { ATLAS_SOURCES, observationAge, validateObservation, compareObservationWindows, chronologicalRows, type WindowComparison, type AtlasSource, type Observation } from "@/lib/atlas-contract";
 import styles from "./Atlas.module.css";
 
 const sections = [
@@ -12,7 +12,7 @@ const sections = [
   { title: "Integrity", description: "Receipt age is not upstream event freshness or independent liveness.", sources: ["health", "runner", "sources"] },
 ] as const satisfies readonly { title: string; description: string; sources: readonly AtlasSource[] }[];
 
-type ReadState = { value: Observation | null; error: string | null; loading: boolean };
+type ReadState = { value: Observation | null; error: string | null; loading: boolean; comparison?: WindowComparison };
 export function Atlas() {
   const [section, setSection] = useState(0);
   const [source, setSource] = useState<AtlasSource>("health");
@@ -30,16 +30,16 @@ export function Atlas() {
       const active = new AbortController();
       controller = active;
       const deadline = setTimeout(() => active.abort(), 10000);
-      setReads(prev => ({ ...prev, [source]: { value: prev[source]?.value ?? null, error: null, loading: true } }));
+      setReads(prev => ({ ...prev, [source]: { value: prev[source]?.value ?? null, error: null, loading: true, comparison: prev[source]?.comparison } }));
       try {
         const response = await fetch("/api/atlas/" + source, { cache: "no-store", signal: active.signal, credentials: "same-origin" });
-        if (disposed || document.hidden) return;
+        if (disposed || document.hidden || active.signal.aborted) return;
         if (response.status === 401) { setSignedOut(true); setReads({}); return; }
         if (!response.ok) throw Error(response.status === 503 ? "Verified read authority or operator configuration unavailable." : "Observation unavailable or rejected.");
         const value = validateObservation(source, await response.json());
-        if (!disposed && !document.hidden) { setNow(Date.now()); setReads(prev => ({ ...prev, [source]: { value, error: null, loading: false } })); }
+        if (!disposed && !document.hidden && !active.signal.aborted) { setNow(Date.now()); setReads(prev => ({ ...prev, [source]: { value, error: null, loading: false, comparison: compareObservationWindows(prev[source]?.value ?? null, value) } })); }
       } catch (error) {
-        if (!disposed && !document.hidden) { setNow(Date.now()); setReads(prev => ({ ...prev, [source]: { value: prev[source]?.value ?? null, error: active.signal.aborted ? "Read timed out." : error instanceof Error ? error.message : "Read failed.", loading: false } })); }
+        if (!disposed && !document.hidden) { setNow(Date.now()); setReads(prev => ({ ...prev, [source]: { value: prev[source]?.value ?? null, error: active.signal.aborted ? "Read timed out." : error instanceof Error ? error.message : "Read failed.", loading: false, comparison: prev[source]?.comparison } })); }
       } finally {
         clearTimeout(deadline);
         controller = undefined;
@@ -57,7 +57,7 @@ export function Atlas() {
   }, [source, refresh, signedOut]);
   const current = reads[source];
   const value = signedOut ? null : current?.value;
-  const rows = (value?.records ?? []).filter(row => !query.trim() || [row.id, ...Object.values(row.fields)].join(" ").toLowerCase().includes(query.trim().toLowerCase()));
+  const rows = (value ? chronologicalRows(value) : []).filter(row => !query.trim() || [row.id, ...Object.values(row.fields)].join(" ").toLowerCase().includes(query.trim().toLowerCase()));
   const chooseSection = (index: number) => { setSection(index); setSource(sections[index].sources[0]); setQuery(""); };
   return (
     <main className={styles.atlas}>
@@ -78,6 +78,8 @@ export function Atlas() {
             {value && <p>Received {value.receivedAt} · endpoint /{value.endpoint} · {value.totalInResponse} records in response{value.truncated || value.nextCursorPresent ? " · partial view" : ""}. {value.origin === "historical-snapshot" ? "Pinned snapshot digest: " + value.snapshotSha256 + ". No claim of current execution or complete history." : "Upstream age and historical authority unverified."}</p>}
           </>}
         </div>
+        {value && current?.comparison?.status === "compared" && <aside className={styles.status} aria-label="Observed window comparison"><strong>Change since previous receipt</strong><p>{current.comparison.newlySeen} newly visible · {current.comparison.changed} changed projections · {current.comparison.noLongerVisible} no longer visible · {current.comparison.unchanged} unchanged.</p><p>Window comparison only. No claim of creation, deletion, uninterrupted execution, or complete ledger coverage.</p></aside>}
+        {value && current?.comparison?.status === "incompatible" && <p role="status">Observation context changed; windows were not compared.</p>}
         {value && <div className={styles.records}>
           {rows.length === 0 && <p>{query.trim() ? "No matching received records." : "The source returned an empty collection."}</p>}
           {rows.map(row => <article key={row.id} className={styles.record}><h3>{row.id}</h3><dl>{Object.entries(row.fields).map(([key, field]) => <div key={key}><dt>{key.replaceAll("_", " ")}</dt><dd>{field === null ? "Not reported" : String(field)}</dd></div>)}</dl></article>)}
