@@ -310,6 +310,33 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
   assert(writeMotionPreference(()=>({setItem:(_key,value)=>{saved=value;}}),"off")&&saved==="off","preference can be saved normally");
 }
 
+{
+  const histSrc = fs.readFileSync(path.join(root,"src/lib/historical-memory.ts"),"utf8");
+  const histJs = ts.transpileModule(histSrc,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
+  const histUrl = "data:text/javascript;base64,"+Buffer.from(histJs).toString("base64");
+  const { historicalDigest } = await import(histUrl);
+  const { emptyJournal, nextCycle, verifyJournal, planInvestigation } = await loadProduction("src/lib/cognitive-continuation.ts",c=>c.replace('from "./historical-memory"','from '+JSON.stringify(histUrl)));
+  const rootState = {version:"fixture",ticks:48,processed:48,identityDigest:"original",phase:"wake",focus:null,goals:[],goalLock:null,lastDelta:"original",lastCycle:null,selfPhase:"observing",sleepPressure:0,stress:0,wm:[],beliefs:[{id:"b1",statement:"test hypothesis",confidence:0.5,state:"hypothesis",evidence_ids:["missing","e1"]}],evidence:[{id:"e1"}],predictions:[{id:"p1",belief_id:"b1",status:"open"}],outcomes:[],signals:[],contradictions:[],curiosity:[],learning:[],edges:[]};
+  const digest=historicalDigest(rootState);
+  const before=JSON.stringify(rootState);
+  const journal=emptyJournal(rootState,digest);
+  const cycle=nextCycle(rootState,journal,"2026-01-01T00:00:00.000Z");
+  assert(cycle?.tick===49 && cycle.plan.predictionId==="p1","continuation starts after actual base tick and selects unresolved prediction");
+  assert(cycle?.plan.externalVerification==="not_established" && cycle.plan.missingEvidenceIds[0]==="missing","unverified evidence remains unverified");
+  journal.cycles.push(cycle);
+  assert(nextCycle(rootState,journal,"2026-01-01T10:00:00.000Z")===null,"same-day retry is idempotent");
+  assert(verifyJournal(journal,rootState,digest).cycles.length===1,"journal replay verifies");
+  let rejected=false;
+  try { verifyJournal({...journal,cycles:[{...cycle,tick:99}]},rootState,digest); } catch { rejected=true; }
+  assert(rejected,"mutated continuation event rejected");
+  rejected=false;
+  try { verifyJournal(journal,rootState,"0".repeat(64)); } catch { rejected=true; }
+  assert(rejected,"wrong root rejected");
+  assert(planInvestigation(rootState,journal.cycles).kind==="await_observation","idle operation cannot fabricate new work");
+  assert(nextCycle(rootState,journal,"2026-01-02T00:00:00.000Z")===null,"idle day cannot inflate completed cycle count");
+  assert(JSON.stringify(rootState)===before,"historical root is never mutated");
+}
+
 const integritySrc = fs.readFileSync(path.join(root, "src/lib/integrity.ts"), "utf8");
 for (const token of [
   "normalizeIdArray",
