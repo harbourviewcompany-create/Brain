@@ -3,7 +3,8 @@ import { historicalHydrator, historicalSelection, isolatedKernelAllowed } from "
 import { clamp, ensureSeeded, health, ingestCommand, items, listBeliefs, now, status, store, tick } from "./sovereign-engine";
 import { evolveAfterTick } from "./sovereign-evolve";
 import { continuationEnabled, executeOperatorCommand, readOperatorCommands } from "./continuation-store";
-import { commandSignal, parseOperatorCommand } from "./operator-cognition";
+import { commandSignal } from "./operator-cognition";
+import { parseRequest } from "./operator-segments";
 
 function think(n = 1) {
   const out = tick(n);
@@ -105,7 +106,7 @@ export async function handleSovereign(pathSegments: string[], method: string, bo
       try {
         if (!bodyText || Buffer.byteLength(bodyText)>32768) throw Error("invalid_operator_command");
         body=JSON.parse(bodyText);
-        parseOperatorCommand(body);
+        parseRequest(body);
       } catch { return Response.json({detail:"invalid_operator_command"},{status:400,headers:hdr}); }
       try {
         const event=await executeOperatorCommand(body);

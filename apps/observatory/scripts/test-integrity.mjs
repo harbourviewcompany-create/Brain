@@ -349,6 +349,34 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
   rejected=false;try{nextCommand(rootState,cj,input,"2026-01-03T00:00:00.000Z");}catch{rejected=true;}
   assert(rejected,"duplicate command rejected by chain");
   assert(JSON.stringify(rootState)===before,"command preserves original checkpoint");
+  const opSource=fs.readFileSync(path.join(root,"src/lib/operator-cognition.ts"),"utf8");
+  const opJs=ts.transpileModule(opSource,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText.replace('from "./historical-memory"','from '+JSON.stringify(histUrl));
+  const opUrl="data:text/javascript;base64,"+Buffer.from(opJs).toString("base64");
+  const seg=await loadProduction("src/lib/operator-segments.ts",c=>c.replace('from "./historical-memory"','from '+JSON.stringify(histUrl)).replace('from "./operator-cognition"','from '+JSON.stringify(opUrl)));
+  const makeId=i=>"2026-01-03T00:00:00.000Z:12345678-1234-4234-8234-"+String(i).padStart(12,"0");
+  let page=seg.initialSegment(digest,cj);
+  const archived=[];
+  for(let i=0;i<165;i++){
+    if(page.events.length===seg.COMMAND_PAGE_SIZE){const ref=seg.archiveRef(page);archived.push({ref,page});page=seg.rollSegment(page);}
+    const req={...input,requestId:makeId(i)};
+    page.events.push(seg.nextSegmentCommand(rootState,page,req,"2026-01-03T00:00:01.000Z"));
+  }
+  assert(seg.lastSequence(page)===166,"more than 128 commands with global sequence and preserved v1 history");
+  assert(archived.length===5,"bounded segment rollover");
+  for(const a of archived) assert(seg.verifySegment(a.page,rootState,cj,a.ref).events.length===32,"immutable archive replay");
+  assert(seg.verifySegment(page,rootState,cj).events.length===5,"head replay");
+  assert(archived[0].page.events[0].id!==archived[0].page.events[1].id,"identical text with distinct request IDs allowed");
+  assert(seg.findRequest(archived[0].page,{...input,requestId:makeId(0)}).sequence===2,"same request returns original event");
+  assert(seg.needsEarlierPage(page,{...input,requestId:makeId(0)}),"retry follows archive links");
+  rejected=false;try{seg.findRequest(archived[0].page,{...input,content:"changed",requestId:makeId(0)});}catch{rejected=true;}
+  assert(rejected,"request ID reuse with changed payload rejected");
+  rejected=false;try{seg.verifySegment({...page,events:[{...page.events[0],sequence:999},...page.events.slice(1)]},rootState,cj);}catch{rejected=true;}
+  assert(rejected,"head tamper rejected");
+  rejected=false;try{seg.verifySegment(archived[0].page,rootState,cj,archived[1].ref);}catch{rejected=true;}
+  assert(rejected,"wrong archive link rejected");
+  rejected=false;try{seg.parseRequest({content:input.content,source_key:"operator",metadata:{operator_command:true,command_mode:"inspect"},request_id:makeId(0)},Date.parse("2026-01-05T00:00:00.000Z"));}catch{rejected=true;}
+  assert(rejected,"expired request rejected rather than duplicated");
+  assert(JSON.stringify(rootState)===before,"segment rollover preserves original checkpoint");
 }
 
 const integritySrc = fs.readFileSync(path.join(root, "src/lib/integrity.ts"), "utf8");

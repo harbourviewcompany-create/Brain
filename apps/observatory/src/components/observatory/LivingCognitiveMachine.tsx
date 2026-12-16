@@ -77,6 +77,7 @@ export function LivingCognitiveMachine({ snapshot, history, scene, loading, poll
   const [command, setCommand] = useState("");
   const [mode, setMode] = useState<BrainCommandMode>("solve");
   const [submitting, setSubmitting] = useState(false);
+  const [pendingRequest, setPendingRequest] = useState<{content:string;mode:BrainCommandMode;id:string}|null>(null);
   const [commandStatus, setCommandStatus] = useState<string | null>(null);
   const [commandError, setCommandError] = useState<string | null>(null);
   const [region, setRegion] = useState("attention");
@@ -102,7 +103,11 @@ export function LivingCognitiveMachine({ snapshot, history, scene, loading, poll
     setCommandError(null);
     setCommandStatus("Submitting to the canonical perception pipeline…");
     try {
-      const receipt = await submitBrainCommand(content, mode);
+      const request = pendingRequest?.content === content && pendingRequest.mode === mode
+        ? pendingRequest : {content,mode,id:new Date().toISOString()+":"+crypto.randomUUID()};
+      setPendingRequest(request);
+      const receipt = await submitBrainCommand(content, mode, request.id);
+      setPendingRequest(null);
       const id = String(receipt.inbox_id ?? receipt.id ?? "").trim();
       const result = receipt.result;
       const action = result && typeof result === "object" && "nextAction" in result && typeof result.nextAction === "string" ? result.nextAction : null;

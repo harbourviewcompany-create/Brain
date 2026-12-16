@@ -3,7 +3,8 @@ import { get, put } from "@vercel/blob";
 import { historicalCheckpointPath, historicalSelection, historicalDigest } from "./historical-memory";
 import { loadHistoricalSnapshot } from "./sovereign-persist";
 import { emptyJournal, nextCycle, verifyJournal, MAX_JOURNAL_BYTES, type ContinuationJournal } from "./cognitive-continuation";
-import { commandId, emptyCommands, nextCommand, parseOperatorCommand, verifyCommands, type CommandJournal } from "./operator-cognition";
+import { emptyCommands, verifyCommands } from "./operator-cognition";
+import { archiveRef, COMMAND_PAGE_SIZE, findRequest, initialSegment, lastSequence, needsEarlierPage, nextSegmentCommand, parseRequest, rollSegment, verifySegment, type ArchiveRef, type CommandSegment, type RequestInput } from "./operator-segments";
 
 export function continuationEnabled(env: Record<string,string|undefined> = process.env): boolean {
   return env.BRAIN_CONTINUATION_MODE === "enabled" && env.BRAIN_RUNTIME_MODE === "sovereign"
@@ -30,13 +31,18 @@ async function readJournal(path: string): Promise<{value:unknown;etag:string}|nu
   return {value:JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(Buffer.concat(chunks))),etag:result.blob.etag};
 }
 
-async function context() {
+async function rootContext() {
   if (!continuationEnabled()) throw Error("continuation_not_enabled");
   const selection = historicalSelection(process.env);
   if (!selection || !historicalCheckpointPath(selection) || !selection.rawSha256) throw Error("continuation_root_unselected");
   const root = await loadHistoricalSnapshot(selection);
   if (!root) throw Error("continuation_root_unverified");
   const rootDigest = selection.rawSha256;
+  return {root,rootDigest};
+}
+
+async function context() {
+  const {root,rootDigest}=await rootContext();
   // No configurable pathname. Distinct from all source/checkpoint objects.
   const path = `sovereign/continuations/v1/${rootDigest}/journal.json`;
   const existing = await readJournal(path);
@@ -76,41 +82,89 @@ export async function executeContinuation(completedAt = new Date().toISOString()
   return {status:"committed",cycles:verified.cycles.length,tick:cycle.tick,digest:cycle.digest};
 }
 
-/** Commands use a separate append-only, root-anchored journal. No mutation of
- * historical bytes, legacy snapshot, or autonomous continuation journal. */
+/** The v1 command object is immutable input to v2, never overwritten. */
 async function commandContext() {
-  const {root,rootDigest}=await context();
-  const path=`sovereign/continuations/v1/${rootDigest}/operator-commands.json`;
+  const {root,rootDigest}=await rootContext();
+  const prefix=`sovereign/continuations/v1/${rootDigest}`;
+  const old=await readJournal(prefix+"/operator-commands.json");
+  const legacy=old?verifyCommands(old.value,root,rootDigest):emptyCommands(rootDigest);
+  const path=prefix+"/operator-v2/head.json";
   const existing=await readJournal(path);
-  const journal=existing?verifyCommands(existing.value,root,rootDigest):emptyCommands(rootDigest);
-  return {root,rootDigest,path,existing,journal};
+  const segment=existing?verifySegment(existing.value,root,legacy):initialSegment(rootDigest,legacy);
+  return {root,rootDigest,legacy,path,prefix,existing,segment};
 }
-export async function readOperatorCommands():Promise<CommandJournal> {
-  return (await commandContext()).journal;
+type CommandContext=Awaited<ReturnType<typeof commandContext>>;
+const archivePath=(c:CommandContext,digest:string)=>c.prefix+"/operator-v2/archive/"+digest+".json";
+async function readArchive(c:CommandContext,ref:ArchiveRef):Promise<CommandSegment> {
+  const raw=await readJournal(archivePath(c,ref.digest));
+  if(!raw) throw Error("command_archive_missing");
+  return verifySegment(raw.value,c.root,c.legacy,ref);
+}
+async function persistArchive(c:CommandContext,page:CommandSegment) {
+  const ref=archiveRef(page);
+  const path=archivePath(c,ref.digest);
+  const body=JSON.stringify(page);
+  if(Buffer.byteLength(body)>MAX_JOURNAL_BYTES) throw Error("command_page_size");
+  try { await put(path,body,{access:"private",addRandomSuffix:false,allowOverwrite:false,contentType:"application/json"}); }
+  catch { /* Concurrent archival is safe only if exact readback verifies. */ }
+  await readArchive(c,ref);
+  return ref;
+}
+/** Bound work per invocation; an unverified retry is rejected rather than
+ * appended twice. This is not a lifetime limit. */
+async function findCommitted(c:CommandContext,input:RequestInput) {
+  let page=c.segment;
+  for(let i=0;i<32;i++) {
+    const match=findRequest(page,input);
+    if(match) return match;
+    if(!needsEarlierPage(page,input)) return undefined;
+    page=await readArchive(c,page.previous!);
+  }
+  throw Error("command_retry_history_unconfirmed");
+}
+export async function readOperatorCommands() {
+  const c=await commandContext();
+  // Current page is replayed; verify the immediate archive link before reporting
+  // it. Full older history is accessible through the explicit archive endpoint.
+  if(c.segment.previous) await readArchive(c,c.segment.previous);
+  return {events:c.segment.previous?c.segment.events:[...c.legacy.events,...c.segment.events],
+    total:lastSequence(c.segment),previousArchive:c.segment.previous?.digest??null};
+}
+export async function readOperatorArchive(digest:string) {
+  if(!/^[a-f0-9]{64}$/.test(digest)) throw Error("invalid_archive_digest");
+  const c=await commandContext();
+  const raw=await readJournal(archivePath(c,digest));
+  if(!raw) throw Error("command_archive_missing");
+  const page=verifySegment(raw.value,c.root,c.legacy);
+  if(archiveRef(page).digest!==digest) throw Error("archive_digest_mismatch");
+  if(page.previous) await readArchive(c,page.previous);
+  return {events:page.previous?page.events:[...c.legacy.events,...page.events],previousArchive:page.previous?.digest??null};
 }
 export async function executeOperatorCommand(body:unknown) {
-  const input=parseOperatorCommand(body);
-  const {root,rootDigest,path,existing,journal}=await commandContext();
-  const id=commandId(rootDigest,input);
-  const prior=journal.events.find(e=>e.id===id);
+  const input=parseRequest(body);
+  const c=await commandContext();
+  const prior=await findCommitted(c,input);
   if(prior) return prior;
-  const event=nextCommand(root,journal,input,new Date().toISOString());
-  const updated:CommandJournal={...journal,events:[...journal.events,event]};
+  let segment=c.segment;
+  if(segment.events.length===COMMAND_PAGE_SIZE) {
+    await persistArchive(c,segment);
+    segment=rollSegment(segment);
+  }
+  const event=nextSegmentCommand(c.root,segment,input,new Date().toISOString());
+  const updated:CommandSegment={...segment,events:[...segment.events,event]};
   const encoded=JSON.stringify(updated);
-  if(Buffer.byteLength(encoded)>MAX_JOURNAL_BYTES) throw Error("command_capacity");
+  if(Buffer.byteLength(encoded)>MAX_JOURNAL_BYTES) throw Error("command_page_size");
   try {
-    await put(path,encoded,{access:"private",addRandomSuffix:false,contentType:"application/json",
-      ...(existing?{allowOverwrite:true,ifMatch:existing.etag}:{allowOverwrite:false})});
+    await put(c.path,encoded,{access:"private",addRandomSuffix:false,contentType:"application/json",
+      ...(c.existing?{allowOverwrite:true,ifMatch:c.existing.etag}:{allowOverwrite:false})});
   } catch {
-    const current=await readJournal(path);
-    if(!current) throw Error("command_commit_unconfirmed");
-    const found=verifyCommands(current.value,root,rootDigest).events.find(e=>e.id===id);
+    const observed=await commandContext();
+    const found=await findCommitted(observed,input);
     if(found) return found;
     throw Error("command_commit_conflict_retry");
   }
-  const current=await readJournal(path);
-  if(!current) throw Error("command_readback_unavailable");
-  const verified=verifyCommands(current.value,root,rootDigest);
-  if(historicalDigest(verified.events.slice(0,updated.events.length))!==historicalDigest(updated.events)) throw Error("command_readback_mismatch");
-  return event;
+  const observed=await commandContext();
+  const found=await findCommitted(observed,input);
+  if(!found||found.digest!==event.digest) throw Error("command_readback_mismatch");
+  return found;
 }
