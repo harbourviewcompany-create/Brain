@@ -27,3 +27,7 @@ export async function executeExecutive(trigger:Trigger,objective?:Objective) {
   const {status,state,latest}=await (await ledger()).run(trigger,acquireObservations,()=>new Date().toISOString(),objective);
   return {status,state,latest,verification_scope:"head_and_immediate_predecessor",continuous_daemon:false};
 }
+
+export async function auditExecutive(anchor?:{sequence:number;digest:string},limit=16) {
+  return (await ledger()).audit(anchor,limit);
+}

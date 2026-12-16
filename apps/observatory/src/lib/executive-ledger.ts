@@ -53,5 +53,40 @@ export function executiveLedger(storage:ExecutiveStorage,rootDigest:string,prefi
     if(actual.latest?.digest!==candidate.digest&&actual.latest?.previousDigest!==candidate.digest)throw Error("executive_readback_unconfirmed");
     return {status:"committed" as const,...actual};
   }
-  return {read,run,linked};
+  /**
+   * Verify ancestry from the current head to genesis or an independently
+   * retained expected checkpoint. The optional anchor MUST come from outside
+   * this ledger; without it, a valid older head cannot be detected as rollback.
+   * The request budget is deliberately bounded; no partial audit is a full pass.
+   */
+  async function audit(anchor?:{sequence:number;digest:string},limit=64) {
+    if(!Number.isSafeInteger(limit)||limit<1||limit>128)throw Error("executive_audit_limit");
+    if(anchor&&(!Number.isSafeInteger(anchor.sequence)||anchor.sequence<1||!hex.test(anchor.digest)))throw Error("executive_anchor_invalid");
+    const current=await read();
+    const observedHead=current.latest?.digest??null;
+    const headSequence=current.state.sequence;
+    const report=(status:"verified_genesis"|"verified_anchor"|"partial"|"anchor_mismatch"|"anchor_ahead",verified:number,nextDigest:string|null)=>({
+      status,rootDigest,observedHead,headSequence,verified,nextDigest,anchor:anchor??null,
+      independent_anchor_supplied:!!anchor
+    });
+    if(anchor&&headSequence<anchor.sequence)return report("anchor_ahead",0,observedHead);
+    if(!current.latest)return report("verified_genesis",0,null);
+    let cursor:ExecutiveEvent=current.latest;
+    for(let count=1;count<=limit;count++){
+      if(anchor&&cursor.after.sequence===anchor.sequence){
+        return report(cursor.digest===anchor.digest?"verified_anchor":"anchor_mismatch",count,null);
+      }
+      if(!cursor.previousDigest){
+        verifyExecutiveLink(cursor,null);
+        return report(anchor?"anchor_mismatch":"verified_genesis",count,null);
+      }
+      const prior=await event(cursor.previousDigest);
+      verifyExecutiveLink(cursor,prior);
+      if(prior.after.sequence!==cursor.after.sequence-1)throw Error("executive_audit_sequence_gap");
+      if(count===limit)return report("partial",count,prior.digest);
+      cursor=prior;
+    }
+    throw Error("executive_audit_unreachable");
+  }
+  return {read,run,linked,audit};
 }

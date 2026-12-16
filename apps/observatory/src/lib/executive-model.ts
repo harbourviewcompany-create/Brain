@@ -63,11 +63,11 @@ export function buildExecutiveEvent(before:ExecutiveState,previousDigest:string|
     (o.raw!==null&&(typeof o.raw!=="string"||Buffer.byteLength(o.raw)>MAX_OBSERVATION_BYTES))||
     (o.failure===null?observationValue(o)===null:o.raw!==null)))throw Error("executive_observations_invalid");
   const a=observationValue(observations[0]),b=observationValue(observations[1]);
-  const decision=a===null||b===null?"abstain":a===b?"match":"difference";
+  const decision:ExecutiveEvent["decision"]=a===null||b===null?"abstain":a===b?"match":"difference";
   const old=before.knowledge[objective];
   let revision:Knowledge|null=null;
   if(decision!=="abstain"&&a!==null&&b!==null) {
-    const candidate={objective,revision:(old?.revision??0)+1,verdict:decision,
+    const candidate:Omit<Knowledge,"digest">={objective,revision:(old?.revision??0)+1,verdict:decision,
       statement:questions[objective][decision==="match"?0:1],values:[a,b] as [string,string],
       evidenceIds:observations.map(o=>historicalDigest(o)),observedAt:completedAt,supersedes:old?.digest??null};
     revision={...candidate,digest:historicalDigest(candidate)};
@@ -78,7 +78,7 @@ export function buildExecutiveEvent(before:ExecutiveState,previousDigest:string|
     attempts:{...before.attempts,[objective]:completedAt},
     knowledge:{...before.knowledge,...(revision?{[objective]:revision}:{})}};
   if(!Number.isSafeInteger(after.sequence))throw Error("executive_sequence_overflow");
-  const event={format:"brain-executive-event-v1" as const,rootDigest:before.rootDigest,previousDigest,trigger,objective,startedAt,completedAt,
+  const event:Omit<ExecutiveEvent,"digest">={format:"brain-executive-event-v1",rootDigest:before.rootDigest,previousDigest,trigger,objective,startedAt,completedAt,
     observations,hypotheses:questions[objective],decision,revision,before,after};
   return {...event,digest:historicalDigest(event)};
 }

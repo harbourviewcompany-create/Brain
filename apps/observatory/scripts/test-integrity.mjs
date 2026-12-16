@@ -425,6 +425,29 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
   assert((await ledger.read()).state.sequence===5,"concurrent contenders publish only one event");
   for(let i=6;i<=140;i++){now=new Date(Date.UTC(2026,0,i)).toISOString();await ledger.run("scheduled",observe,clock);}
   assert((await ledger.read()).state.sequence===140,"executive has no 128-event lifetime limit");
+  const head=await ledger.read();
+  const partial=await ledger.audit(undefined,16);
+  assert(partial.status==="partial"&&partial.verified===16&&partial.nextDigest!==null,"bounded audit never claims full history");
+  const anchored=await ledger.audit({sequence:140,digest:head.latest.digest},16);
+  assert(anchored.status==="verified_anchor","independently retained exact head accepted");
+  assert((await ledger.audit({sequence:140,digest:"f".repeat(64)},16)).status==="anchor_mismatch","divergent anchor rejected");
+  assert((await ledger.audit({sequence:141,digest:"f".repeat(64)},16)).status==="anchor_ahead","rollback behind retained anchor detected");
+  const parent=await ledger.linked(head.latest.previousDigest);
+  assert((await ledger.audit({sequence:139,digest:parent.digest},16)).status==="verified_anchor","verified ancestor accepted");
+  // Earlier valid state must not be accepted as current when an independently
+  // retained newer anchor is supplied.
+  const currentHead=objects.get("fixture/executive/head.json");
+  objects.set("fixture/executive/head.json",{value:{rootDigest:digest,digest:parent.digest,sequence:139},etag:"rolled-back"});
+  assert((await ledger.audit({sequence:140,digest:head.latest.digest},16)).status==="anchor_ahead","valid but rolled-back pointer detected");
+  objects.set("fixture/executive/head.json",currentHead);
+  const third=await ledger.linked(parent.previousDigest);
+  const thirdPath="fixture/executive/events/"+third.digest+".json";
+  const saved=objects.get(thirdPath);
+  objects.delete(thirdPath);
+  rejected=false;try{await ledger.audit(undefined,16);}catch{rejected=true;}
+  assert(rejected,"missing deeper history detected");
+  objects.set(thirdPath,saved);
+  assert((await ledger.audit({sequence:138,digest:third.digest},16)).status==="verified_anchor","restored ancestry verified");
 }
 
 const integritySrc = fs.readFileSync(path.join(root, "src/lib/integrity.ts"), "utf8");

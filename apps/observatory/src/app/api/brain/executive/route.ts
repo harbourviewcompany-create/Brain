@@ -1,6 +1,6 @@
 import { operatorCookieFromHeader, operatorSessionConfig, verifySession } from "@/lib/operator-session";
 import { continuationEnabled } from "@/lib/continuation-store";
-import { executeExecutive, readExecutive } from "@/lib/executive-store";
+import { auditExecutive, executeExecutive, readExecutive } from "@/lib/executive-store";
 import { isObjective } from "@/lib/executive-model";
 export const dynamic="force-dynamic";
 export const runtime="nodejs";
@@ -16,7 +16,17 @@ async function guard(request:Request) {
 }
 export async function GET(request:Request) {
   const denied=await guard(request);if(denied)return denied;
-  try{return Response.json(await readExecutive(),{headers});}
+  try{
+    const params=new URL(request.url).searchParams;
+    if(params.get("audit")==="1"){
+      const digest=params.get("anchor_digest"),sequence=params.get("anchor_sequence");
+      if((digest===null)!==(sequence===null)|| (digest!==null&&(!/^[a-f0-9]{64}$/.test(digest)||!/^\d+$/.test(sequence??"")||!Number.isSafeInteger(Number(sequence))||Number(sequence)<1)))
+        return Response.json({detail:"invalid_independent_anchor"},{status:400,headers});
+      const audit=await auditExecutive(digest!==null?{digest,sequence:Number(sequence)}:undefined,16);
+      return Response.json(audit,{status:audit.status==="anchor_ahead"||audit.status==="anchor_mismatch"?409:200,headers});
+    }
+    return Response.json(await readExecutive(),{headers});
+  }
   catch{return Response.json({detail:"executive_history_unverified"},{status:503,headers});}
 }
 export async function POST(request:Request) {
