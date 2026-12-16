@@ -14,7 +14,7 @@ for (const engine of [chromium, webkit]) {
     assert.equal((await page.request.get(base + "/api/atlas/health")).status(),503);
     // Only a test-local intercepted response; production route above was exercised.
     await page.route("**/api/atlas/beliefs", route => route.fulfill({json:{
-      version:1,source:"beliefs",endpoint:"beliefs",receivedAt:new Date().toISOString(),
+      origin:"upstream",version:1,source:"beliefs",endpoint:"beliefs",receivedAt:new Date().toISOString(),
       records:[{id:"fixture-belief",fields:{statement:"Isolated test record",confidence:0.5}}],
       totalInResponse:1,truncated:false,nextCursorPresent:false
     }}));
