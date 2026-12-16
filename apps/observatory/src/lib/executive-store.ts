@@ -1,9 +1,10 @@
 import { put } from "@vercel/blob";
-import { readJournal, rootContext } from "./continuation-store";
+import { readJournal, rootContext, readOperatorCommandBatch } from "./continuation-store";
 import { MAX_JOURNAL_BYTES } from "./cognitive-continuation";
 import { executiveLedger, type ExecutiveStorage } from "./executive-ledger";
 import { acquireObservations } from "./executive-acquisition";
 import type { Objective, Trigger } from "./executive-model";
+import { takeCommandBatch } from "./executive-command";
 function encoded(value:unknown) {
   const body=JSON.stringify(value);
   if(Buffer.byteLength(body)>MAX_JOURNAL_BYTES)throw Error("executive_object_size");
@@ -24,7 +25,7 @@ export async function readExecutive() {
   return {state,latest,verification_scope:"head_and_immediate_predecessor",continuous_daemon:false};
 }
 export async function executeExecutive(trigger:Trigger,objective?:Objective) {
-  const {status,state,latest}=await (await ledger()).run(trigger,acquireObservations,()=>new Date().toISOString(),objective);
+  const {status,state,latest}=await (await ledger()).run(trigger,acquireObservations,()=>new Date().toISOString(),objective,async after=>takeCommandBatch(after,await readOperatorCommandBatch(after)));
   return {status,state,latest,verification_scope:"head_and_immediate_predecessor",continuous_daemon:false};
 }
 

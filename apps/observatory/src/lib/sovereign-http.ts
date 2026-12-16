@@ -5,6 +5,7 @@ import { evolveAfterTick } from "./sovereign-evolve";
 import { continuationEnabled, executeOperatorCommand, readOperatorCommands } from "./continuation-store";
 import { commandSignal } from "./operator-cognition";
 import { parseRequest } from "./operator-segments";
+import { investigationObjective } from "./executive-command";
 
 function think(n = 1) {
   const out = tick(n);
@@ -110,7 +111,8 @@ export async function handleSovereign(pathSegments: string[], method: string, bo
       } catch { return Response.json({detail:"invalid_operator_command"},{status:400,headers:hdr}); }
       try {
         const event=await executeOperatorCommand(body);
-        return Response.json({id:event.id,signal_id:event.id,status:"accepted",processed:true,
+        const objective=investigationObjective(event.input.content,event.input.mode);
+        return Response.json({id:event.id,signal_id:event.id,status:objective?"recorded_for_executive":"accepted",processed:!objective,executive_objective:objective,
           processing_kind:"evidence_linked_investigation",result:event.result,digest:event.digest},
           {headers:{...hdr,"x-brain-observation-kind":"verified-operator-journal"}});
       } catch { return Response.json({detail:"operator_command_not_confirmed_retry"},{status:503,headers:hdr}); }

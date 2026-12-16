@@ -1,6 +1,7 @@
 /** Evidence-bounded executive. Its first empirical domains are deliberately
  * narrow; source-specific observations are not general intelligence. */
 import { historicalDigest } from "./historical-memory";
+import { planCommandBatch, type CommandReference } from "./executive-command";
 export const OBJECTIVES=["deployment_alignment","dependency_currency"] as const;
 export type Objective=typeof OBJECTIVES[number];
 export type Trigger="scheduled"|"operator";
@@ -13,8 +14,8 @@ const record=(x:unknown):x is Record<string,unknown>=>x!==null&&typeof x==="obje
 const iso=(x:unknown):x is string=>typeof x==="string"&&Number.isFinite(Date.parse(x))&&new Date(x).toISOString()===x;
 export type Observation={source:Source;observedAt:string;raw:string|null;failure:"unavailable"|"invalid_payload"|null};
 export type Knowledge={objective:Objective;revision:number;verdict:"match"|"difference";statement:string;values:[string,string];evidenceIds:string[];observedAt:string;supersedes:string|null;digest:string};
-export type ExecutiveState={format:"brain-executive-state-v1";rootDigest:string;sequence:number;completed:number;lastScheduledDay:string|null;lastOperatorHour:string|null;attempts:Partial<Record<Objective,string>>;knowledge:Partial<Record<Objective,Knowledge>>};
-export type ExecutiveEvent={format:"brain-executive-event-v1";rootDigest:string;previousDigest:string|null;trigger:Trigger;objective:Objective;startedAt:string;completedAt:string;observations:Observation[];hypotheses:[string,string];decision:"match"|"difference"|"abstain";revision:Knowledge|null;before:ExecutiveState;after:ExecutiveState;digest:string};
+export type ExecutiveState={format:"brain-executive-state-v1";rootDigest:string;sequence:number;completed:number;lastScheduledDay:string|null;lastOperatorHour:string|null;attempts:Partial<Record<Objective,string>>;knowledge:Partial<Record<Objective,Knowledge>>;commandCursor?:number};
+export type ExecutiveEvent={format:"brain-executive-event-v1";rootDigest:string;previousDigest:string|null;trigger:Trigger;objective:Objective;startedAt:string;completedAt:string;observations:Observation[];hypotheses:[string,string];decision:"match"|"difference"|"abstain";revision:Knowledge|null;before:ExecutiveState;after:ExecutiveState;digest:string;commandBatch?:CommandReference[]};
 export const SOURCES:Record<Objective,readonly [Source,Source]>={deployment_alignment:["deployment_metadata","github_main"],dependency_currency:["installed_next","npm_next_tags"]};
 export function isObjective(x:unknown):x is Objective {return typeof x==="string"&&OBJECTIVES.includes(x as Objective);}
 export function initialExecutive(rootDigest:string):ExecutiveState {
@@ -51,11 +52,13 @@ const questions:Record<Objective,[string,string]>={
   deployment_alignment:["This deployment reports the same commit as GitHub main.","This deployment reports a different commit from GitHub main."],
   dependency_currency:["Installed Next.js equals the registry latest tag.","Installed Next.js differs from the registry latest tag."]
 };
-export function buildExecutiveEvent(before:ExecutiveState,previousDigest:string|null,trigger:Trigger,objective:Objective,startedAt:string,completedAt:string,observations:Observation[]):ExecutiveEvent {
+export function buildExecutiveEvent(before:ExecutiveState,previousDigest:string|null,trigger:Trigger,objective:Objective,startedAt:string,completedAt:string,observations:Observation[],commandBatch?:CommandReference[]):ExecutiveEvent {
   if(!isObjective(objective)||!["scheduled","operator"].includes(trigger)||!iso(startedAt)||!iso(completedAt)||completedAt<startedAt||
     Date.parse(completedAt)-Date.parse(startedAt)>120000||!canRun(before,trigger,startedAt)||
     (before.sequence===0?previousDigest!==null:typeof previousDigest!=="string"||!DIGEST.test(previousDigest)))throw Error("executive_transition_invalid");
-  if(trigger==="scheduled"&&objective!==selectInvestigation(before))throw Error("executive_schedule_selection_invalid");
+  const commandPlan=commandBatch?planCommandBatch(before.commandCursor??0,commandBatch):null;
+  if(commandBatch&&commandBatch.length===0)throw Error("empty_command_batch");
+  if((trigger==="scheduled"||commandPlan)&&objective!==(commandPlan?.objective??selectInvestigation(before)))throw Error("executive_schedule_selection_invalid");
   if(Object.values(before.attempts).some(at=>at>startedAt))throw Error("executive_clock_rollback");
   const expected=SOURCES[objective];
   if(observations.length!==2||observations.some((o,i)=>o.source!==expected[i]||!iso(o.observedAt)||o.observedAt<startedAt||o.observedAt>completedAt||
@@ -76,17 +79,17 @@ export function buildExecutiveEvent(before:ExecutiveState,previousDigest:string|
     lastScheduledDay:trigger==="scheduled"?startedAt.slice(0,10):before.lastScheduledDay,
     lastOperatorHour:trigger==="operator"?startedAt.slice(0,13):before.lastOperatorHour,
     attempts:{...before.attempts,[objective]:completedAt},
-    knowledge:{...before.knowledge,...(revision?{[objective]:revision}:{})}};
+    knowledge:{...before.knowledge,...(revision?{[objective]:revision}:{})},...(commandPlan?{commandCursor:commandPlan.cursor}:{})};
   if(!Number.isSafeInteger(after.sequence))throw Error("executive_sequence_overflow");
   const event:Omit<ExecutiveEvent,"digest">={format:"brain-executive-event-v1",rootDigest:before.rootDigest,previousDigest,trigger,objective,startedAt,completedAt,
-    observations,hypotheses:questions[objective],decision,revision,before,after};
+    observations,hypotheses:questions[objective],decision,revision,before,after,...(commandBatch?{commandBatch}:{})};
   return {...event,digest:historicalDigest(event)};
 }
 export function verifyExecutiveEvent(value:unknown,rootDigest:string):ExecutiveEvent {
   if(!record(value)||!record(value.before)||value.rootDigest!==rootDigest||value.before.rootDigest!==rootDigest||
     !Array.isArray(value.observations)||!isObjective(value.objective))throw Error("executive_event_invalid");
   const e=value as unknown as ExecutiveEvent;
-  const rebuilt=buildExecutiveEvent(e.before,e.previousDigest,e.trigger,e.objective,e.startedAt,e.completedAt,e.observations);
+  const rebuilt=buildExecutiveEvent(e.before,e.previousDigest,e.trigger,e.objective,e.startedAt,e.completedAt,e.observations,e.commandBatch);
   if(historicalDigest(value)!==historicalDigest(rebuilt))throw Error("executive_event_tampered");
   return rebuilt;
 }

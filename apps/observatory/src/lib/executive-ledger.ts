@@ -1,5 +1,6 @@
 /** Generic CAS ledger, independently exercisable with an isolated storage adapter. */
 import { historicalDigest } from "./historical-memory";
+import { planCommandBatch, type CommandReference } from "./executive-command";
 import { buildExecutiveEvent, canRun, initialExecutive, selectInvestigation, verifyExecutiveEvent, verifyExecutiveLink, type ExecutiveEvent, type Objective, type Observation, type Trigger } from "./executive-model";
 export type ExecutiveStorage={read:(path:string)=>Promise<{value:unknown;etag:string}|null>;create:(path:string,value:unknown)=>Promise<void>;publish:(path:string,value:unknown,etag:string|null)=>Promise<void>};
 const hex=/^[a-f0-9]{64}$/;
@@ -29,13 +30,15 @@ export function executiveLedger(storage:ExecutiveStorage,rootDigest:string,prefi
     if(historicalDigest(raw)!==historicalDigest({rootDigest,digest:latest.digest,sequence:latest.after.sequence}))throw Error("executive_head_invalid");
     return {state:latest.after,latest,etag:h.etag};
   }
-  async function run(trigger:Trigger,acquire:(objective:Objective)=>Promise<Observation[]>,clock:()=>string,requested?:Objective) {
+  async function run(trigger:Trigger,acquire:(objective:Objective)=>Promise<Observation[]>,clock:()=>string,requested?:Objective,loadCommands?:(after:number)=>Promise<CommandReference[]>) {
     const current=await read();
     const startedAt=clock();
     if(!canRun(current.state,trigger,startedAt))return {status:"already_attempted" as const,...current};
-    const objective=requested??selectInvestigation(current.state);
+    const batch=!requested&&loadCommands?await loadCommands(current.state.commandCursor??0):[];
+    const plan=planCommandBatch(current.state.commandCursor??0,batch);
+    const objective=requested??plan.objective??selectInvestigation(current.state);
     const observations=await acquire(objective);
-    const candidate=buildExecutiveEvent(current.state,current.latest?.digest??null,trigger,objective,startedAt,clock(),observations);
+    const candidate=buildExecutiveEvent(current.state,current.latest?.digest??null,trigger,objective,startedAt,clock(),observations,batch.length?batch:undefined);
     // Immutable event first, conditional pointer second. An unreferenced event
     // is an orphan, not a committed cognitive update.
     try{await storage.create(path(candidate.digest),candidate);}catch{/* reconcile exact bytes */}

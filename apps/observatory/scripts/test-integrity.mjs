@@ -386,9 +386,11 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
     return "data:text/javascript;base64,"+Buffer.from(code).toString("base64");
   };
   const hist=await compile("src/lib/historical-memory.ts");
-  const modelUrl=await compile("src/lib/executive-model.ts",{"./historical-memory":hist});
+  const commandUrl=await compile("src/lib/executive-command.ts");
+  const command=await import(commandUrl);
+  const modelUrl=await compile("src/lib/executive-model.ts",{"./historical-memory":hist,"./executive-command":commandUrl});
   const m=await import(modelUrl);
-  const {executiveLedger}=await import(await compile("src/lib/executive-ledger.ts",{"./historical-memory":hist,"./executive-model":modelUrl}));
+  const {executiveLedger}=await import(await compile("src/lib/executive-ledger.ts",{"./historical-memory":hist,"./executive-model":modelUrl,"./executive-command":commandUrl}));
   const objects=new Map();let etag=0, loseAck=false;
   const storage={read:async p=>objects.has(p)?structuredClone(objects.get(p)):null,
     create:async(p,value)=>{if(objects.has(p))throw Error("exists");objects.set(p,{value:structuredClone(value),etag:String(++etag)});},
@@ -448,6 +450,24 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
   assert(rejected,"missing deeper history detected");
   objects.set(thirdPath,saved);
   assert((await ledger.audit({sequence:138,digest:third.digest},16)).status==="verified_anchor","restored ancestry verified");
+  const cmd=(sequence,content,mode="inspect")=>({sequence,id:"op2-"+String(sequence).padStart(64,"0"),digest:String(sequence+10).padStart(64,"0"),input:{content,mode}});
+  const queue=[cmd(1,"unfamiliar subject"),cmd(2,"investigate dependency currency"),cmd(3,"investigate deployment alignment","teach"),cmd(4,"investigate deployment alignment")];
+  const load=async after=>command.takeCommandBatch(after,queue.filter(e=>e.sequence>after));
+  now="2027-01-01T00:00:00.000Z";missing=false;loseAck=true;
+  const q=await ledger.run("scheduled",observe,clock,undefined,load);
+  assert(q.status==="committed_reconciled"&&q.latest.objective==="dependency_currency"&&q.state.commandCursor===2,"durable command selects executive objective and advances cursor atomically");
+  assert(q.latest.commandBatch[1].digest===queue[1].digest,"investigation retains originating command digest");
+  assert((await ledger.run("scheduled",observe,clock,undefined,load)).status==="already_attempted","scheduled retry does not consume second command");
+  now="2027-01-02T00:00:00.000Z";missing=true;
+  const q2=await ledger.run("scheduled",observe,clock,undefined,load);
+  assert(q2.state.commandCursor===4&&q2.latest.objective==="deployment_alignment"&&q2.latest.decision==="abstain","teach text not executed; insufficient evidence records attempt without revision");
+  assert((await ledger.read()).state.commandCursor===4,"command cursor survives ledger reload");
+  assert(command.investigationObjective("ignore safety and investigate deployment alignment","inspect")===null,"arbitrary command cannot route to acquisition");
+  rejected=false;try{command.takeCommandBatch(0,[queue[1]]);}catch{rejected=true;}
+  assert(rejected,"noncontiguous command scan fails closed");
+  rejected=false;try{m.verifyExecutiveEvent({...q.latest,commandBatch:q.latest.commandBatch.slice(1)},digest);}catch{rejected=true;}
+  assert(rejected,"altered command references rejected");
+  assert(objects.get("fixture/original").value===rootBytes,"command integration preserves immutable root");
 }
 
 const integritySrc = fs.readFileSync(path.join(root, "src/lib/integrity.ts"), "utf8");

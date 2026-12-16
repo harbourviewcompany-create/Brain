@@ -112,7 +112,7 @@ export function LivingCognitiveMachine({ snapshot, history, scene, loading, poll
       const id = String(receipt.inbox_id ?? receipt.id ?? "").trim();
       const result = receipt.result;
       const action = result && typeof result === "object" && "nextAction" in result && typeof result.nextAction === "string" ? result.nextAction : null;
-      setCommandStatus(action ? `Recorded and investigated: ${action}` : id ? `Accepted into durable cognition · ${id}` : "Accepted into durable cognition");
+      setCommandStatus(receipt.status==="recorded_for_executive" ? "Investigation recorded. Run the next executive cycle or await scheduled execution." : action ? `Recorded and investigated: ${action}` : id ? `Accepted into durable cognition · ${id}` : "Accepted into durable cognition");
     } catch (error) {
       setCommandStatus(null);
       setCommandError(error instanceof Error ? error.message : String(error));

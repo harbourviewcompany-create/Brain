@@ -33,8 +33,9 @@ export async function POST(request:Request) {
   const denied=await guard(request);if(denied)return denied;
   if(request.headers.get("origin")!==new URL(request.url).origin)return Response.json({detail:"origin_required"},{status:403,headers});
   let objective:unknown;
-  try{const body=await request.text();if(Buffer.byteLength(body)>512)throw Error("size");objective=JSON.parse(body).objective;}catch{return Response.json({detail:"invalid_investigation"},{status:400,headers});}
-  if(!isObjective(objective))return Response.json({detail:"unsupported_investigation"},{status:400,headers});
-  try{return Response.json(await executeExecutive("operator",objective),{headers});}
+  let nextCycle=false;
+  try{const body=await request.text();if(Buffer.byteLength(body)>512)throw Error("size");const value=JSON.parse(body);objective=value.objective;nextCycle=value.next_cycle===true;}catch{return Response.json({detail:"invalid_investigation"},{status:400,headers});}
+  if(nextCycle?objective!==undefined:!isObjective(objective))return Response.json({detail:"unsupported_investigation"},{status:400,headers});
+  try{return Response.json(await executeExecutive("operator",isObjective(objective)?objective:undefined),{headers});}
   catch{return Response.json({detail:"executive_commit_unconfirmed_retry"},{status:503,headers});}
 }
