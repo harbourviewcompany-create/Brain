@@ -13,8 +13,8 @@
   "ignoreCommand": "bash scripts/vercel-ignore-build.sh",
   "crons": [
     {
-      "path": "/api/cron/think",
-      "schedule": "*/5 * * * *"
+      "path": "/api/cron/continuation",
+      "schedule": "17 9 * * *"
     }
   ]
 }
