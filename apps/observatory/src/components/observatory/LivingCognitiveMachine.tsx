@@ -104,7 +104,9 @@ export function LivingCognitiveMachine({ snapshot, history, scene, loading, poll
     try {
       const receipt = await submitBrainCommand(content, mode);
       const id = String(receipt.inbox_id ?? receipt.id ?? "").trim();
-      setCommandStatus(id ? `Accepted into durable cognition · ${id}` : "Accepted into durable cognition");
+      const result = receipt.result;
+      const action = result && typeof result === "object" && "nextAction" in result && typeof result.nextAction === "string" ? result.nextAction : null;
+      setCommandStatus(action ? `Recorded and investigated: ${action}` : id ? `Accepted into durable cognition · ${id}` : "Accepted into durable cognition");
     } catch (error) {
       setCommandStatus(null);
       setCommandError(error instanceof Error ? error.message : String(error));

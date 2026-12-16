@@ -335,6 +335,20 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
   assert(planInvestigation(rootState,journal.cycles).kind==="await_observation","idle operation cannot fabricate new work");
   assert(nextCycle(rootState,journal,"2026-01-02T00:00:00.000Z")===null,"idle day cannot inflate completed cycle count");
   assert(JSON.stringify(rootState)===before,"historical root is never mutated");
+  const { emptyCommands, parseOperatorCommand, nextCommand, verifyCommands, commandSignal }=await loadProduction("src/lib/operator-cognition.ts",c=>c.replace('from "./historical-memory"','from '+JSON.stringify(histUrl)));
+  const cj=emptyCommands(digest);
+  const input=parseOperatorCommand({content:"Inspect test hypothesis",source_key:"operator",metadata:{operator_command:true,command_mode:"inspect"}});
+  const event=nextCommand(rootState,cj,input,"2026-01-02T00:00:00.000Z");
+  assert(event.result.beliefIds[0]==="b1" && event.result.evidenceIds[0]==="e1" && event.result.missingEvidenceIds[0]==="missing","command retrieves real evidence and records missing links");
+  assert(event.result.externalVerification==="not_established","retrieval is not factual verification");
+  cj.events.push(event);
+  assert(verifyCommands(cj,rootState,digest).events[0].digest===event.digest,"command journal deterministic replay");
+  assert(commandSignal(event).metadata.operator_command===true,"durable history signal");
+  rejected=false;try{verifyCommands({...cj,events:[{...event,result:{...event.result,evidenceIds:["fabricated"]}}]},rootState,digest);}catch{rejected=true;}
+  assert(rejected,"altered command evidence rejected");
+  rejected=false;try{nextCommand(rootState,cj,input,"2026-01-03T00:00:00.000Z");}catch{rejected=true;}
+  assert(rejected,"duplicate command rejected by chain");
+  assert(JSON.stringify(rootState)===before,"command preserves original checkpoint");
 }
 
 const integritySrc = fs.readFileSync(path.join(root, "src/lib/integrity.ts"), "utf8");

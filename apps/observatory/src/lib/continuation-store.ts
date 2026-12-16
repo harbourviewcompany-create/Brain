@@ -3,6 +3,7 @@ import { get, put } from "@vercel/blob";
 import { historicalCheckpointPath, historicalSelection, historicalDigest } from "./historical-memory";
 import { loadHistoricalSnapshot } from "./sovereign-persist";
 import { emptyJournal, nextCycle, verifyJournal, MAX_JOURNAL_BYTES, type ContinuationJournal } from "./cognitive-continuation";
+import { commandId, emptyCommands, nextCommand, parseOperatorCommand, verifyCommands, type CommandJournal } from "./operator-cognition";
 
 export function continuationEnabled(env: Record<string,string|undefined> = process.env): boolean {
   return env.BRAIN_CONTINUATION_MODE === "enabled" && env.BRAIN_RUNTIME_MODE === "sovereign"
@@ -73,4 +74,43 @@ export async function executeContinuation(completedAt = new Date().toISOString()
   const verified = verifyJournal(observed.value,root,rootDigest);
   if (historicalDigest(verified.cycles.slice(0,updated.cycles.length)) !== historicalDigest(updated.cycles)) throw Error("continuation_readback_mismatch");
   return {status:"committed",cycles:verified.cycles.length,tick:cycle.tick,digest:cycle.digest};
+}
+
+/** Commands use a separate append-only, root-anchored journal. No mutation of
+ * historical bytes, legacy snapshot, or autonomous continuation journal. */
+async function commandContext() {
+  const {root,rootDigest}=await context();
+  const path=`sovereign/continuations/v1/${rootDigest}/operator-commands.json`;
+  const existing=await readJournal(path);
+  const journal=existing?verifyCommands(existing.value,root,rootDigest):emptyCommands(rootDigest);
+  return {root,rootDigest,path,existing,journal};
+}
+export async function readOperatorCommands():Promise<CommandJournal> {
+  return (await commandContext()).journal;
+}
+export async function executeOperatorCommand(body:unknown) {
+  const input=parseOperatorCommand(body);
+  const {root,rootDigest,path,existing,journal}=await commandContext();
+  const id=commandId(rootDigest,input);
+  const prior=journal.events.find(e=>e.id===id);
+  if(prior) return prior;
+  const event=nextCommand(root,journal,input,new Date().toISOString());
+  const updated:CommandJournal={...journal,events:[...journal.events,event]};
+  const encoded=JSON.stringify(updated);
+  if(Buffer.byteLength(encoded)>MAX_JOURNAL_BYTES) throw Error("command_capacity");
+  try {
+    await put(path,encoded,{access:"private",addRandomSuffix:false,contentType:"application/json",
+      ...(existing?{allowOverwrite:true,ifMatch:existing.etag}:{allowOverwrite:false})});
+  } catch {
+    const current=await readJournal(path);
+    if(!current) throw Error("command_commit_unconfirmed");
+    const found=verifyCommands(current.value,root,rootDigest).events.find(e=>e.id===id);
+    if(found) return found;
+    throw Error("command_commit_conflict_retry");
+  }
+  const current=await readJournal(path);
+  if(!current) throw Error("command_readback_unavailable");
+  const verified=verifyCommands(current.value,root,rootDigest);
+  if(historicalDigest(verified.events.slice(0,updated.events.length))!==historicalDigest(updated.events)) throw Error("command_readback_mismatch");
+  return event;
 }
