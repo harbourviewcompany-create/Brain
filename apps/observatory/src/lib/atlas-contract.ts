@@ -18,7 +18,7 @@ export const MAX_BYTES = 524288;
 export const MAX_TEXT = 4000;
 export type Scalar = string | number | boolean | null;
 export type AtlasRow = { id: string; fields: Record<string, Scalar> };
-export type Observation = { version: 1; source: AtlasSource; endpoint: string; receivedAt: string; records: AtlasRow[]; totalInResponse: number; truncated: boolean; nextCursorPresent: boolean };
+export type Observation = { origin: "upstream" | "historical-snapshot"; snapshotSha256?: string; version: 1; source: AtlasSource; endpoint: string; receivedAt: string; records: AtlasRow[]; totalInResponse: number; truncated: boolean; nextCursorPresent: boolean };
 export function isAtlasSource(value: string): value is AtlasSource {
   return Object.prototype.hasOwnProperty.call(ATLAS_SOURCES, value);
 }
@@ -50,10 +50,10 @@ export function projectObservation(source: AtlasSource, raw: unknown, receivedAt
     if (Object.keys(fields).length === 0) throw Error("no_observable_fields");
     return { id, fields };
   });
-  return { version: 1, source, endpoint: spec.path, receivedAt, records, totalInResponse: items.length, truncated: items.length > MAX_RECORDS, nextCursorPresent: typeof raw.next_cursor === "string" && raw.next_cursor.length > 0 };
+  return { origin: "upstream", version: 1, source, endpoint: spec.path, receivedAt, records, totalInResponse: items.length, truncated: items.length > MAX_RECORDS, nextCursorPresent: typeof raw.next_cursor === "string" && raw.next_cursor.length > 0 };
 }
 export function validateObservation(source: AtlasSource, value: unknown): Observation {
-  if (!object(value) || value.version !== 1 || value.source !== source || value.endpoint !== ATLAS_SOURCES[source].path ||
+  if (!object(value) || (value.origin !== "upstream" && value.origin !== "historical-snapshot") || (value.origin === "historical-snapshot" ? typeof value.snapshotSha256 !== "string" || !/^[a-f0-9]{64}$/.test(value.snapshotSha256) : value.snapshotSha256 !== undefined) || value.version !== 1 || value.source !== source || value.endpoint !== ATLAS_SOURCES[source].path ||
       typeof value.receivedAt !== "string" || !Number.isFinite(Date.parse(value.receivedAt)) ||
       !Array.isArray(value.records) || value.records.length > MAX_RECORDS ||
       typeof value.totalInResponse !== "number" || !Number.isSafeInteger(value.totalInResponse) ||
@@ -71,7 +71,7 @@ export function validateObservation(source: AtlasSource, value: unknown): Observ
     if (!Object.keys(fields).length) throw Error("empty_projection");
     return { id: row.id, fields };
   });
-  return { version: 1, source, endpoint: ATLAS_SOURCES[source].path, receivedAt: value.receivedAt, records, totalInResponse: value.totalInResponse, truncated: value.truncated, nextCursorPresent: value.nextCursorPresent };
+  return { origin: value.origin, ...(typeof value.snapshotSha256 === "string" ? {snapshotSha256: value.snapshotSha256} : {}), version: 1, source, endpoint: ATLAS_SOURCES[source].path, receivedAt: value.receivedAt, records, totalInResponse: value.totalInResponse, truncated: value.truncated, nextCursorPresent: value.nextCursorPresent };
 }
 export function observationAge(value: Observation, now: number): "recent receipt" | "stale receipt" {
   const age = now - Date.parse(value.receivedAt);
