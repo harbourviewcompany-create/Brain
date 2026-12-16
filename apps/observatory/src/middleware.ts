@@ -51,6 +51,8 @@ function unauthorized(request: NextRequest, reason: string, status: number): Nex
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
   if (isPublic(pathname)) return NextResponse.next();
+  // The scheduled worker uses its independent CRON_SECRET at the route boundary.
+  if (pathname === "/api/cron/continuation") return NextResponse.next();
 
   const config = operatorSessionConfig();
   if (!config) {
