@@ -10,6 +10,8 @@ permissions:
 jobs:
   postgres-replay:
     runs-on: ubuntu-latest
+    env:
+      REVENUE_PG_CONTAINER: brain-revenue-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -21,20 +23,23 @@ jobs:
 
       - name: Start isolated PostgreSQL
         run: |
-          docker run -d --name brain-revenue-postgres -p 55434:5432 \
+          docker run -d --name "$REVENUE_PG_CONTAINER" -p 127.0.0.1::5432 \
             -e POSTGRES_USER=brain \
             -e POSTGRES_PASSWORD=brain \
             -e POSTGRES_DB=brain \
             pgvector/pgvector:pg16
+          port=$(docker port "$REVENUE_PG_CONTAINER" 5432/tcp | sed -n 's/^127\.0\.0\.1://p')
+          [[ "$port" =~ ^[0-9]+$ ]]
+          echo "REVENUE_PG_PORT=$port" >> "$GITHUB_ENV"
           for i in $(seq 1 60); do
-            if docker exec -e PGPASSWORD=brain brain-revenue-postgres \
+            if docker exec -e PGPASSWORD=brain "$REVENUE_PG_CONTAINER" \
                  psql -h 127.0.0.1 -U brain -d brain -tAc 'select 1' >/dev/null 2>&1; then
               break
             fi
-            if [ "${i}" = "60" ]; then docker logs brain-revenue-postgres; exit 1; fi
+            if [ "${i}" = "60" ]; then docker logs "$REVENUE_PG_CONTAINER"; exit 1; fi
             sleep 1
           done
-          docker exec -i brain-revenue-postgres psql -v ON_ERROR_STOP=1 -U brain -d brain <<'SQL'
+          docker exec -i "$REVENUE_PG_CONTAINER" psql -v ON_ERROR_STOP=1 -U brain -d brain <<'SQL'
           create role anon nologin;
           create role authenticated nologin;
           create role brain_api_ci login password 'brain-api-ci';
@@ -45,17 +50,17 @@ jobs:
 
       - name: Replay production-compatible baseline through migration 018
         env:
-          BRAIN_MIGRATION_DATABASE_URL: postgresql://brain:brain@127.0.0.1:55434/brain
+          BRAIN_MIGRATION_DATABASE_URL: postgresql://brain:brain@127.0.0.1:${{ env.REVENUE_PG_PORT }}/brain
         run: python tools/apply_migrations.py --max-version 18
 
       - name: Verify pre-025 scoring safely degrades on legacy UUID layout
         env:
-          DATABASE_URL: postgresql://brain:brain@127.0.0.1:55434/brain
+          DATABASE_URL: postgresql://brain:brain@127.0.0.1:${{ env.REVENUE_PG_PORT }}/brain
         run: python tools/verify_revenue_persistence_migration.py --expect pre025
 
       - name: Seed legacy UUID and nullable audit rows
         run: |
-          docker exec -i brain-revenue-postgres psql -v ON_ERROR_STOP=1 -U brain -d brain <<'SQL'
+          docker exec -i "$REVENUE_PG_CONTAINER" psql -v ON_ERROR_STOP=1 -U brain -d brain <<'SQL'
           insert into public.sources (id, key, name)
           values ('11111111-1111-1111-1111-111111111111', 'legacy-source-key', 'Legacy Source');
 
@@ -106,9 +111,9 @@ jobs:
 
       - name: Apply tenant/RLS migrations through 023
         env:
-          BRAIN_MIGRATION_DATABASE_URL: postgresql://brain:brain@127.0.0.1:55434/brain
-          DATABASE_URL: postgresql://brain_api_ci:brain-api-ci@127.0.0.1:55434/brain
-          BRAIN_WORKER_DATABASE_URL: postgresql://brain_worker_ci:brain-worker-ci@127.0.0.1:55434/brain
+          BRAIN_MIGRATION_DATABASE_URL: postgresql://brain:brain@127.0.0.1:${{ env.REVENUE_PG_PORT }}/brain
+          DATABASE_URL: postgresql://brain_api_ci:brain-api-ci@127.0.0.1:${{ env.REVENUE_PG_PORT }}/brain
+          BRAIN_WORKER_DATABASE_URL: postgresql://brain_worker_ci:brain-worker-ci@127.0.0.1:${{ env.REVENUE_PG_PORT }}/brain
           BRAIN_TENANT_RLS_RELEASE: '1'
           BRAIN_TENANT_MODE: required
           BRAIN_TENANT_CONTEXT_SECRET: ci-only-tenant-signing-fixture
@@ -116,9 +121,9 @@ jobs:
 
       - name: Apply prerequisite migration 024
         env:
-          BRAIN_MIGRATION_DATABASE_URL: postgresql://brain:brain@127.0.0.1:55434/brain
-          DATABASE_URL: postgresql://brain_api_ci:brain-api-ci@127.0.0.1:55434/brain
-          BRAIN_WORKER_DATABASE_URL: postgresql://brain_worker_ci:brain-worker-ci@127.0.0.1:55434/brain
+          BRAIN_MIGRATION_DATABASE_URL: postgresql://brain:brain@127.0.0.1:${{ env.REVENUE_PG_PORT }}/brain
+          DATABASE_URL: postgresql://brain_api_ci:brain-api-ci@127.0.0.1:${{ env.REVENUE_PG_PORT }}/brain
+          BRAIN_WORKER_DATABASE_URL: postgresql://brain_worker_ci:brain-worker-ci@127.0.0.1:${{ env.REVENUE_PG_PORT }}/brain
           BRAIN_TENANT_RLS_RELEASE: '1'
           BRAIN_TENANT_MODE: required
           BRAIN_TENANT_CONTEXT_SECRET: ci-only-tenant-signing-fixture
@@ -126,7 +131,7 @@ jobs:
 
       - name: Prepare migration 025 ordinary-owner boundary
         run: |
-          docker exec -i brain-revenue-postgres psql -v ON_ERROR_STOP=1 -U brain -d brain <<'SQL'
+          docker exec -i "$REVENUE_PG_CONTAINER" psql -v ON_ERROR_STOP=1 -U brain -d brain <<'SQL'
           alter table public.sources owner to brain_migrator_ci;
           alter table public.money_lanes owner to brain_migrator_ci;
           alter table public.revenue_signals owner to brain_migrator_ci;
@@ -139,9 +144,9 @@ jobs:
 
       - name: Prove live 024 to 025 tenant upgrade without restart
         env:
-          DATABASE_URL: postgresql://brain_api_ci:brain-api-ci@127.0.0.1:55434/brain
-          VERIFY_DATABASE_URL: postgresql://brain:brain@127.0.0.1:55434/brain
-          VERIFY_MIGRATION_DATABASE_URL: postgresql://brain_migrator_ci:brain-migrator-ci@127.0.0.1:55434/brain
+          DATABASE_URL: postgresql://brain_api_ci:brain-api-ci@127.0.0.1:${{ env.REVENUE_PG_PORT }}/brain
+          VERIFY_DATABASE_URL: postgresql://brain:brain@127.0.0.1:${{ env.REVENUE_PG_PORT }}/brain
+          VERIFY_MIGRATION_DATABASE_URL: postgresql://brain_migrator_ci:brain-migrator-ci@127.0.0.1:${{ env.REVENUE_PG_PORT }}/brain
           BRAIN_TENANT_MODE: required
           BRAIN_TENANT_CONTEXT_SECRET: ci-only-tenant-signing-fixture
           BRAIN_TENANT_BUNDLE_LIMIT: '2'
@@ -150,7 +155,7 @@ jobs:
 
       - name: Verify migration 025 preserves legacy data and establishes tenant execution RLS
         run: |
-          docker exec -i brain-revenue-postgres psql -v ON_ERROR_STOP=1 -U brain -d brain <<'SQL'
+          docker exec -i "$REVENUE_PG_CONTAINER" psql -v ON_ERROR_STOP=1 -U brain -d brain <<'SQL'
           do $$
           declare
             signal_keys record;
@@ -249,12 +254,12 @@ jobs:
 
       - name: Verify post-025 signal to score to offer persistence
         env:
-          DATABASE_URL: postgresql://brain:brain@127.0.0.1:55434/brain
+          DATABASE_URL: postgresql://brain:brain@127.0.0.1:${{ env.REVENUE_PG_PORT }}/brain
         run: python tools/verify_revenue_persistence_migration.py --expect post025
 
       - name: Seed UUID-shaped stable text keys after migration 025
         run: |
-          docker exec -i brain-revenue-postgres psql -v ON_ERROR_STOP=1 -U brain -d brain <<'SQL'
+          docker exec -i "$REVENUE_PG_CONTAINER" psql -v ON_ERROR_STOP=1 -U brain -d brain <<'SQL'
           insert into public.revenue_signals (
             id, money_lane_id, source_id, raw_signal
           ) values (
@@ -277,10 +282,10 @@ jobs:
       - name: Prove migration 025 replay preserves UUID-shaped text keys
         run: |
           PGPASSWORD=brain-migrator-ci psql \
-            -h 127.0.0.1 -p 55434 -U brain_migrator_ci -d brain \
+            -h 127.0.0.1 -p "$REVENUE_PG_PORT" -U brain_migrator_ci -d brain \
             -v ON_ERROR_STOP=1 \
             -f db/migrations/025_revenue_signal_source_lane_text_keys.sql
-          docker exec -i brain-revenue-postgres psql -v ON_ERROR_STOP=1 -U brain -d brain <<'SQL'
+          docker exec -i "$REVENUE_PG_CONTAINER" psql -v ON_ERROR_STOP=1 -U brain -d brain <<'SQL'
           do $$
           declare
             signal_keys record;
@@ -302,14 +307,14 @@ jobs:
             end if;
           end $$;
           SQL
-          text_columns=$(docker exec brain-revenue-postgres psql -At -U brain -d brain -c "
+          text_columns=$(docker exec "$REVENUE_PG_CONTAINER" psql -At -U brain -d brain -c "
             select count(*) from information_schema.columns
             where table_schema='public' and data_type='text' and (
               (table_name='revenue_signals' and column_name in ('source_id','money_lane_id'))
               or (table_name='scored_revenue_opportunities' and column_name='money_lane_id')
             );")
           test "${text_columns}" = "3"
-          legacy_fks=$(docker exec brain-revenue-postgres psql -At -U brain -d brain -c "
+          legacy_fks=$(docker exec "$REVENUE_PG_CONTAINER" psql -At -U brain -d brain -c "
             select count(*) from information_schema.table_constraints
             where table_schema='public' and constraint_type='FOREIGN KEY'
               and constraint_name in (
@@ -322,8 +327,8 @@ jobs:
 
       - name: Verify canonical tenant HTTP revenue persistence
         env:
-          DATABASE_URL: postgresql://brain_api_ci:brain-api-ci@127.0.0.1:55434/brain
-          VERIFY_DATABASE_URL: postgresql://brain:brain@127.0.0.1:55434/brain
+          DATABASE_URL: postgresql://brain_api_ci:brain-api-ci@127.0.0.1:${{ env.REVENUE_PG_PORT }}/brain
+          VERIFY_DATABASE_URL: postgresql://brain:brain@127.0.0.1:${{ env.REVENUE_PG_PORT }}/brain
           BRAIN_TENANT_MODE: required
           BRAIN_TENANT_CONTEXT_SECRET: ci-only-tenant-signing-fixture
           BRAIN_API_KEY: ci-only-api-key
@@ -331,8 +336,8 @@ jobs:
 
       - name: PostgreSQL logs on failure
         if: failure()
-        run: docker logs brain-revenue-postgres || true
+        run: docker logs "$REVENUE_PG_CONTAINER" || true
 
       - name: Cleanup
         if: always()
-        run: docker rm -f brain-revenue-postgres >/dev/null 2>&1 || true
+        run: docker rm -f "$REVENUE_PG_CONTAINER" >/dev/null 2>&1 || true

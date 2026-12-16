@@ -3,18 +3,19 @@
 import { FormEvent, useEffect, useMemo, useState, type CSSProperties } from "react";
 import { submitBrainCommand } from "@/lib/api";
 import { buildLivingBrainModel } from "@/lib/living-brain";
+import { readMotionPreference, writeMotionPreference, type MotionMode } from "@/lib/motion-preference";
 import type { BrainCommandMode } from "@/types/living-brain";
 import type { CognitiveScene, ObservatorySnapshot } from "@/types/observatory";
 import styles from "./LivingCognitiveMachine.module.css";
 
 type InspectLevel = "whole" | "region" | "pathway" | "node" | "evidence";
-type MotionMode = "auto" | "reduced" | "off";
 
 interface Props {
   snapshot: ObservatorySnapshot | null;
   history: ObservatorySnapshot[];
   scene: CognitiveScene;
   loading: boolean;
+  pollError?: string | null;
   onOpenGraph: () => void;
 }
 
@@ -43,17 +44,25 @@ function pct(value: number | null | undefined): string {
   return `${Math.round(Math.max(0, Math.min(1, value)) * 100)}%`;
 }
 
-function short(value: string, max = 92): string {
+function short(value: unknown, max = 92): string {
+  if (typeof value !== "string" || !value.trim()) return "not reported";
   return value.length <= max ? value : `${value.slice(0, max - 1)}…`;
 }
 
-function displayDate(value?: string | null): string {
-  if (!value) return "unknown";
+function reportedNumber(value: unknown): string {
+  return typeof value === "number" && Number.isFinite(value) ? value.toFixed(2) : "not reported";
+}
+
+function displayDate(value: unknown): string {
+  if (typeof value !== "string" || !value.trim()) return "unknown";
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  if (!Number.isFinite(date.getTime())) return "invalid timestamp";
+  try { return date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }); }
+  catch { return date.toISOString(); }
 }
 
 function payloadSummary(payload: Record<string, unknown>): string {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return "Event payload not reported";
   const candidates = [payload.rationale, payload.reason, payload.operation, payload.reward_score, payload.prediction_error];
   for (const candidate of candidates) {
     if (Array.isArray(candidate) && candidate.length) return candidate.map(String).join(" · ");
@@ -63,7 +72,7 @@ function payloadSummary(payload: Record<string, unknown>): string {
   return "Recorded cognitive change";
 }
 
-export function LivingCognitiveMachine({ snapshot, history, scene, loading, onOpenGraph }: Props) {
+export function LivingCognitiveMachine({ snapshot, history, scene, loading, pollError, onOpenGraph }: Props) {
   const model = useMemo(() => buildLivingBrainModel(snapshot, scene), [snapshot, scene]);
   const [command, setCommand] = useState("");
   const [mode, setMode] = useState<BrainCommandMode>("solve");
@@ -76,13 +85,13 @@ export function LivingCognitiveMachine({ snapshot, history, scene, loading, onOp
   const [motion, setMotion] = useState<MotionMode>("auto");
 
   useEffect(() => {
-    const saved = window.localStorage.getItem("brain-observatory-motion");
-    if (saved === "auto" || saved === "reduced" || saved === "off") setMotion(saved);
+    const saved = readMotionPreference(() => window.localStorage);
+    if (saved) setMotion(saved);
   }, []);
 
   const updateMotion = (next: MotionMode) => {
     setMotion(next);
-    window.localStorage.setItem("brain-observatory-motion", next);
+    writeMotionPreference(() => window.localStorage, next);
   };
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
@@ -134,11 +143,13 @@ export function LivingCognitiveMachine({ snapshot, history, scene, loading, onOp
           <div><strong>BRAIN</strong><small>LIVING COGNITIVE MACHINE</small></div>
         </div>
         <div className={styles.liveMetrics} aria-label="Live Brain status">
-          <span><small>STATE</small><b>{loading ? "SYNC" : model.state.toUpperCase()}</b></span>
-          <span><small>CYCLES</small><b>{snapshot?.runner?.ticks ?? snapshot?.health?.heartbeat?.ticks ?? 0}</b></span>
+          <span><small>STATE</small><b>{loading ? "SYNC" : !snapshot && pollError ? "UNAVAILABLE" : model.state.toUpperCase()}</b></span>
+          <span><small>CYCLES</small><b>{typeof snapshot?.runner?.ticks === "number" && Number.isFinite(snapshot.runner.ticks) ? snapshot.runner.ticks : typeof snapshot?.health?.heartbeat?.ticks === "number" && Number.isFinite(snapshot.health.heartbeat.ticks) ? snapshot.health.heartbeat.ticks : "—"}</b></span>
         </div>
         <button className={styles.graphButton} type="button" onClick={onOpenGraph}>Graph</button>
       </header>
+
+      {pollError && <p role="alert">Observation unavailable: {short(pollError, 240)}</p>}
 
       <section className={styles.commandIntake} aria-labelledby="command-intake-title">
         <div className={styles.conduitLabel} id="command-intake-title">COMMAND INTAKE · DURABLE PERCEPTION CONDUIT</div>
@@ -177,7 +188,7 @@ export function LivingCognitiveMachine({ snapshot, history, scene, loading, onOp
           <summary>Command history <b>{model.commandHistory.length}</b></summary>
           {model.commandHistory.length ? model.commandHistory.map((item) => (
             <button key={item.id} type="button" onClick={() => setCommand(item.content)}>
-              <span>{item.mode.toUpperCase()}</span><strong>{short(item.content, 110)}</strong><small>{displayDate(item.createdAt)} · attention {item.attention.toFixed(2)}</small>
+              <span>{item.mode.toUpperCase()}</span><strong>{short(item.content, 110)}</strong><small>{displayDate(item.createdAt)} · attention {reportedNumber(item.attention)}</small>
             </button>
           )) : <p>No operator commands are present in the durable signal stream.</p>}
         </details>
@@ -186,7 +197,7 @@ export function LivingCognitiveMachine({ snapshot, history, scene, loading, onOp
       <main className={styles.brainStage}>
         <div className={styles.cortex} aria-hidden="true">
           <span className={styles.leftCortex} /><span className={styles.rightCortex} /><span className={styles.midline} />
-          {Array.from({ length: 18 }, (_, index) => <i key={index} style={{ "--i": index } as CSSProperties} />)}
+          {Array.from({ length: 18 }, (_, index) => <i key={index} style={{ left: `${10 + index * 4.4}%`, top: `${10 + (index * 13) % 60}%` } satisfies CSSProperties} />)}
         </div>
 
         <section className={styles.goalField} aria-label="Goal attractor field">
@@ -254,21 +265,21 @@ export function LivingCognitiveMachine({ snapshot, history, scene, loading, onOp
           </button>
           <button className={`${styles.region} ${styles.feedback}`} type="button" onClick={() => { setRegion("feedback"); setInspection("region"); }}>
             <span className={styles.step}>7</span><strong>FEEDBACK</strong><small>OUTCOME ATTRIBUTION</small>
-            {model.outcomes[0] ? <p>Value {model.outcomes[0].value_created.toFixed(2)}<em>prediction accuracy {pct(model.outcomes[0].prediction_accuracy)}</em></p> : <p>No attributable outcome recorded.</p>}
+            {model.outcomes[0] ? <p>Value {reportedNumber(model.outcomes[0].value_created)}<em>prediction accuracy {pct(model.outcomes[0].prediction_accuracy)}</em></p> : <p>No attributable outcome recorded.</p>}
           </button>
         </div>
 
         <button className={`${styles.region} ${styles.learning}`} type="button" onClick={() => { setRegion("learning"); setInspection("region"); }}>
           <span className={styles.step}>8</span><strong>LEARNING</strong><small>DURABLE STRUCTURAL CHANGE</small>
           <div className={styles.learningFlow}>
-            {model.learningEvents.slice(0, 4).map((event) => <span key={event.id}><i /><b>{event.event_type.replaceAll(".", " ")}</b><small>{short(payloadSummary(event.payload), 56)}</small></span>)}
+            {model.learningEvents.slice(0, 4).map((event) => <span key={event.id}><i /><b>{typeof event.event_type === "string" ? event.event_type.replaceAll(".", " ") : "Event type not reported"}</b><small>{short(payloadSummary(event.payload), 56)}</small></span>)}
             {!model.learningEvents.length && <span className={styles.empty}>No structural learning event is available on the read model.</span>}
           </div>
         </button>
 
         <section className={styles.systemConditions} aria-label="Cognitive conditions">
           <h2>COGNITIVE CONDITIONS</h2>
-          {model.warnings.length ? model.warnings.map((warning) => (
+          {!snapshot ? <div data-severity="warning"><b>NOT OBSERVED</b><span>No runtime observation is available.</span></div> : model.warnings.length ? model.warnings.map((warning) => (
             <div key={`${warning.label}:${warning.detail}`} data-severity={warning.severity}><b>{warning.label}</b><span>{warning.detail}</span></div>
           )) : <div data-severity="ok"><b>NOMINAL</b><span>No degraded condition is reported by current read surfaces.</span></div>}
         </section>
@@ -314,11 +325,25 @@ export function LivingCognitiveMachine({ snapshot, history, scene, loading, onOp
       <section className={styles.evolution} aria-labelledby="evolution-title">
         <header><div><small>DURABLE HISTORY</small><h2 id="evolution-title">BRAIN EVOLUTION</h2></div><span>{model.learningEvents.length} recent changes</span></header>
         <div className={styles.evolutionTrack}>
-          {model.learningEvents.map((event) => <button key={event.id} type="button" onClick={() => { setInspection("pathway", event.aggregate_id); document.getElementById("inspect-title")?.scrollIntoView({ behavior: motion === "off" ? "auto" : "smooth", block: "start" }); }}><i /><b>{event.event_type.replaceAll(".", " ")}</b><span>{short(payloadSummary(event.payload), 80)}</span><small>{displayDate(event.occurred_at)}</small></button>)}
+          {model.learningEvents.map((event) => <button key={event.id} type="button" onClick={() => { setInspection("pathway", event.aggregate_id); document.getElementById("inspect-title")?.scrollIntoView({ behavior: motion === "off" ? "auto" : "smooth", block: "start" }); }}><i /><b>{typeof event.event_type === "string" ? event.event_type.replaceAll(".", " ") : "Event type not reported"}</b><span>{short(payloadSummary(event.payload), 80)}</span><small>{displayDate(event.occurred_at)}</small></button>)}
           {!model.learningEvents.length && <p>No durable learning-history events are available yet.</p>}
         </div>
       </section>
 
+      {snapshot && <details aria-label="Source integrity and freshness">
+        <summary>Source integrity and freshness ({Object.keys(snapshot.sourceObservations).length} endpoints)</summary>
+        <p>Validation reflects the local read contract, not independent proof of upstream truth or durability.</p>
+        <div style={{ display: "grid", gap: 8, overflowWrap: "anywhere" }}>
+          {Object.entries(snapshot.sourceObservations).map(([source, observation]) => <div key={source} data-observation-source={source} data-observation-status={observation.status}>
+            <strong>{observation.endpoint} · {observation.status}</strong>
+            <p>Received: {displayDate(observation.receivedAt)} · Last locally validated: {displayDate(observation.lastValidatedAt)}</p>
+            <p>Displayed payload received: {displayDate(observation.displayedAt)}</p>
+            {observation.retained && <p>Displaying previously received data.</p>}
+            {observation.retainedFields.length > 0 && <p>Previously observed relationship fields retained: {observation.retainedFields.join(", ")}</p>}
+            {observation.issues.length > 0 && <p>{observation.issues.join("; ")}</p>}
+          </div>)}
+        </div>
+      </details>}
       <footer className={styles.footer}>
         <span>Observed {snapshot ? displayDate(snapshot.capturedAt) : "not yet"}</span>
         <label>Motion <select value={motion} onChange={(event) => updateMotion(event.target.value as MotionMode)}><option value="auto">Auto</option><option value="reduced">Reduced</option><option value="off">Off</option></select></label>

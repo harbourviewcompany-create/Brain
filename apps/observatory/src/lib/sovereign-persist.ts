@@ -2,6 +2,8 @@
  * Durable snapshot: Postgres when a URL is present, else Vercel Blob.
  * Never throws into the request path.
  */
+import { verifiedHistoricalPayload, type HistoricalSelection } from "./historical-memory";
+
 export type SnapshotPayload = {
   version: string;
   ticks: number;
@@ -223,5 +225,45 @@ export async function appendEvent(tick: number, eventType: string, payload: Reco
     ]);
   } catch {
     /* best-effort */
+  }
+}
+
+
+/** Read only the independently selected snapshot. No DDL, writes, or provider
+ * fallback are permitted during historical recovery. The digest must have been
+ * established from independent evidence, not from the fetched candidate itself. */
+export async function loadHistoricalSnapshot(selection: HistoricalSelection): Promise<SnapshotPayload | null> {
+  persist.ready = false;
+  try {
+    let candidate: unknown;
+    if (selection.source === "postgres") {
+      const sql = await pg();
+      if (!sql) throw new Error("historical_postgres_unavailable");
+      const rows = await sql`SELECT payload, ticks, identity_digest FROM sovereign_snapshot WHERE id = 'live' LIMIT 1`;
+      if (!rows[0]) throw new Error("historical_snapshot_absent");
+      candidate = rows[0].payload;
+      const verified = verifiedHistoricalPayload(candidate, selection);
+      if (!verified || Number(rows[0].ticks) !== verified.ticks || rows[0].identity_digest !== verified.identityDigest) throw new Error("historical_snapshot_mismatch");
+    } else {
+      const token = blobToken();
+      if (!token) throw new Error("historical_blob_unavailable");
+      const blob = await import("@vercel/blob");
+      const listed = await blob.list({ prefix: BLOB_KEY, limit: 10, token });
+      const hit = listed.blobs.find(item => item.pathname === BLOB_KEY);
+      if (!hit) throw new Error("historical_snapshot_absent");
+      const response = await fetch(hit.url, { headers: { authorization: `Bearer ${token}` }, cache: "no-store", redirect: "error" });
+      if (!response.ok) throw new Error("historical_blob_read_failed");
+      candidate = await response.json();
+    }
+    const verified = verifiedHistoricalPayload(candidate, selection);
+    if (!verified) throw new Error("historical_snapshot_mismatch");
+    persist.mode = selection.source;
+    persist.ready = true;
+    persist.lastError = null;
+    return verified;
+  } catch {
+    persist.ready = false;
+    persist.lastError = "historical_snapshot_unverified_or_unavailable";
+    return null;
   }
 }

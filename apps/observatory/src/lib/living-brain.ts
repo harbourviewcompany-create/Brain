@@ -7,7 +7,7 @@ export interface CommandHistoryItem {
   content: string;
   mode: string;
   createdAt: string;
-  attention: number;
+  attention: number | null;
 }
 
 export interface RetrievalItem {
@@ -58,6 +58,7 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 
 function numberOrNull(value: unknown): number | null {
   if (value === null || value === undefined || value === "") return null;
+  if (typeof value !== "number" && typeof value !== "string") return null;
   const n = typeof value === "number" ? value : Number(value);
   return Number.isFinite(n) ? n : null;
 }
@@ -149,7 +150,7 @@ function inboxActive(snapshot: ObservatorySnapshot): number {
   const inbox = snapshot.runner?.inbox;
   if (typeof inbox === "number") return inbox;
   if (inbox && typeof inbox === "object") {
-    return Number(inbox.pending ?? 0) + Number(inbox.processing ?? 0);
+    return (numberOrNull(inbox.pending) ?? 0) + (numberOrNull(inbox.processing) ?? 0);
   }
   return 0;
 }
@@ -185,8 +186,8 @@ export function buildLivingBrainModel(snapshot: ObservatorySnapshot | null, scen
       id: signal.id,
       content: signalContent(signal),
       mode: commandMode(signal),
-      createdAt: signal.created_at,
-      attention: signal.attention_score,
+      createdAt: text(signal.created_at) ?? "",
+      attention: numberOrNull(signal.attention_score),
     }))
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
     .slice(0, 12);
@@ -200,6 +201,7 @@ export function buildLivingBrainModel(snapshot: ObservatorySnapshot | null, scen
   // The score is fully disclosed so operators can distinguish UI ranking from
   // Brain-native memory retrieval: 70% lexical overlap + 30% source reliability.
   const retrieval = snapshot.evidence
+    .filter((evidence) => typeof evidence.claim === "string" && typeof evidence.reliability === "number" && Number.isFinite(evidence.reliability))
     .map((evidence) => {
       const lexical = lexicalScore(query, evidence.claim);
       const reliability = Math.max(0, Math.min(1, evidence.reliability));
@@ -237,7 +239,7 @@ export function buildLivingBrainModel(snapshot: ObservatorySnapshot | null, scen
 
   const conclusion = hypotheses.find((item) => item.belief.state !== "rejected")?.belief ?? snapshot.beliefs[0] ?? null;
   const linkedContradictions = conclusion ? snapshot.contradictions.filter((item) => item.belief_ids.includes(conclusion.id)) : [];
-  const evidenceIds = new Set<string>(conclusion?.evidence_ids ?? []);
+  const evidenceIds = new Set<string>(Array.isArray(conclusion?.evidence_ids) ? conclusion.evidence_ids.filter((id) => typeof id === "string") : []);
   linkedContradictions.forEach((item) => {
     item.supporting_evidence_ids.forEach((id) => evidenceIds.add(id));
     item.contradicting_evidence_ids.forEach((id) => evidenceIds.add(id));
@@ -282,6 +284,10 @@ export function buildLivingBrainModel(snapshot: ObservatorySnapshot | null, scen
   const goal = goalData(snapshot);
 
   const warnings: LivingBrainModel["warnings"] = [];
+  if (snapshot.stale) warnings.push({ label: "STALE OBSERVATION", detail: snapshot.verifiedAt ? `Last complete local observation: ${snapshot.verifiedAt}` : "No complete local observation has been established", severity: "danger" });
+  if (snapshot.outcomes.some((outcome) => typeof outcome.value_created !== "number" || !Number.isFinite(outcome.value_created) || typeof outcome.prediction_accuracy !== "number" || !Number.isFinite(outcome.prediction_accuracy))) {
+    warnings.push({ label: "OUTCOME ATTRIBUTION INCOMPLETE", detail: "The runtime did not report value or accuracy for every observed outcome", severity: "warning" });
+  }
   if (snapshot.errors.length) warnings.push({ label: "READ DEGRADATION", detail: `${snapshot.errors.length} live surface${snapshot.errors.length === 1 ? "" : "s"} degraded`, severity: "danger" });
   if ((workingMemoryPressure ?? 0) >= 0.75) warnings.push({ label: "MEMORY PRESSURE", detail: `${Math.round((workingMemoryPressure ?? 0) * 100)}% reported by self-state`, severity: "warning" });
   const contradictionLoad = numberOrNull(snapshot.selfState?.contradiction_load);
@@ -289,7 +295,7 @@ export function buildLivingBrainModel(snapshot: ObservatorySnapshot | null, scen
   if (snapshot.quarantine.length) warnings.push({ label: "QUARANTINE", detail: `${snapshot.quarantine.length} isolated item${snapshot.quarantine.length === 1 ? "" : "s"}`, severity: "danger" });
 
   const isActive = inboxActive(snapshot) > 0 || scene.activity > 0 || Boolean(focus);
-  const state: LivingBrainModel["state"] = snapshot.errors.length ? "degraded" : isActive ? "active" : "quiet";
+  const state: LivingBrainModel["state"] = snapshot.stale || snapshot.errors.length ? "degraded" : isActive ? "active" : "quiet";
   const health = [
     { label: "Runtime", value: snapshot.health?.status ?? "unknown" },
     { label: "Persistence", value: snapshot.persistence?.store ?? snapshot.health?.persistence ?? "unknown" },
@@ -303,7 +309,7 @@ export function buildLivingBrainModel(snapshot: ObservatorySnapshot | null, scen
     state,
     commandHistory,
     focus,
-    attentionScore: attentionSignal?.attention_score ?? null,
+    attentionScore: numberOrNull(attentionSignal?.attention_score),
     attentionSignal,
     workingMemorySize,
     workingMemoryCapacity,
@@ -312,8 +318,8 @@ export function buildLivingBrainModel(snapshot: ObservatorySnapshot | null, scen
     retrieval,
     hypotheses: hypotheses.slice(0, 8),
     predictions: [...snapshot.predictions].sort((a, b) => (b.forecast_probability ?? 0) - (a.forecast_probability ?? 0)).slice(0, 6),
-    outcomes: [...snapshot.outcomes].sort((a, b) => b.created_at.localeCompare(a.created_at)).slice(0, 6),
-    learningEvents: [...snapshot.learningEvents].sort((a, b) => b.occurred_at.localeCompare(a.occurred_at)).slice(0, 12),
+    outcomes: [...snapshot.outcomes].sort((a, b) => (text(b.created_at) ?? text(asRecord(b)?.occurred_at) ?? "").localeCompare(text(a.created_at) ?? text(asRecord(a)?.occurred_at) ?? "")).slice(0, 6),
+    learningEvents: [...snapshot.learningEvents].sort((a, b) => (text(b.occurred_at) ?? "").localeCompare(text(a.occurred_at) ?? "")).slice(0, 12),
     goals: goal.goals,
     goalTension: goal.tension,
     warnings,

@@ -1,0 +1,83 @@
+name: Observatory isolated browser resilience
+
+on:
+  push:
+    branches: [fix/observatory-normalize-belief-ids-v2]
+    paths:
+      - 'apps/observatory/**'
+      - '.github/workflows/observatory-isolated-browser.yml'
+  pull_request:
+    paths:
+      - 'apps/observatory/**'
+      - '.github/workflows/observatory-isolated-browser.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  browser-resilience:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: apps/observatory
+    env:
+      OBSERVATORY_ISOLATED_TEST: "1"
+      BRAIN_API_URL: ""
+      BRAIN_API_KEY: ""
+      BRAIN_API_ALLOWED_HOSTS: ""
+      DATABASE_URL: ""
+      BRAIN_WORKER_DATABASE_URL: ""
+      POSTGRES_URL: ""
+      POSTGRES_PRISMA_URL: ""
+      POSTGRES_URL_NON_POOLING: ""
+      NEON_DATABASE_URL: ""
+      BLOB_READ_WRITE_TOKEN: ""
+      OBSERVATORY_ACCESS_KEY: isolated-browser-test-only-operator
+      OBSERVATORY_SESSION_SECRET: isolated-browser-test-only-session-key
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install exact application dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Produce lockfile repair evidence if clean install failed
+        if: failure()
+        run: |
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+          git diff -- package-lock.json
+      - name: Verify app and produce production build
+        run: npm run verify
+      - name: Install isolated browser tooling
+        run: |
+          npm install --no-save --no-package-lock playwright@1.55.0
+          npx playwright install --with-deps chromium webkit
+      - name: Exercise actual local authenticated runtime and browser fault recovery
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          npm run start -- -H 127.0.0.1 -p 3000 >evidence/isolated-next.log 2>&1 &
+          server_pid=$!
+          trap 'kill "$server_pid" >/dev/null 2>&1 || true' EXIT
+          for attempt in $(seq 1 40); do
+            if curl --silent --fail http://127.0.0.1:3000/login >/dev/null; then break; fi
+            sleep 1
+          done
+          curl --silent --fail http://127.0.0.1:3000/login >/dev/null
+          node scripts/ci-operator-storage-state.mjs http://127.0.0.1:3000 /tmp/isolated-operator-state.json
+          DEBUG=pw:browser node scripts/test-browser-resilience.mjs >evidence/browser-native.log 2>&1 || { cat evidence/browser-native.log; exit 1; }
+          cat evidence/browser-native.log
+      - name: Upload exact-head isolated evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: isolated-observatory-browser-evidence
+          path: apps/observatory/evidence/
+          if-no-files-found: warn
+          retention-days: 7

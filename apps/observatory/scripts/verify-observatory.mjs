@@ -13,6 +13,7 @@ const required = [
   "src/lib/api.ts",
   "src/lib/living-brain.ts",
   "src/lib/observatory.ts",
+  "src/lib/integrity.ts",
   "src/types/living-brain.ts",
   "../../docs/observatory/BRAIN_OBSERVATORY.md",
   "../../docs/observatory/LIVING_COGNITIVE_MACHINE.md",
@@ -60,11 +61,16 @@ if (!apiClient.includes("operator_command: true") || !apiClient.includes("comman
 }
 
 const hook = fs.readFileSync("src/hooks/useBrainObservatory.ts", "utf8");
-for (const liveRead of ["listEvidence()", "listLearningEvents()", "getWorkingMemoryObservation()"]) {
+for (const liveRead of ["listEvidence(signal)", "listLearningEvents(signal)", "getWorkingMemoryObservation(signal)"]) {
   if (!hook.includes(liveRead)) throw new Error(`living Brain poll is missing ${liveRead}`);
 }
 if (!hook.includes("Promise.allSettled")) {
   throw new Error("partial read failures must not blank successful Observatory state");
+}
+
+if (!hook.includes("normalizeContradictionList") || !hook.includes("integrityIssues") ||
+    !hook.includes("inFlightRef") || !hook.includes("AbortController") || hook.includes(" as any")) {
+  throw new Error("Observatory integrity and single-flight contracts missing");
 }
 
 const livingProjection = fs.readFileSync("src/lib/living-brain.ts", "utf8");
