@@ -141,6 +141,7 @@ for (const [name, engine, viewport] of [
     const dimensions = await page.evaluate(() => ({ width: innerWidth, scrollWidth: document.documentElement.scrollWidth }));
     entry.dimensions = dimensions;
     assert(dimensions.scrollWidth <= dimensions.width + 2, "horizontal overflow");
+    assert.equal(await page.locator("[data-observatory-failure]").count(), 0, "error fallback is a certification failure");
     assert.equal(entry.pageErrors.length, 0, "uncaught page errors");
     assert.equal(entry.serverErrors.length, 0, "unexpected server errors");
     assert.equal(entry.consoleErrors.length, 0, "browser console errors");
