@@ -1,0 +1,30 @@
+import { operatorCookieFromHeader, operatorSessionConfig, verifySession } from "@/lib/operator-session";
+import { continuationEnabled } from "@/lib/continuation-store";
+import { executeExecutive, readExecutive } from "@/lib/executive-store";
+import { isObjective } from "@/lib/executive-model";
+export const dynamic="force-dynamic";
+export const runtime="nodejs";
+export const maxDuration=30;
+const headers={"cache-control":"no-store"};
+async function guard(request:Request) {
+  const config=operatorSessionConfig();
+  if(!config)return Response.json({detail:"operator_auth_not_configured"},{status:503,headers});
+  if(!await verifySession(config,operatorCookieFromHeader(request.headers.get("cookie"))))
+    return Response.json({detail:"operator_session_required"},{status:401,headers});
+  if(process.env.VERCEL_ENV!=="production"||!continuationEnabled())return Response.json({detail:"executive_not_enabled"},{status:503,headers});
+  return null;
+}
+export async function GET(request:Request) {
+  const denied=await guard(request);if(denied)return denied;
+  try{return Response.json(await readExecutive(),{headers});}
+  catch{return Response.json({detail:"executive_history_unverified"},{status:503,headers});}
+}
+export async function POST(request:Request) {
+  const denied=await guard(request);if(denied)return denied;
+  if(request.headers.get("origin")!==new URL(request.url).origin)return Response.json({detail:"origin_required"},{status:403,headers});
+  let objective:unknown;
+  try{const body=await request.text();if(Buffer.byteLength(body)>512)throw Error("size");objective=JSON.parse(body).objective;}catch{return Response.json({detail:"invalid_investigation"},{status:400,headers});}
+  if(!isObjective(objective))return Response.json({detail:"unsupported_investigation"},{status:400,headers});
+  try{return Response.json(await executeExecutive("operator",objective),{headers});}
+  catch{return Response.json({detail:"executive_commit_unconfirmed_retry"},{status:503,headers});}
+}

@@ -12,7 +12,7 @@ export function continuationEnabled(env: Record<string,string|undefined> = proce
     && !!env.BLOB_READ_WRITE_TOKEN?.trim();
 }
 
-async function readJournal(path: string): Promise<{value:unknown;etag:string}|null> {
+export async function readJournal(path: string): Promise<{value:unknown;etag:string}|null> {
   const result = await get(path,{access:"private",useCache:false});
   if (!result) return null;
   if (result.statusCode !== 200 || !result.stream || !result.blob.etag) throw Error("continuation_read_unavailable");
@@ -31,7 +31,7 @@ async function readJournal(path: string): Promise<{value:unknown;etag:string}|nu
   return {value:JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(Buffer.concat(chunks))),etag:result.blob.etag};
 }
 
-async function rootContext() {
+export async function rootContext() {
   if (!continuationEnabled()) throw Error("continuation_not_enabled");
   const selection = historicalSelection(process.env);
   if (!selection || !historicalCheckpointPath(selection) || !selection.rawSha256) throw Error("continuation_root_unselected");

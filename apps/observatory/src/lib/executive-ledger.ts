@@ -1,0 +1,57 @@
+/** Generic CAS ledger, independently exercisable with an isolated storage adapter. */
+import { historicalDigest } from "./historical-memory";
+import { buildExecutiveEvent, canRun, initialExecutive, selectInvestigation, verifyExecutiveEvent, verifyExecutiveLink, type ExecutiveEvent, type Objective, type Observation, type Trigger } from "./executive-model";
+export type ExecutiveStorage={read:(path:string)=>Promise<{value:unknown;etag:string}|null>;create:(path:string,value:unknown)=>Promise<void>;publish:(path:string,value:unknown,etag:string|null)=>Promise<void>};
+const hex=/^[a-f0-9]{64}$/;
+export function executiveLedger(storage:ExecutiveStorage,rootDigest:string,prefix:string) {
+  const headPath=prefix+"/head.json";
+  const path=(digest:string)=>prefix+"/events/"+digest+".json";
+  async function event(digest:string) {
+    if(!hex.test(digest))throw Error("executive_digest_invalid");
+    const saved=await storage.read(path(digest));
+    if(!saved)throw Error("executive_event_missing");
+    const e=verifyExecutiveEvent(saved.value,rootDigest);
+    if(e.digest!==digest)throw Error("executive_address_mismatch");
+    return e;
+  }
+  async function linked(digest:string) {
+    const e=await event(digest);
+    const prior=e.previousDigest?await event(e.previousDigest):null;
+    verifyExecutiveLink(e,prior);
+    return e;
+  }
+  async function read() {
+    const h=await storage.read(headPath);
+    if(!h)return {state:initialExecutive(rootDigest),latest:null,etag:null};
+    const raw=h.value as {rootDigest?:unknown;digest?:unknown;sequence?:unknown};
+    if(!raw||raw.rootDigest!==rootDigest||typeof raw.digest!=="string")throw Error("executive_head_invalid");
+    const latest=await linked(raw.digest);
+    if(historicalDigest(raw)!==historicalDigest({rootDigest,digest:latest.digest,sequence:latest.after.sequence}))throw Error("executive_head_invalid");
+    return {state:latest.after,latest,etag:h.etag};
+  }
+  async function run(trigger:Trigger,acquire:(objective:Objective)=>Promise<Observation[]>,clock:()=>string,requested?:Objective) {
+    const current=await read();
+    const startedAt=clock();
+    if(!canRun(current.state,trigger,startedAt))return {status:"already_attempted" as const,...current};
+    const objective=requested??selectInvestigation(current.state);
+    const observations=await acquire(objective);
+    const candidate=buildExecutiveEvent(current.state,current.latest?.digest??null,trigger,objective,startedAt,clock(),observations);
+    // Immutable event first, conditional pointer second. An unreferenced event
+    // is an orphan, not a committed cognitive update.
+    try{await storage.create(path(candidate.digest),candidate);}catch{/* reconcile exact bytes */}
+    const verified=await event(candidate.digest);
+    verifyExecutiveLink(verified,current.latest);
+    try{await storage.publish(headPath,{rootDigest,digest:verified.digest,sequence:verified.after.sequence},current.etag);}
+    catch {
+      const actual=await read();
+      if(actual.latest?.digest===candidate.digest)return {status:"committed_reconciled" as const,...actual};
+      if(actual.latest?.previousDigest===candidate.digest)return {status:"committed_reconciled" as const,...actual};
+      if(!canRun(actual.state,trigger,startedAt))return {status:"concurrent_attempt_committed" as const,...actual};
+      throw Error("executive_commit_unconfirmed_retry");
+    }
+    const actual=await read();
+    if(actual.latest?.digest!==candidate.digest&&actual.latest?.previousDigest!==candidate.digest)throw Error("executive_readback_unconfirmed");
+    return {status:"committed" as const,...actual};
+  }
+  return {read,run,linked};
+}

@@ -379,6 +379,54 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
   assert(JSON.stringify(rootState)===before,"segment rollover preserves original checkpoint");
 }
 
+{
+  const compile = async (file,replacements={})=>{
+    let code=ts.transpileModule(fs.readFileSync(path.join(root,file),"utf8"),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
+    for(const [specifier,url] of Object.entries(replacements))code=code.replace('from "'+specifier+'"','from '+JSON.stringify(url));
+    return "data:text/javascript;base64,"+Buffer.from(code).toString("base64");
+  };
+  const hist=await compile("src/lib/historical-memory.ts");
+  const modelUrl=await compile("src/lib/executive-model.ts",{"./historical-memory":hist});
+  const m=await import(modelUrl);
+  const {executiveLedger}=await import(await compile("src/lib/executive-ledger.ts",{"./historical-memory":hist,"./executive-model":modelUrl}));
+  const objects=new Map();let etag=0, loseAck=false;
+  const storage={read:async p=>objects.has(p)?structuredClone(objects.get(p)):null,
+    create:async(p,value)=>{if(objects.has(p))throw Error("exists");objects.set(p,{value:structuredClone(value),etag:String(++etag)});},
+    publish:async(p,value,expected)=>{if((objects.get(p)?.etag??null)!==expected)throw Error("cas");objects.set(p,{value:structuredClone(value),etag:String(++etag)});if(loseAck){loseAck=false;throw Error("lost acknowledgement");}}};
+  const digest="a".repeat(64);const ledger=executiveLedger(storage,digest,"fixture/executive");
+  const rootBytes=JSON.stringify({immutable:true});objects.set("fixture/original",{value:rootBytes,etag:"root"});
+  let now="2026-01-01T00:00:00.000Z",different=false,missing=false;
+  const observe=async o=>m.SOURCES[o].map(source=>{
+    const raw=source==="deployment_metadata"?JSON.stringify({commit:"b".repeat(40)}):source==="github_main"?JSON.stringify({ref:"refs/heads/main",object:{type:"commit",sha:(different?"c":"b").repeat(40)}}):
+      source==="installed_next"?JSON.stringify({name:"next",version:"15.5.24"}):JSON.stringify({latest:"16.0.0"});
+    return {source,observedAt:now,raw:missing?null:raw,failure:missing?"unavailable":null};
+  });
+  const clock=()=>now;
+  const a=await ledger.run("scheduled",observe,clock);
+  assert(a.latest.decision==="match"&&a.state.completed===1,"external source comparison commits supported knowledge");
+  assert((await ledger.run("scheduled",observe,clock)).status==="already_attempted","same scheduled day idempotent");
+  now="2026-01-02T00:00:00.000Z";const b=await ledger.run("scheduled",observe,clock);
+  assert(b.latest.objective==="dependency_currency"&&b.latest.decision==="difference","autonomous selection explores another source domain");
+  different=true;now="2026-01-03T00:00:00.000Z";loseAck=true;
+  const c=await ledger.run("scheduled",observe,clock);
+  assert(c.status==="committed_reconciled"&&c.latest.revision.revision===2&&c.latest.revision.supersedes===a.latest.revision.digest,"changed observation revises belief; uncertain commit reconciles");
+  missing=true;now="2026-01-04T00:00:00.000Z";const d=await ledger.run("operator",observe,clock,"deployment_alignment");
+  assert(d.latest.decision==="abstain"&&d.state.completed===3&&d.state.knowledge.deployment_alignment.digest===c.latest.revision.digest,"missing source never revises knowledge");
+  assert((await ledger.run("operator",observe,clock,"dependency_currency")).status==="already_attempted","operator execution bounded");
+  assert((await ledger.read()).state.sequence===4,"durable head recovered by independent reader");
+  assert(objects.get("fixture/original").value===rootBytes,"immutable root preserved");
+  let rejected=false;try{m.verifyExecutiveEvent({...c.latest,decision:"match"},digest);}catch{rejected=true;}
+  assert(rejected,"altered decision rejected");
+  rejected=false;try{m.verifyExecutiveLink(c.latest,a.latest);}catch{rejected=true;}
+  assert(rejected,"broken predecessor rejected");
+  now="2026-01-05T00:00:00.000Z";missing=false;
+  const pair=await Promise.allSettled([ledger.run("operator",observe,clock,"dependency_currency"),ledger.run("operator",observe,clock,"deployment_alignment")]);
+  assert(pair.some(x=>x.status==="fulfilled"),"concurrent conditional commit makes progress");
+  assert((await ledger.read()).state.sequence===5,"concurrent contenders publish only one event");
+  for(let i=6;i<=140;i++){now=new Date(Date.UTC(2026,0,i)).toISOString();await ledger.run("scheduled",observe,clock);}
+  assert((await ledger.read()).state.sequence===140,"executive has no 128-event lifetime limit");
+}
+
 const integritySrc = fs.readFileSync(path.join(root, "src/lib/integrity.ts"), "utf8");
 for (const token of [
   "normalizeIdArray",

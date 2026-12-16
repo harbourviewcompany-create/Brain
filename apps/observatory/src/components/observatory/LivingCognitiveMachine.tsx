@@ -2,6 +2,7 @@
 
 import { FormEvent, useEffect, useMemo, useState, type CSSProperties } from "react";
 import { submitBrainCommand } from "@/lib/api";
+import { CognitiveExecutivePanel } from "./CognitiveExecutivePanel";
 import { buildLivingBrainModel } from "@/lib/living-brain";
 import { readMotionPreference, writeMotionPreference, type MotionMode } from "@/lib/motion-preference";
 import type { BrainCommandMode } from "@/types/living-brain";
@@ -200,6 +201,8 @@ export function LivingCognitiveMachine({ snapshot, history, scene, loading, poll
           )) : <p>No operator commands are present in the durable signal stream.</p>}
         </details>
       </section>
+
+      {snapshot?.health?.status === "historical_read_only" && <CognitiveExecutivePanel />}
 
       <main className={styles.brainStage}>
         <div className={styles.cortex} aria-hidden="true">
