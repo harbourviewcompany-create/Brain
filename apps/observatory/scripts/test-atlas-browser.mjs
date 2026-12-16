@@ -15,7 +15,7 @@ for (const engine of [chromium, webkit]) {
     // Only a test-local intercepted response; production route above was exercised.
     await page.route("**/api/atlas/beliefs", route => route.fulfill({json:{
       origin:"upstream",version:1,source:"beliefs",endpoint:"beliefs",receivedAt:new Date().toISOString(),
-      records:[{id:"fixture-belief",fields:{statement:"Isolated test record",confidence:0.5}}],
+      records:[{id:"fixture-belief",fields:{statement:"Isolated test record",confidence:0.5,state:"hypothesis"}}],
       totalInResponse:1,truncated:false,nextCursorPresent:false
     }}));
     await page.getByRole("button",{name:"Knowledge",exact:true}).click();
@@ -24,6 +24,15 @@ for (const engine of [chromium, webkit]) {
     await page.getByText("No matching received records.").waitFor();
     await page.getByRole("searchbox").fill("");
     await page.getByText("Isolated test record").waitFor();
+    await page.unroute("**/api/atlas/beliefs");
+    await page.route("**/api/atlas/beliefs", route => route.fulfill({json:{
+      origin:"upstream",version:1,source:"beliefs",endpoint:"beliefs",receivedAt:new Date().toISOString(),
+      records:[{id:"fixture-belief",fields:{statement:"Isolated test record",confidence:0.6,state:"hypothesis"}}],
+      totalInResponse:1,truncated:false,nextCursorPresent:false
+    }}));
+    await page.getByRole("button",{name:"Refresh",exact:true}).click();
+    await page.getByText("1 changed projections",{exact:false}).waitFor();
+    await page.getByText("No claim of creation, deletion",{exact:false}).waitFor();
     await page.unroute("**/api/atlas/beliefs");
     await page.route("**/api/atlas/beliefs", route => route.fulfill({json:{version:999}}));
     await page.getByRole("button",{name:"Refresh",exact:true}).click();
