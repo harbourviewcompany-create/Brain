@@ -73,9 +73,9 @@ export function Atlas() {
         <div className={styles.toolbar}><label>Search received records<input type="search" value={query} maxLength={200} onChange={event => setQuery(event.target.value)} /></label><button type="button" disabled={signedOut || current?.loading} onClick={() => setRefresh(n => n + 1)}>Refresh</button></div>
         <div className={styles.status} role="status" aria-live="polite">
           {signedOut ? <><strong>Session expired</strong><a href="/login?next=%2Fatlas">Sign in again</a></> : <>
-            <strong>{current?.error ? (value ? "Previous observation — read failed" : "Unavailable") : current?.loading ? "Reading" : value ? observationAge(value, now) : "Not observed"}</strong>
+            <strong>{current?.error ? (value ? "Previous observation — read failed" : "Unavailable") : current?.loading ? "Reading" : value ? (value.origin === "historical-snapshot" ? "Historical snapshot — not live" : observationAge(value, now)) : "Not observed"}</strong>
             {current?.error && <p>{current.error}</p>}
-            {value && <p>Received {value.receivedAt} · endpoint /{value.endpoint} · {value.totalInResponse} records in response{value.truncated || value.nextCursorPresent ? " · partial view" : ""}. Upstream age and historical authority unverified.</p>}
+            {value && <p>Received {value.receivedAt} · endpoint /{value.endpoint} · {value.totalInResponse} records in response{value.truncated || value.nextCursorPresent ? " · partial view" : ""}. {value.origin === "historical-snapshot" ? "Pinned snapshot digest: " + value.snapshotSha256 + ". No claim of current execution or complete history." : "Upstream age and historical authority unverified."}</p>}
           </>}
         </div>
         {value && <div className={styles.records}>
