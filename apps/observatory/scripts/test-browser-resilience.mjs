@@ -234,6 +234,18 @@ if (report.failures.some(failure => failure.startsWith("webkit:"))) {
     {name:"static-no-isolation",rewrite:css=>css.replace(/isolation\s*:\s*isolate/g,"isolation:auto")},
     {name:"static-software-rendering",env:softwareEnv,rewrite:css=>css},
     {name:"live-software-rendering",env:softwareEnv,live:true,rewrite:css=>css},
+    // Static variants passed inconsistently while the hydrated CSS-free control
+    // survived. Run the same individual feature removals on the live DOM, with
+    // untreated controls before and after, not only the server-rendered shell.
+    {name:"live-baseline-before",live:true,rewrite:css=>css},
+    {name:"live-no-repeating-radial",live:true,rewrite:css=>css.replace(/repeating-radial-gradient\(/g,"radial-gradient(")},
+    {name:"live-no-gradients",live:true,rewrite:css=>css.replace(/(?:repeating-)?(?:radial|linear)-gradient\((?:[^()]|\([^()]*\))*\)/g,"transparent")},
+    {name:"live-no-animations",live:true,rewrite:css=>css.replace(/(?<![\w-])(?:-webkit-)?animation(?:-[\w-]+)?\s*:[^;}]+/g,"animation:none")},
+    {name:"live-no-sticky",live:true,rewrite:css=>css.replace(/position\s*:\s*(?:-webkit-)?sticky\b/g,"position:relative")},
+    {name:"live-no-shadows",live:true,rewrite:css=>css.replace(/(?<![\w-])(?:box-shadow|text-shadow)\s*:[^;}]+/g,"box-shadow:none")},
+    {name:"live-no-isolation",live:true,rewrite:css=>css.replace(/isolation\s*:\s*isolate/g,"isolation:auto")},
+    {name:"live-no-filters",live:true,rewrite:css=>css.replace(/(?<![\w-])(?:-webkit-)?(?:backdrop-)?filter\s*:[^;}]+/g,"filter:none;backdrop-filter:none")},
+    {name:"live-baseline-after",live:true,rewrite:css=>css},
   ];
   const memory = () => {
     const out = spawnSync("ps",["-eo","pid,ppid,rss,comm"],{encoding:"utf8"});
@@ -279,7 +291,7 @@ if (report.failures.some(failure => failure.startsWith("webkit:"))) {
       }
       await page.screenshot({path:`${evidenceDir}/webkit-forensic-${variant.name}.png`,timeout:30000});
       mark("screenshot");
-      result.passed=result.errors.length===0 && (!variant.name.startsWith("static-no-") || result.rewrittenStylesheets>0);
+      result.passed=!result.stages.some(stage=>stage.event==="page-crash") && result.errors.length===0 && (!/^(static|live)-no-/.test(variant.name) || result.rewrittenStylesheets>0);
       await context.close();
     } catch(error){result.errors.push(String(error));mark("failure");}
     finally {if(sample)clearInterval(sample);await browser?.close();}
