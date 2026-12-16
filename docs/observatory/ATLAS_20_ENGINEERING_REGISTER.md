@@ -60,3 +60,33 @@ Audited source at 882fe172: apps/observatory/src/lib/sovereign-http.ts, sovereig
 New source selector requires explicit authority mode, no fallback, exact allowed HTTPS upstream, source-specific certification configuration and a distinct observation credential. Configuration is not independent proof of backend read-only enforcement. The private archive adapter uses the existing fixed pathname sovereign/snapshot-live.json and authenticated SDK get, limits input to 8 MiB, validates the canonical SHA-256 using the existing historical-memory verifier, and requires independently anchored Brain identity. It never calls the legacy hydrate, seed, tick, persistence initialization or write paths. The Blob provider token itself has read/write capability; this code is GET-only but provider-level least privilege remains a release gate. No token or anchor was set, no Blob was retrieved, and no production configuration was modified. Stored learning-event and signal arrays may be bounded historical windows, not the complete ledger. Missing archived health, sources and approvals are explicitly blocked. Browser output distinguishes snapshot from live upstream and labels the digest and absence of liveness proof. No archived data is represented as current execution.
 
 Regression coverage: exact mode/source, URL mismatch, missing/duplicate credential, missing source certification, archive digest and identity mismatch, unsupported collections, origin validation. The independent browser fixture includes explicit provenance; fixtures are not runtime evidence. WP20-02A is an implemented candidate, not certified source ownership. WP20-02B remains HOLD until authentic archive bytes and independent digest/identity evidence are recovered or an independently verified read-only runtime identity is established. Provider access, complete repository/store audit, event cursor and historical equivalence remain open. No production changes or source substitutions.
+
+
+## WP20-03A — observation integrity and temporal navigation
+
+Evidence confirmed on exact earlier commits:
+- 45c2275 legacy recovery: Chromium and WebKit fully styled isolated runtime, graph interaction, 21-source degradation/recovery, inaccessible storage; run 49705141209 succeeded with zero reported failures.
+- 882fe17 Atlas foundation: all nine recorded workflow runs succeeded; independent Atlas Chromium and WebKit run 49705895926 passed rendering, search, malformed response handling, expired session and viewport checks. These are isolated browser results, not physical iPhone or production certification.
+- fec32b2 authority adapter: exact-head certification still in progress at inspection. Preserve this run, do not infer pass from previous commits.
+
+Implemented shared server/browser semantic field checks, explicit timezone-bearing timestamp contract, required belief and event fields, counter/probability type and range checks, record-window size consistency and object identity validation. An observed-window comparison reports newly visible records, changed projections, unchanged projections and records no longer visible. It does not infer creation, deletion or causal continuity from bounded lists. Different source, archive digest, origin, or reversed receipt order suppresses comparison. For upstream windows, runtime instance identity is not yet certified: even compatible comparisons are only display-window differences. Events sort deterministically by reported occurrence time and ID tie-break without mutating records or claiming causal order. Added adversarial contract regressions and browser tests for displayed comparison, preserving previous fault/session tests. Late aborted reads are not published as successful observations. No production data, settings, credentials or infrastructure touched.
+
+### Completeness and differentiating requirements (no unsupported market-superiority claims)
+
+| Requirement | Missing or partial evidence | Required next engineering |
+|---|---|---|
+| Source ownership | Authentic historical bytes and independent digest/identity anchor missing | Recover original snapshot or ledger; independently reconcile identity, source history and scope |
+| Read-only enforcement | Environment configuration and distinct API key do not prove upstream role; Blob credential is read/write | Verify provider-level least privilege and backend read-only transaction/endpoint enforcement |
+| Temporal integrity | Bounded window diffs only, no durable cursor or identity epoch | Stable ledger sequence, explicit gaps/retention boundaries, replay verification, restart/restore detection |
+| Runtime liveness | Receipt timestamp and counters are not independently verified execution | Persisted cycle/worker identifiers, producer timestamp, durable heartbeat, reconciliation after disconnection |
+| Evidence graph | No verified relationship explorer or complete revision history | Typed edges with source citations and temporal validity; bounded traversal and evidence drill-down |
+| Intelligence evaluation | Prediction/outcome read views only | Benchmark datasets, calibration, uncertainty, comparative baselines, reproducible experiment provenance |
+| Operator missions | Read-only approval surface; compatibility endpoint blocked | Authorized durable idempotent command lifecycle, receipts, cancellation and audited recovery |
+| Fault containment | Independent route but still shares host/root layout/auth | Route error boundaries, resource budgets, session revocation, malformed/oversize inputs and network tests |
+| Device and endurance | Earlier head passed isolated browser suite; physical phone absent | Exact-head repeated Chromium/WebKit, orientation, backgrounding, network interruptions, resource measurements, physical iPhone |
+| Release and rollback | No verified production authority or replacement deployment | Exact-head evidence, source/security signoff, staged release and tested rollback, separate authorization |
+| Competitive differentiation | Design judgment only | Benchmark on published repeatable metrics against defined comparison systems; do not claim universal superiority |
+
+Issue #52 concerns original design/document archive assets, not an independently authenticated cognitive runtime snapshot. Keep that preservation gap separate from memory recovery. No new archive bytes were retrieved. Full repository/provider discovery remains incomplete.
+
+Next: certify WP20-02A and WP20-03A exact heads, recover independently anchored authentic source, then implement sequence-aware execution receipts and gap reconciliation. Neither observation comparison nor UI rendering proves Brain is actively thinking.
