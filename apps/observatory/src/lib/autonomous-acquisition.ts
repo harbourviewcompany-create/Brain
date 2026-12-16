@@ -68,9 +68,11 @@ export async function captureHttps(endpoint:URL):Promise<ResponseBytes> {
   const url=validateEndpoint(endpoint.href);
   let timer:ReturnType<typeof setTimeout>|undefined;
   let req:ReturnType<typeof request>|undefined;
-  const deadline=new Promise<never>((_,reject)=>{timer=setTimeout(()=>{req?.destroy();reject(Error("source_deadline"));},MAX_MS);});
+  let expired=false;
+  const deadline=new Promise<never>((_,reject)=>{timer=setTimeout(()=>{expired=true;req?.destroy();reject(Error("source_deadline"));},MAX_MS);});
   const work=(async()=>{
     const addresses=await lookup(url.hostname,{family:4,all:true});
+    if(expired)throw Error("source_deadline");
     if(!addresses.length||addresses.some(a=>!publicIpv4(a.address))) throw Error("source_address_rejected");
     return new Promise<ResponseBytes>((resolve,reject)=>{
       req=request({hostname:addresses[0].address,port:443,path:url.pathname,method:"GET",
@@ -99,12 +101,13 @@ export function validateRegistry(registry:AcquisitionRegistry):AcquisitionRegist
   if(!registry || !Array.isArray(registry.sources)||!Array.isArray(registry.authorities)||registry.sources.length>MAX_SOURCES||registry.authorities.length>32) throw Error("invalid_acquisition_registry");
   const seen=new Set<string>(), endpoints=new Set<string>();
   for(const source of registry.sources){
-    if(!source||!safeId.test(source.sourceId)||seen.has(source.sourceId)||!["public_document","signed_observation"].includes(source.mode))throw Error("invalid_acquisition_source");
+    if(!source||typeof source.sourceId!=="string"||!safeId.test(source.sourceId)||seen.has(source.sourceId)||!["public_document","signed_observation"].includes(source.mode))throw Error("invalid_acquisition_source");
     const endpoint=validateEndpoint(source.endpoint).href;
     if(endpoints.has(endpoint))throw Error("duplicate_acquisition_endpoint");
-    if(source.mode==="signed_observation"&&!registry.authorities.some(a=>a.sourceId===source.sourceId&&!a.revoked))throw Error("missing_acquisition_authority");
+    if(source.mode==="signed_observation"&&!registry.authorities.some(a=>a&&a.sourceId===source.sourceId&&!a.revoked))throw Error("missing_acquisition_authority");
     seen.add(source.sourceId);endpoints.add(endpoint);
   }
+  if(registry.authorities.some(a=>!a||typeof a.sourceId!=="string"||typeof a.keyId!=="string"||typeof a.publicKeyPem!=="string"||typeof a.revoked!=="boolean"))throw Error("invalid_acquisition_authority");
   return {sources:registry.sources.map(s=>({...s})),authorities:registry.authorities.map(a=>({...a}))};
 }
 
