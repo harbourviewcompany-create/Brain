@@ -34,7 +34,7 @@ export type Observation = {
   signature:string;
 };
 export type Qualification =
-  | { status:"attributed"; observation:Observation; digest:string; independenceGroup:string; truth:"not_established" }
+  | { status:"attributed"; observation:Observation; digest:string; independenceGroup:string; truth:"not_established"; signerFingerprint:string }
   | { status:"quarantined"; reason:string };
 const quarantine = (reason:string):Qualification => ({status:"quarantined",reason});
 const fields = ["schema","rootDigest","investigationDigest","sourceId","keyId","observedAt","artifactSha256","claim","relation","beliefId","predictionId","signature"].sort().join("|");
@@ -47,14 +47,14 @@ export function signingMessage(observation:Omit<Observation,"signature">):Buffer
 export function qualifyObservation(input:unknown, artifact:Uint8Array, authority:readonly SourceAuthority[],
   expected:{rootDigest:string;investigationDigest:string;beliefId:string;predictionId:string|null;openedAt:string;now:string}):Qualification {
   if (!record(input) || Object.keys(input).sort().join("|") !== fields ||
-      input.schema !== "brain-observation-v1" || !hash.test(String(input.rootDigest)) ||
-      !hash.test(String(input.investigationDigest)) || !hash.test(String(input.artifactSha256)) ||
+      input.schema !== "brain-observation-v1" || (typeof input.rootDigest !== "string" || !hash.test(input.rootDigest)) ||
+      (typeof input.investigationDigest !== "string" || !hash.test(input.investigationDigest)) || (typeof input.artifactSha256 !== "string" || !hash.test(input.artifactSha256)) ||
       typeof input.sourceId !== "string" || !key.test(input.sourceId) ||
       typeof input.keyId !== "string" || !key.test(input.keyId) ||
       typeof input.beliefId !== "string" || !key.test(input.beliefId) ||
       (input.predictionId !== null && (typeof input.predictionId !== "string" || !key.test(input.predictionId))) ||
       typeof input.claim !== "string" || input.claim.trim().length === 0 || input.claim.length > 4096 ||
-      !["supports","contradicts","inconclusive"].includes(String(input.relation)) ||
+      (typeof input.relation !== "string" || !["supports","contradicts","inconclusive"].includes(input.relation)) ||
       typeof input.signature !== "string" || !/^[A-Za-z0-9_-]{86}$/.test(input.signature) ||
       !timestamp(input.observedAt)) return quarantine("malformed_observation");
   if (input.rootDigest !== expected.rootDigest || input.investigationDigest !== expected.investigationDigest ||
@@ -71,13 +71,15 @@ export function qualifyObservation(input:unknown, artifact:Uint8Array, authority
     return quarantine("source_authority_invalid");
   const observation = input as unknown as Observation;
   const {signature,...unsigned} = observation;
+  let signerFingerprint:string;
   try {
     const publicKey = createPublicKey(source.publicKeyPem);
     if (publicKey.asymmetricKeyType !== "ed25519" ||
         !verify(null,signingMessage(unsigned),publicKey,Buffer.from(signature,"base64url"))) return quarantine("signature_invalid");
+    signerFingerprint = createHash("sha256").update(publicKey.export({type:"spki",format:"der"})).digest("hex");
   } catch { return quarantine("signature_invalid"); }
   return {status:"attributed",observation:{...observation},digest:historicalDigest(unsigned),
-    independenceGroup:source.independenceGroup,truth:"not_established"};
+    independenceGroup:source.independenceGroup,truth:"not_established",signerFingerprint};
 }
 
 export type EvidenceAssessment = {
@@ -90,20 +92,26 @@ export type EvidenceAssessment = {
 };
 /** Multiple reports from a common group or copies of the same artifact cannot
  * manufacture independent corroboration. Even corroboration requires review. */
-export function assessEvidence(results:readonly Qualification[]):EvidenceAssessment {
-  const accepted = results.filter((r):r is Extract<Qualification,{status:"attributed"}>=>r.status==="attributed");
+export function assessEvidence(results:readonly Qualification[], target:{rootDigest:string;investigationDigest:string;beliefId:string;predictionId:string|null}):EvidenceAssessment {
+  const accepted = results.filter((r):r is Extract<Qualification,{status:"attributed"}>=>r.status==="attributed" &&
+    r.observation.rootDigest===target.rootDigest && r.observation.investigationDigest===target.investigationDigest &&
+    r.observation.beliefId===target.beliefId && r.observation.predictionId===target.predictionId);
   const supports = new Set<string>(), contradicts = new Set<string>();
   const digests = new Set<string>();
   const artifactGroups = new Map<string,Set<string>>();
+  const signerGroups = new Map<string,Set<string>>();
   for (const r of accepted) {
     const a = r.observation.artifactSha256;
     const groups = artifactGroups.get(a) ?? new Set<string>();
     groups.add(r.independenceGroup); artifactGroups.set(a,groups);
+    const signers = signerGroups.get(r.signerFingerprint) ?? new Set<string>();
+    signers.add(r.independenceGroup); signerGroups.set(r.signerFingerprint,signers);
   }
   for (const r of accepted) {
     digests.add(r.digest);
     // Shared artifact cannot support independence, even under separate keys.
-    if ((artifactGroups.get(r.observation.artifactSha256)?.size ?? 0) > 1) continue;
+    if ((artifactGroups.get(r.observation.artifactSha256)?.size ?? 0) > 1 ||
+        (signerGroups.get(r.signerFingerprint)?.size ?? 0) > 1) continue;
     if (r.observation.relation === "supports") supports.add(r.independenceGroup);
     if (r.observation.relation === "contradicts") contradicts.add(r.independenceGroup);
   }
