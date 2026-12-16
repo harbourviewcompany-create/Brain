@@ -25,21 +25,27 @@ export function Atlas() {
   const [signedOut, setSignedOut] = useState(false);
   useEffect(() => {
     let disposed = false;
+    let epoch = 0;
+    let suspended = false;
+    let resumeRequested = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let controller: AbortController | undefined;
     async function poll() {
-      if (disposed || signedOut || document.hidden || controller) return;
+      if (disposed || signedOut || suspended || document.hidden || controller) return;
+      const readEpoch=epoch;
       const active = new AbortController();
       controller = active;
       const deadline = setTimeout(() => active.abort(), 10000);
       setReads(prev => ({ ...prev, [source]: { value: prev[source]?.value ?? null, error: null, loading: true, comparison: prev[source]?.comparison, recorder: prev[source]?.recorder } }));
       try {
         const response = await fetch("/api/atlas/" + source, { cache: "no-store", signal: active.signal, credentials: "same-origin" });
-        if (disposed || document.hidden || active.signal.aborted) return;
+        if (disposed || suspended || document.hidden || readEpoch!==epoch) return;
+        if(active.signal.aborted) throw Error("Read timed out.");
         if (response.status === 401 || response.status === 403) { setSignedOut(true); setReads({}); return; }
         if (!response.ok) throw Error(response.status === 503 ? "Verified read authority or operator configuration unavailable." : "Observation unavailable or rejected.");
         const value = validateObservation(source, await response.json());
-        if (!disposed && !document.hidden && !active.signal.aborted) {
+        if (!disposed && !suspended && !document.hidden && readEpoch===epoch) {
+          if(active.signal.aborted) throw Error("Read timed out.");
           setNow(Date.now());
           setReads(prev => {
             const previous=prev[source];
@@ -49,21 +55,21 @@ export function Atlas() {
           });
         }
       } catch (error) {
-        if (!disposed && !document.hidden) { setNow(Date.now()); setReads(prev => ({ ...prev, [source]: { value: prev[source]?.value ?? null, error: active.signal.aborted ? "Read timed out." : error instanceof Error ? error.message : "Read failed.", loading: false, comparison: prev[source]?.comparison } })); }
+        if (!disposed && !suspended && !document.hidden && readEpoch===epoch) {
+          setNow(Date.now());
+          setReads(prev=>{const previous=prev[source];return {...prev,[source]:{value:previous?.value ?? null,error:active.signal.aborted ? "Read timed out." : error instanceof Error ? error.message : "Read failed.",loading:false,comparison:previous?.comparison,recorder:previous?.recorder ? interruptFlightRecorder(previous.recorder) : undefined}};});
+        }
       } finally {
         clearTimeout(deadline);
         controller = undefined;
-        if (!disposed) timer = setTimeout(poll, 15000);
+        if (!disposed && !suspended && !document.hidden) { timer=setTimeout(poll,resumeRequested ? 0 : 15000); resumeRequested=false; }
       }
     }
-    function visible() {
-      if (timer) clearTimeout(timer);
-      if (document.hidden) { controller?.abort(); setReads({}); }
-      else { setNow(Date.now()); void poll(); }
-    }
+    const clearSession = () => { epoch++; suspended=true; resumeRequested=false; if(timer) clearTimeout(timer); controller?.abort(); setReads({}); };
+    const resume = () => { if(disposed || signedOut || document.hidden) return; suspended=false; setNow(Date.now()); if(controller) resumeRequested=true; else void poll(); };
+    function visible() { if(document.hidden) clearSession(); else resume(); }
     if (!signedOut) void poll();
-    const clearSession = () => { if(timer) clearTimeout(timer); controller?.abort(); setReads({}); };
-    const restoreSession = (event: PageTransitionEvent) => { if(event.persisted && !signedOut) void poll(); };
+    const restoreSession = (event: PageTransitionEvent) => { if(event.persisted) resume(); };
     document.addEventListener("visibilitychange", visible);
     window.addEventListener("pagehide",clearSession);
     window.addEventListener("pageshow",restoreSession);
