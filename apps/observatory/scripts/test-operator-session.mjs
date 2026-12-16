@@ -42,6 +42,8 @@ const {
   OPERATOR_COOKIE,
   SESSION_TTL_SECONDS,
   accessKeyMatches,
+  historicalOperatorRequired,
+  operatorCookieFromHeader,
   issueSession,
   operatorSessionConfig,
   verifySession,
@@ -95,6 +97,12 @@ assert.equal(await verifySession(config, extended, now), false, "expiry is cover
 const other = await issueSession({ accessKey: "k", sessionSecret: "different-secret" }, now);
 assert.equal(await verifySession(config, other.value, now), false, "sessions must not be portable across secrets");
 
+assert.equal(historicalOperatorRequired({VERCEL:"1",BRAIN_RUNTIME_MODE:"sovereign"}),true);
+assert.equal(historicalOperatorRequired({BRAIN_SOVEREIGN_MEMORY_SOURCE:"blob"}),true);
+assert.equal(historicalOperatorRequired({NODE_ENV:"production",OBSERVATORY_ISOLATED_TEST:"1"}),false);
+assert.equal(operatorCookieFromHeader("other=1; brain_operator=token"),"token");
+assert.equal(operatorCookieFromHeader("brain_operator=a; brain_operator=b"),undefined);
+assert.equal(operatorCookieFromHeader("brain_operator_fake=a"),undefined);
 assert.equal(OPERATOR_COOKIE, "brain_operator");
 
 console.log("Operator session verification: PASS");
