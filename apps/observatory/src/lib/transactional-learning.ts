@@ -17,7 +17,7 @@ export type LearningReview={schema:"brain-learning-review-v1";rootDigest:string;
   evidenceDigest:string;previousDigest:string;direction:"supports"|"contradicts";reviewedAt:string;reviewerKeyId:string;signature:string};
 export type ReviewAuthority={keyId:string;publicKeyPem:string;validFrom:string;validUntil:string;revoked:boolean};
 export type LearningEvent={schema:"brain-learning-event-v1";sequence:number;rootDigest:string;investigationDigest:string;
-  beliefId:string;previousDigest:string;evidenceDigest:string;observationDigests:string[];review:LearningReview;
+  beliefId:string;previousDigest:string;evidenceDigest:string;observationDigests:string[];artifactDigests:string[];review:LearningReview;
   confidenceBefore:number;confidenceAfter:number;digest:string};
 export type LearningJournal={schema:"brain-learning-journal-v1";rootDigest:string;events:LearningEvent[]};
 export type LearningInput={review:LearningReview;captures:readonly ObservationCapture[]};
@@ -58,6 +58,9 @@ export function appendLearning(root:SnapshotPayload,rootDigest:string,continuati
   for(const authority of sources){
     if(createPublicKey(authority.publicKeyPem).export({type:"spki",format:"der"}).equals(keyDer))throw Error("reviewer_source_not_independent");
   }
+  const artifactDigests=[...new Set(evaluation.results.flatMap(r=>r.status==="attributed"?[r.observation.artifactSha256]:[]))].sort();
+  const usedArtifacts=new Set(journal.events.flatMap(e=>e.artifactDigests));
+  if(artifactDigests.some(d=>usedArtifacts.has(d)))throw Error("learning_artifact_already_used");
   const used=new Set(journal.events.flatMap(e=>e.observationDigests));
   if(assessment.evidenceDigests.some(d=>used.has(d)))throw Error("learning_evidence_already_used");
   const belief=root.beliefs.find(b=>object(b)&&b.id===review.beliefId);
@@ -65,10 +68,10 @@ export function appendLearning(root:SnapshotPayload,rootDigest:string,continuati
   const confidenceBefore=[...journal.events].reverse().find(e=>e.beliefId===review.beliefId)?.confidenceAfter??belief.confidence;
   // Conservative, fixed policy: reviewer attests direction, not a probability.
   // This is a bounded heuristic update, NOT statistically calibrated learning.
-  const confidenceAfter=Math.round(Math.min(0.99,Math.max(0.01,confidenceBefore+(review.direction==="supports"?0.02:-0.02)))*1000000)/1000000;
+  const confidenceAfter=Math.round(Math.min(1,Math.max(0,confidenceBefore+(review.direction==="supports"?0.02:-0.02)))*1000000)/1000000;
   if((review.direction==="supports"&&confidenceAfter<=confidenceBefore)||(review.direction==="contradicts"&&confidenceAfter>=confidenceBefore))throw Error("learning_no_directional_change");
   const event={schema:"brain-learning-event-v1" as const,sequence:journal.events.length+1,rootDigest,investigationDigest:review.investigationDigest,
-    beliefId:review.beliefId,previousDigest:previous,evidenceDigest:review.evidenceDigest,observationDigests:assessment.evidenceDigests,
+    beliefId:review.beliefId,previousDigest:previous,evidenceDigest:review.evidenceDigest,observationDigests:assessment.evidenceDigests,artifactDigests,
     review:{...review},confidenceBefore,confidenceAfter};
   return {...event,digest:historicalDigest(event)};
 }
