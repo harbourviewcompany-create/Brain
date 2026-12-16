@@ -263,7 +263,7 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
 }
 
 {
-  const { historicalSelection, isolatedKernelAllowed, historicalDigest, verifiedHistoricalPayload, historicalHydrator } = await loadProduction("src/lib/historical-memory.ts");
+  const { historicalSelection, isolatedKernelAllowed, historicalDigest, verifiedHistoricalPayload, historicalHydrator, historicalCheckpointPath, verifyCheckpointBytes } = await loadProduction("src/lib/historical-memory.ts");
   const fixture = { version:"v",ticks:0,processed:0,identityDigest:"original",phase:"wake",focus:null,goals:[],goalLock:null,lastDelta:"original",lastCycle:null,selfPhase:"observing",sleepPressure:0,stress:0,wm:[],beliefs:[{id:"historic",statement:"original",confidence:0.5,state:"established"}],evidence:[],predictions:[],outcomes:[],signals:[],contradictions:[],curiosity:[],learning:[],edges:[] };
   const hash = historicalDigest(fixture);
   const selection = historicalSelection({BRAIN_SOVEREIGN_MEMORY_SOURCE:"blob",BRAIN_SOVEREIGN_MEMORY_SHA256:hash});
@@ -272,6 +272,17 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
   assert(verifiedHistoricalPayload({...fixture,focus:"altered"},selection) === null, "altered snapshot blocked");
   assert(verifiedHistoricalPayload({...fixture,beliefs:[...fixture.beliefs,...fixture.beliefs]},selection) === null, "duplicate records blocked");
   assert(historicalSelection({BRAIN_SOVEREIGN_MEMORY_SOURCE:"blob"}) === null, "unanchored historical memory blocked");
+  const bytes = new TextEncoder().encode(JSON.stringify(fixture));
+  const { createHash } = await import("node:crypto");
+  const rawSha256 = createHash("sha256").update(bytes).digest("hex");
+  const checkpoint = historicalSelection({ BRAIN_SOVEREIGN_MEMORY_SOURCE:"blob", BRAIN_SOVEREIGN_MEMORY_SHA256:hash, BRAIN_SOVEREIGN_MEMORY_RAW_SHA256:rawSha256 });
+  assert(historicalCheckpointPath(checkpoint) === "sovereign/recovery-checkpoints/sha256-"+rawSha256+".json", "checkpoint path derived from digest only");
+  assert(verifyCheckpointBytes(bytes,checkpoint)?.identityDigest === fixture.identityDigest, "exact checkpoint bytes restore identity");
+  assert(verifyCheckpointBytes(new TextEncoder().encode(JSON.stringify(fixture,null,2)),checkpoint) === null, "byte-level mutation rejected even if canonical content unchanged");
+  assert(verifyCheckpointBytes(bytes,{...checkpoint,sha256:"0".repeat(64)}) === null, "canonical digest mismatch rejected");
+  assert(historicalCheckpointPath(selection) === null, "legacy live object is not a checkpoint");
+  assert(historicalSelection({BRAIN_SOVEREIGN_MEMORY_SOURCE:"blob",BRAIN_SOVEREIGN_MEMORY_SHA256:hash,BRAIN_SOVEREIGN_MEMORY_RAW_SHA256:"../../live"})===null, "untrusted path rejected");
+
   assert(!isolatedKernelAllowed({VERCEL:"1",OBSERVATORY_ISOLATED_TEST:"1"}), "hosted seed exception forbidden");
   assert(!isolatedKernelAllowed({NODE_ENV:"production",OBSERVATORY_ISOLATED_TEST:"1",DATABASE_URL:"configured"}), "test kernel cannot touch remote persistence");
   assert(isolatedKernelAllowed({NODE_ENV:"production",OBSERVATORY_ISOLATED_TEST:"1"}), "isolated CI remains available");

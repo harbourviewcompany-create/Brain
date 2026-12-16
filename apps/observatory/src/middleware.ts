@@ -2,7 +2,8 @@ import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 
 import {
-  OPERATOR_COOKIE,
+  historicalOperatorRequired,
+  operatorCookieFromHeader,
   operatorSessionConfig,
   verifySession,
 } from "@/lib/operator-session";
@@ -53,11 +54,12 @@ export async function middleware(request: NextRequest) {
 
   const config = operatorSessionConfig();
   if (!config) {
-    // Open by default when operator secrets are not configured.
+    if (historicalOperatorRequired()) return unauthorized(request, "operator_auth_not_configured", 503);
+    // Preserve the legacy unconfigured diagnostic UI without exposing historical memory.
     return NextResponse.next();
   }
 
-  const cookie = request.cookies.get(OPERATOR_COOKIE)?.value;
+  const cookie = operatorCookieFromHeader(request.headers.get("cookie"));
   if (!(await verifySession(config, cookie))) {
     return unauthorized(request, "operator_session_required", 401);
   }

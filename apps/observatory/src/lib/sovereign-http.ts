@@ -96,7 +96,7 @@ export async function handleSovereign(pathSegments: string[], method: string, bo
   const head = pathSegments[0] || "";
   const sub = pathSegments[1] || "";
   const isolated = isolatedKernelAllowed(process.env);
-  const hdr = { "cache-control": "no-store" };
+  const hdr = { "cache-control": "no-store", "x-brain-observation-kind": isolated ? "isolated-fixture" : "historical-checkpoint" };
   if (!isolated) {
     if (method !== "GET" && method !== "HEAD") return Response.json({ detail: "historical_memory_write_hold" }, { status: 503, headers: hdr });
     if (!(await restoreHistorical())) return Response.json({ detail: "historical_memory_unverified", hint: "An independently verified original snapshot and explicit source are required." }, { status: 503, headers: hdr });
@@ -106,8 +106,8 @@ export async function handleSovereign(pathSegments: string[], method: string, bo
     else if (method === "GET" && (head === "health" || head === "ready" || head === "runner" || head === "organism")) think(1);
   }
   const s = store();
-  if (head === "health" || head === "ready") return Response.json(health(), { headers: hdr });
-  if (head === "runner") return Response.json({ ticks: s.ticks, total_processed: s.processed, working_memory_size: s.wm.length, inbox: { pending: 0, processing: 0, total: s.signals.length }, circadian_phase: s.phase, is_awake: s.phase !== "rest", status: "running" }, { headers: hdr });
+  if (head === "health" || head === "ready") return Response.json(isolated ? health() : { ...health(), status: "historical_read_only", database: persistenceStatus().ready ? "connected" : "unavailable", historical_read_only: true, continuous_daemon: false }, { headers: hdr });
+  if (head === "runner") return Response.json({ ticks: s.ticks, total_processed: s.processed, working_memory_size: s.wm.length, inbox: { pending: 0, processing: 0, total: s.signals.length }, circadian_phase: s.phase, is_awake: isolated && s.phase !== "rest", status: isolated ? "running" : "historical_read_only", historical_read_only: !isolated }, { headers: hdr });
   if (head === "beliefs" && method === "GET") return Response.json(items(listBeliefs()), { headers: hdr });
   if ((head === "tick" || (head === "runner" && sub === "tick")) && method === "POST") {
     let n = 3;
@@ -152,7 +152,7 @@ export async function handleSovereign(pathSegments: string[], method: string, bo
       curiosity_queue: s.curiosity.filter((c) => c.status === "open").map((c) => c.title),
     }, { headers: hdr });
   }
-  if (head === "working-memory") return Response.json({ size: s.wm.length, capacity: 9, items: s.wm, observed_at: now(), cycle_id: String(s.ticks), evicted_count: 0 }, { headers: hdr });
+  if (head === "working-memory") return Response.json({ size: s.wm.length, capacity: 9, items: s.wm, observed_at: isolated ? now() : null, cycle_id: String(s.ticks), evicted_count: isolated ? 0 : null }, { headers: hdr });
   if (head === "curiosity") return Response.json(items(s.curiosity.map((c) => ({ id: c.id, title: c.title, status: c.status, priority: c.priority, linked_object_id: c.linked_belief, linked_object_type: c.linked_belief ? "belief" : undefined, created_at: now(), suggested_action: "Attend and form a testable thesis" }))), { headers: hdr });
   if (head === "predictions") return Response.json(items([...s.predictions.values()]), { headers: hdr });
   if (head === "signals" && method === "GET") return Response.json(items(s.signals), { headers: hdr });
