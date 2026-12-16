@@ -42,3 +42,21 @@ Versioned observations include endpoint, receipt timestamp, bounded scalar recor
 | 20-08 | Production replacement | HOLD pending certification and separate authorization |
 
 Acceptance: exact-head contract, lint/type/build and existing suites; independent Atlas browser suite; reject unconfigured and expired operator access; malformed or absent data is explicit; no data writes, secrets in browser, or production calls during isolated tests. Physical iPhone Safari and historical continuity remain mandatory. No legacy test changes may be counted as a pass for Atlas. Rollback: reject branch; no production changes have occurred.
+
+
+## WP20-02A — runtime authority and archived observation adapter
+
+Audited source at 882fe172: apps/observatory/src/lib/sovereign-http.ts, sovereign-persist.ts, historical-memory.ts; apps/api/main.py, cockpit_read_routes.py, tools/live_cockpit_routes.py. Canonical cockpit GET endpoints are not interchangeable with the sovereign runtime: isolated sovereign health/runner reads can advance cognition; legacy persistence initialization can execute DDL; historical restore hydrates the cognitive kernel; compatibility approvals return an empty list with no authoritative approval query. No Atlas read may invoke those paths merely to get display data.
+
+| Surface | Evidence in source | Atlas disposition |
+|---|---|---|
+| Health / runner | API reports runtime/projection state; legacy sovereign isolated GET may tick | Upstream only after explicit read certification; archived counters are not live |
+| Signals / events / outcomes | Cockpit uses bounded ledger event reads | Eligible for later reviewed upstream access; archive reads only stored collections |
+| Beliefs / evidence / predictions | API uses store/projection, refresh semantics require store-level audit | Explicitly certified upstream only; archive preserves stored fields |
+| Curiosity | Canonical cockpit derives records from belief unknowns | Requires explicit endpoint semantics review; archive returns stored curiosity |
+| Sources | Derived identifiers and timestamps may be synthesized | Blocked |
+| Approvals | Empty compatibility placeholder | Blocked |
+
+New source selector requires explicit authority mode, no fallback, exact allowed HTTPS upstream, source-specific certification configuration and a distinct observation credential. Configuration is not independent proof of backend read-only enforcement. The private archive adapter uses the existing fixed pathname sovereign/snapshot-live.json and authenticated SDK get, limits input to 8 MiB, validates the canonical SHA-256 using the existing historical-memory verifier, and requires independently anchored Brain identity. It never calls the legacy hydrate, seed, tick, persistence initialization or write paths. The Blob provider token itself has read/write capability; this code is GET-only but provider-level least privilege remains a release gate. No token or anchor was set, no Blob was retrieved, and no production configuration was modified. Stored learning-event and signal arrays may be bounded historical windows, not the complete ledger. Missing archived health, sources and approvals are explicitly blocked. Browser output distinguishes snapshot from live upstream and labels the digest and absence of liveness proof. No archived data is represented as current execution.
+
+Regression coverage: exact mode/source, URL mismatch, missing/duplicate credential, missing source certification, archive digest and identity mismatch, unsupported collections, origin validation. The independent browser fixture includes explicit provenance; fixtures are not runtime evidence. WP20-02A is an implemented candidate, not certified source ownership. WP20-02B remains HOLD until authentic archive bytes and independent digest/identity evidence are recovered or an independently verified read-only runtime identity is established. Provider access, complete repository/store audit, event cursor and historical equivalence remain open. No production changes or source substitutions.
