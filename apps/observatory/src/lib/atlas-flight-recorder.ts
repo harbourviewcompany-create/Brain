@@ -15,6 +15,7 @@ export type FlightRecorder = {
 export function emptyFlightRecorder(): FlightRecorder {
   return {context:null,lastReceipt:null,segment:0,events:[],receipts:[],previousIds:[],continuity:"initial",discarded:0,conflicts:0};
 }
+const encoder = new TextEncoder();
 const contextOf = (value: Observation) => value.origin === "historical-snapshot"
   ? "archive:" + value.snapshotSha256 : "upstream:identity-unverified";
 function identical(a: AtlasRow,b: AtlasRow): boolean {
@@ -31,8 +32,13 @@ export function recordFlightWindow(prior: FlightRecorder, value: Observation): F
   if (value.source !== "events") return prior;
   const context = contextOf(value);
   const changedContext = prior.context !== null && prior.context !== context;
-  const state = changedContext ? emptyFlightRecorder() : prior;
   const at = value.receivedAt;
+  // Reject backwards receipts even across a reported authority transition.
+  if (prior.lastReceipt !== null && Date.parse(at) < Date.parse(prior.lastReceipt)) {
+    return {...prior,continuity:"conflict",previousIds:[],conflicts:prior.conflicts+1,
+      receipts:receipt(prior,{at,continuity:"conflict",count:value.records.length,overlap:0})};
+  }
+  const state = changedContext ? emptyFlightRecorder() : prior;
   const existing = new Map(state.events.map(item=>[item.row.id,item]));
   const previous = new Set(state.previousIds);
   const overlap = value.records.filter(row=>previous.has(row.id)).length;
@@ -40,8 +46,7 @@ export function recordFlightWindow(prior: FlightRecorder, value: Observation): F
     const old=existing.get(row.id);
     return old !== undefined && !identical(old.row,row);
   }).length;
-  const reversed = state.lastReceipt !== null && Date.parse(at) < Date.parse(state.lastReceipt);
-  if (conflicting || reversed) {
+  if (conflicting) {
     return {...state,continuity:"conflict",previousIds:[],conflicts:state.conflicts+Math.max(1,conflicting),
       receipts:receipt(state,{at,continuity:"conflict",count:value.records.length,overlap})};
   }
@@ -54,9 +59,9 @@ export function recordFlightWindow(prior: FlightRecorder, value: Observation): F
   }
   const ordered=[...existing.values()].sort((a,b)=>Date.parse(String(b.row.fields.occurred_at))-Date.parse(String(a.row.fields.occurred_at)) || (a.row.id < b.row.id ? -1 : a.row.id > b.row.id ? 1 : 0));
   const retained: RecordedEvent[]=[];
-  let bytes=0;
+  let bytes=2; // JSON array delimiters
   for (const item of ordered) {
-    const size=new TextEncoder().encode(JSON.stringify(item)).byteLength;
+    const size=encoder.encode(JSON.stringify(item)).byteLength + (retained.length ? 1 : 0);
     if(retained.length >= MAX_RECORDED_EVENTS || bytes+size > MAX_RECORDER_BYTES) break;
     retained.push(item);bytes+=size;
   }
