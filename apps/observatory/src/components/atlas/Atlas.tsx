@@ -32,6 +32,7 @@ export function Atlas() {
     let controller: AbortController | undefined;
     async function poll() {
       if (disposed || signedOut || suspended || document.hidden || controller) return;
+      if (timer) { clearTimeout(timer); timer=undefined; }
       const readEpoch=epoch;
       const active = new AbortController();
       controller = active;
@@ -41,7 +42,7 @@ export function Atlas() {
         const response = await fetch("/api/atlas/" + source, { cache: "no-store", signal: active.signal, credentials: "same-origin" });
         if (disposed || suspended || document.hidden || readEpoch!==epoch) return;
         if(active.signal.aborted) throw Error("Read timed out.");
-        if (response.status === 401 || response.status === 403) { setSignedOut(true); setReads({}); return; }
+        if (response.status === 401 || response.status === 403) { suspended=true; epoch++; setSignedOut(true); setReads({}); return; }
         if (!response.ok) throw Error(response.status === 503 ? "Verified read authority or operator configuration unavailable." : "Observation unavailable or rejected.");
         const value = validateObservation(source, await response.json());
         if (!disposed && !suspended && !document.hidden && readEpoch===epoch) {
@@ -78,7 +79,11 @@ export function Atlas() {
   const current = reads[source];
   const value = signedOut ? null : current?.value;
   const rows = (value ? chronologicalRows(value) : []).filter(row => !query.trim() || [row.id, ...Object.values(row.fields)].join(" ").toLowerCase().includes(query.trim().toLowerCase()));
-  const chooseSection = (index: number) => { setSection(index); setSource(sections[index].sources[0]); setQuery(""); };
+  const chooseSource = (next: AtlasSource) => {
+    if(source==="events" && next!=="events") setReads(prev=>prev.events?.recorder ? {...prev,events:{...prev.events,recorder:interruptFlightRecorder(prev.events.recorder)}} : prev);
+    setSource(next); setQuery("");
+  };
+  const chooseSection = (index: number) => { setSection(index); chooseSource(sections[index].sources[0]); };
   return (
     <main className={styles.atlas}>
       <header className={styles.header}>
@@ -89,7 +94,7 @@ export function Atlas() {
       <section className={styles.panel} aria-labelledby="section-title">
         <p className={styles.kicker}>0{section + 1} / OBSERVATION</p>
         <h2 id="section-title">{sections[section].title}</h2><p>{sections[section].description}</p>
-        <div className={styles.sources} aria-label="Observation sources">{sections[section].sources.map(item => <button key={item} type="button" aria-pressed={source === item} onClick={() => { setSource(item); setQuery(""); }}>{ATLAS_SOURCES[item].label}</button>)}</div>
+        <div className={styles.sources} aria-label="Observation sources">{sections[section].sources.map(item => <button key={item} type="button" aria-pressed={source === item} onClick={() => chooseSource(item)}>{ATLAS_SOURCES[item].label}</button>)}</div>
         <div className={styles.toolbar}><label>Search received records<input type="search" value={query} maxLength={200} onChange={event => setQuery(event.target.value)} /></label><button type="button" disabled={signedOut || current?.loading} onClick={() => setRefresh(n => n + 1)}>Refresh</button></div>
         <div className={styles.status} role="status" aria-live="polite">
           {signedOut ? <><strong>Session expired</strong><a href="/login?next=%2Fatlas">Sign in again</a></> : <>
