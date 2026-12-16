@@ -41,6 +41,9 @@ await rename(emitted, loadable);
 const {
   OPERATOR_COOKIE,
   SESSION_TTL_SECONDS,
+  TRUSTED_SESSION_TTL_SECONDS,
+  DEVICE_LINK_ORIGIN,
+  deviceLinkMatches,
   accessKeyMatches,
   historicalOperatorRequired,
   operatorCookieFromHeader,
@@ -73,6 +76,26 @@ const now = 1_800_000_000;
 const session = await issueSession(config, now);
 assert.equal(session.maxAge, SESSION_TTL_SECONDS);
 assert.equal(await verifySession(config, session.value, now), true);
+
+// --- trusted device enrollment and signed link boundaries ---
+const { createHmac } = await import("node:crypto");
+const nonce = "abcdefghijklmnopqrstuv";
+const expiry = String(now + 120);
+const linkSignature = createHmac("sha256", config.sessionSecret)
+  .update(JSON.stringify(["device-link-v1", DEVICE_LINK_ORIGIN, expiry, nonce, config.accessKey]))
+  .digest("base64url");
+const link = [expiry, nonce, linkSignature].join(".");
+assert.equal(await deviceLinkMatches(config, link, DEVICE_LINK_ORIGIN, now), true);
+assert.equal(await deviceLinkMatches(config, link, DEVICE_LINK_ORIGIN, now + 120), false);
+assert.equal(await deviceLinkMatches(config, link, DEVICE_LINK_ORIGIN, now - 181), false);
+assert.equal(await deviceLinkMatches(config, link, "https://example.com", now), false);
+assert.equal(await deviceLinkMatches({...config, accessKey:"rotated"}, link, DEVICE_LINK_ORIGIN, now), false);
+assert.equal(await deviceLinkMatches(config, link + "x", DEVICE_LINK_ORIGIN, now), false);
+assert.equal(await deviceLinkMatches(config, session.value, DEVICE_LINK_ORIGIN, now), false);
+const trusted = await issueSession(config, now, true);
+assert.equal(trusted.maxAge, TRUSTED_SESSION_TTL_SECONDS);
+assert.equal(await verifySession(config, trusted.value, now + SESSION_TTL_SECONDS + 1), true);
+assert.equal(await verifySession(config, trusted.value, now + TRUSTED_SESSION_TTL_SECONDS), false);
 
 // --- expiry ---
 assert.equal(

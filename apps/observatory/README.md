@@ -64,3 +64,7 @@ npm run dev
 3. Configure `BRAIN_API_KEY` only when the server-only fallback path is intentionally required.
 4. Redeploy.
 5. Confirm the TopBar reports the API live and the browser continues to use `/api/brain`.
+
+## Passwordless trusted-browser access
+
+An authorized administrator can run `node scripts/create-device-link.mjs` with the existing production operator environment loaded in a private terminal. Open the resulting private link on the intended iPhone, then tap **Open Brain**. The five-minute bearer link is replayable until expiry, is scoped to the canonical production origin, and is removed from browser history by the login UI. Do not publish or log the link. The browser receives a 30-day HttpOnly signed session; the legacy access key remains a recovery path and CI compatibility mechanism. Sign out clears the browser cookie; rotating the session signing secret invalidates all existing sessions. This is trusted-browser enrollment, not hardware-bound passkey authentication. No provider or database changes are needed. Existing authorization guards remain in effect.
