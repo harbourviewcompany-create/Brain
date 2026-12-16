@@ -11,7 +11,7 @@
  */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { rename } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -105,4 +105,30 @@ assert.equal(operatorCookieFromHeader("brain_operator=a; brain_operator=b"),unde
 assert.equal(operatorCookieFromHeader("brain_operator_fake=a"),undefined);
 assert.equal(OPERATOR_COOKIE, "brain_operator");
 
+// Exercise the actual API boundary, substituting only the upstream transport.
+const { default: ts } = await import("typescript");
+const routeSource = readFileSync("src/app/api/brain/[...path]/route.ts", "utf8");
+const routeCompiled = ts.transpileModule(routeSource, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText
+  .replace('from "@/lib/operator-session"', 'from '+JSON.stringify(pathToFileURL(loadable).href))
+  .replace('import { proxyToBrain } from "@/lib/brain-upstream";', 'const proxyToBrain = async () => new Response("authorized transport", {status: 200});');
+const api = await import("data:text/javascript;base64," + Buffer.from(routeCompiled).toString("base64"));
+const previousEnv = Object.fromEntries(["VERCEL","BRAIN_RUNTIME_MODE","BRAIN_SOVEREIGN_MEMORY_SOURCE","OBSERVATORY_ACCESS_KEY","OBSERVATORY_SESSION_SECRET"].map(k=>[k,process.env[k]]));
+try {
+  process.env.VERCEL = "1";
+  process.env.BRAIN_RUNTIME_MODE = "sovereign";
+  process.env.BRAIN_SOVEREIGN_MEMORY_SOURCE = "blob";
+  delete process.env.OBSERVATORY_ACCESS_KEY;
+  delete process.env.OBSERVATORY_SESSION_SECRET;
+  const req = (cookie) => new Request("https://brain.example/api/brain/beliefs", {headers: cookie ? {cookie} : {}});
+  const context = {params: Promise.resolve({path:["beliefs"]})};
+  assert.equal((await api.GET(req(),context)).status,503,"unconfigured historical API denies data");
+  process.env.OBSERVATORY_ACCESS_KEY = config.accessKey;
+  process.env.OBSERVATORY_SESSION_SECRET = config.sessionSecret;
+  assert.equal((await api.GET(req(),context)).status,401,"anonymous historical API denies data");
+  const valid = (await issueSession(config)).value;
+  assert.equal((await api.GET(req("brain_operator="+valid+"; brain_operator="+valid),context)).status,401,"duplicate cookie rejected at actual API boundary");
+  assert.equal((await api.GET(req("brain_operator="+valid),context)).status,200,"authenticated operator reaches read transport");
+} finally {
+  for (const [key,value] of Object.entries(previousEnv)) { if (value===undefined) delete process.env[key]; else process.env[key]=value; }
+}
 console.log("Operator session verification: PASS");
