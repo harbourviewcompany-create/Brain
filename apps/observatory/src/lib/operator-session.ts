@@ -15,6 +15,9 @@ export const OPERATOR_COOKIE = "brain_operator";
 
 /** Sessions are deliberately short. Re-entering the access key is cheap. */
 export const SESSION_TTL_SECONDS = 60 * 60 * 12;
+export const TRUSTED_SESSION_TTL_SECONDS = 60 * 60 * 24 * 30;
+export const DEVICE_LINK_TTL_SECONDS = 300;
+export const DEVICE_LINK_ORIGIN = "https://brain-seven-puce.vercel.app";
 
 const SESSION_VERSION = "v1";
 const encoder = new TextEncoder();
@@ -78,15 +81,36 @@ export async function accessKeyMatches(config: SessionConfig, submitted: string)
   return timingSafeEqual(expected, candidate);
 }
 
-/** Mint a cookie value that expires `SESSION_TTL_SECONDS` from `nowSeconds`. */
+/** Verify a short-lived administrator-issued device link. It is a bearer
+ * credential, replayable until expiry; the fragment must never be logged.
+ * Domain separation prevents use of a session cookie as a device link. */
+export async function deviceLinkMatches(
+  config: SessionConfig,
+  token: string,
+  origin: string,
+  nowSeconds = Math.floor(Date.now() / 1000)
+): Promise<boolean> {
+  if (origin !== DEVICE_LINK_ORIGIN) return false;
+  const match = /^(\d{1,12})\.([A-Za-z0-9_-]{22})\.([A-Za-z0-9_-]{43})$/.exec(token);
+  if (!match) return false;
+  const [, rawExpiry, nonce, signature] = match;
+  const expiry = Number(rawExpiry);
+  if (!Number.isSafeInteger(expiry) || expiry <= nowSeconds || expiry > nowSeconds + DEVICE_LINK_TTL_SECONDS) return false;
+  const expected = await sign(config.sessionSecret, JSON.stringify(["device-link-v1", origin, rawExpiry, nonce, config.accessKey]));
+  return timingSafeEqual(expected, signature);
+}
+
+/** Mint a signed session; a verified device link can enroll a trusted browser. */
 export async function issueSession(
   config: SessionConfig,
-  nowSeconds: number = Math.floor(Date.now() / 1000)
+  nowSeconds: number = Math.floor(Date.now() / 1000),
+  trustedDevice = false
 ): Promise<{ value: string; maxAge: number }> {
-  const expiresAt = nowSeconds + SESSION_TTL_SECONDS;
+  const maxAge = trustedDevice ? TRUSTED_SESSION_TTL_SECONDS : SESSION_TTL_SECONDS;
+  const expiresAt = nowSeconds + maxAge;
   const payload = `${SESSION_VERSION}:${expiresAt}`;
   const signature = await sign(config.sessionSecret, payload);
-  return { value: `${expiresAt}.${signature}`, maxAge: SESSION_TTL_SECONDS };
+  return { value: `${expiresAt}.${signature}`, maxAge };
 }
 
 /** Historical memory must never be served through the optional legacy gate. */
