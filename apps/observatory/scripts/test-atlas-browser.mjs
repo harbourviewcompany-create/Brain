@@ -74,7 +74,32 @@ for (const engine of [chromium, webkit]) {
     await page.getByRole("button",{name:"Knowledge",exact:true}).click();
     await page.getByRole("button",{name:"Chronicle",exact:true}).click();
     await recorder.getByText("Continuity unproven — no shared IDs",{exact:true}).waitFor();
-    eventStatus=403;
+    // Exercise lifecycle invalidation with an outstanding, deliberately delayed read.
+    await page.unroute("**/api/atlas/events");
+    let startRead;
+    const readStarted=new Promise(resolve=>{startRead=resolve;});
+    let releaseRead;
+    const holdRead=new Promise(resolve=>{releaseRead=resolve;});
+    let delayed=true;
+    await page.route("**/api/atlas/events",async route=>{
+      if(delayed){delayed=false;startRead();await holdRead;try{await route.fulfill({json:{
+        origin:"upstream",version:1,source:"events",endpoint:"learning-events",receivedAt:new Date().toISOString(),
+        records:[event("late-private-event")],totalInResponse:1,truncated:false,nextCursorPresent:false
+      }});}catch{/* aborted request */}return;}
+      await route.fulfill({json:{origin:"upstream",version:1,source:"events",endpoint:"learning-events",receivedAt:new Date().toISOString(),
+        records:[event("resumed-event")],totalInResponse:1,truncated:false,nextCursorPresent:false}});
+    });
+    await page.getByRole("button",{name:"Refresh",exact:true}).click();
+    await readStarted;
+    await page.evaluate(()=>window.dispatchEvent(new PageTransitionEvent("pagehide",{persisted:true})));
+    await recorder.waitFor({state:"detached"});
+    releaseRead();
+    await page.evaluate(()=>window.dispatchEvent(new PageTransitionEvent("pageshow",{persisted:true})));
+    await recorder.getByText("First observed window",{exact:true}).waitFor();
+    await recorder.getByText("1 retained observed events",{exact:false}).waitFor();
+    assert.equal(await page.getByText("late-private-event",{exact:true}).count(),0);
+    await page.unroute("**/api/atlas/events");
+    await page.route("**/api/atlas/events",route=>route.fulfill({status:403,json:{detail:"isolated_forbidden"}}));
     await page.getByRole("button",{name:"Refresh",exact:true}).click();
     await page.getByText("Session expired").waitFor();
     assert.equal(await recorder.count(),0);
