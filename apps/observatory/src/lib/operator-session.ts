@@ -96,8 +96,15 @@ export async function deviceLinkMatches(
   const [, rawExpiry, nonce, signature] = match;
   const expiry = Number(rawExpiry);
   if (!Number.isSafeInteger(expiry) || expiry <= nowSeconds || expiry > nowSeconds + DEVICE_LINK_TTL_SECONDS) return false;
-  const expected = await sign(config.sessionSecret, JSON.stringify(["device-link-v1", origin, rawExpiry, nonce, config.accessKey]));
-  return timingSafeEqual(expected, signature);
+  const payload = JSON.stringify(["device-link-v1", origin, rawExpiry, nonce, config.accessKey]);
+  const expected = await sign(config.sessionSecret, payload);
+  if (timingSafeEqual(expected, signature)) return true;
+  // Existing high-entropy operator credentials can authorize enrollment without
+  // exporting the independently protected session signing secret. Never enable
+  // this path for short or human-chosen credentials.
+  if (!/^[A-Za-z0-9_-]{43,}$/.test(config.accessKey)) return false;
+  const provisioned = await sign(config.accessKey, JSON.stringify(["device-link-operator-v2", origin, rawExpiry, nonce]));
+  return timingSafeEqual(provisioned, signature);
 }
 
 /** Mint a signed session; a verified device link can enroll a trusted browser. */

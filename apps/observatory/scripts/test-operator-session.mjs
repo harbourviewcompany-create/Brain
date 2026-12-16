@@ -92,6 +92,18 @@ assert.equal(await deviceLinkMatches(config, link, "https://example.com", now), 
 assert.equal(await deviceLinkMatches({...config, accessKey:"rotated"}, link, DEVICE_LINK_ORIGIN, now), false);
 assert.equal(await deviceLinkMatches(config, link + "x", DEVICE_LINK_ORIGIN, now), false);
 assert.equal(await deviceLinkMatches(config, session.value, DEVICE_LINK_ORIGIN, now), false);
+const operator = {...config, accessKey: "test-only-abcdefghijklmnopqrstuvwxyz0123456789"};
+const operatorLink = [expiry, nonce, createHmac("sha256", operator.accessKey)
+  .update(JSON.stringify(["device-link-operator-v2", DEVICE_LINK_ORIGIN, expiry, nonce]))
+  .digest("base64url")].join(".");
+assert.equal(await deviceLinkMatches(operator, operatorLink, DEVICE_LINK_ORIGIN, now), true);
+assert.equal(await deviceLinkMatches(operator, operatorLink, DEVICE_LINK_ORIGIN, now + 120), false);
+assert.equal(await deviceLinkMatches({...operator, accessKey: "different-abcdefghijklmnopqrstuvwxyz0123456789"}, operatorLink, DEVICE_LINK_ORIGIN, now), false);
+assert.equal(await deviceLinkMatches(operator, operatorLink, "https://example.com", now), false);
+const weakLink = [expiry, nonce, createHmac("sha256", config.accessKey)
+  .update(JSON.stringify(["device-link-operator-v2", DEVICE_LINK_ORIGIN, expiry, nonce]))
+  .digest("base64url")].join(".");
+assert.equal(await deviceLinkMatches(config, weakLink, DEVICE_LINK_ORIGIN, now), false);
 const trusted = await issueSession(config, now, true);
 assert.equal(trusted.maxAge, TRUSTED_SESSION_TTL_SECONDS);
 assert.equal(await verifySession(config, trusted.value, now + SESSION_TTL_SECONDS + 1), true);
