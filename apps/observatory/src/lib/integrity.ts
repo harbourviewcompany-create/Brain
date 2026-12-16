@@ -492,7 +492,16 @@ export function unsafeProjectionIssues(source: ObservationSource, raw: unknown):
     for (const field of requiredLabels[source] ?? []) {
       if (!str(obj[field])) issues.push(`${source}[${index}].${field}: required render label absent`);
     }
-    if (source === "runner" && obj.ticks != null && !num(obj.ticks)) issues.push("runner.ticks: unsafe value");
+    const numericFields: Partial<Record<ObservationSource, string[]>> = {
+      runner: ["ticks","total_processed","working_memory_size"],
+      workingMemory: ["size","capacity"],
+      selfState: ["memory_pressure","contradiction_load"],
+      beliefs: ["confidence"], evidence: ["reliability"], predictions: ["forecast_probability"],
+      edges: ["weight","confidence"],
+    };
+    for (const field of numericFields[source] ?? []) {
+      if (obj[field] != null && !num(obj[field])) issues.push(`${source}[${index}].${field}: unsafe nonnumeric value`);
+    }
     if (source === "health") {
       const heartbeat = recordValue(obj.heartbeat);
       if (heartbeat?.ticks != null && !num(heartbeat.ticks)) issues.push("health.heartbeat.ticks: unsafe value");

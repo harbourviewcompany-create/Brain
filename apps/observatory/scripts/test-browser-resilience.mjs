@@ -147,6 +147,22 @@ for (const [name, engine, viewport] of [
     assert.equal(entry.consoleErrors.length, 0, "browser console errors");
     entry.checks.push("real transport resumed, graph responsive, no uncaught errors or overflow");
     await page.screenshot({ path: `${evidenceDir}/${name}-recovered.png`, fullPage: true });
+    // Exercise a fresh navigation with inaccessible browser preferences, after
+    // the unmodified browser path has already met every existing assertion.
+    const restricted = await context.newPage();
+    const storageErrors = [];
+    restricted.on("pageerror", error => storageErrors.push(String(error)));
+    await restricted.addInitScript(() => {
+      Object.defineProperty(window, "localStorage", { configurable: true, get() { throw new DOMException("CI storage denied", "SecurityError"); } });
+    });
+    await restricted.goto(base, {waitUntil:"domcontentloaded"});
+    await restricted.waitForFunction(() => /CYCLES[1-9]/.test((document.querySelector('[aria-label="Live Brain status"]')?.textContent ?? "").replace(/\s/g,"")), undefined, {timeout:30000});
+    await restricted.getByLabel("Motion").selectOption("off");
+    assert.equal(await restricted.getByLabel("Motion").inputValue(), "off");
+    assert.equal(await restricted.locator("[data-observatory-failure]").count(),0);
+    assert.deepEqual(storageErrors,[], "unavailable optional browser storage must not crash application");
+    await restricted.close();
+    entry.checks.push("optional browser storage denied; render and motion preference remain usable");
     await context.close();
   } catch (error) {
     phase("failure");

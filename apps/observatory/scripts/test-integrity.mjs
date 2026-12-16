@@ -286,6 +286,19 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
   assert(!(await retry()) && await retry() && attempts===2, "failed recovery remains retryable without seeding");
 }
 
+{
+  const {readMotionPreference,writeMotionPreference}=await loadProduction("src/lib/motion-preference.ts");
+  const denied=()=>{throw new DOMException("storage denied","SecurityError");};
+  assert(readMotionPreference(denied)===null,"denied storage getter does not crash initial render");
+  assert(readMotionPreference(()=>({getItem(){throw new DOMException("denied","SecurityError");}}))===null,"denied preference read is optional");
+  assert(!writeMotionPreference(denied,"off"),"denied storage getter does not crash interaction");
+  assert(!writeMotionPreference(()=>({setItem(){throw new DOMException("quota","QuotaExceededError");}}),"off"),"quota error does not crash interaction");
+  assert(readMotionPreference(()=>({getItem:()=>"bogus"}))===null,"invalid preference ignored");
+  assert(readMotionPreference(()=>({getItem:()=>"reduced"}))==="reduced","valid saved preference retained");
+  let saved="";
+  assert(writeMotionPreference(()=>({setItem:(_key,value)=>{saved=value;}}),"off")&&saved==="off","preference can be saved normally");
+}
+
 const integritySrc = fs.readFileSync(path.join(root, "src/lib/integrity.ts"), "utf8");
 for (const token of [
   "normalizeIdArray",

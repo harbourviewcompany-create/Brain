@@ -58,6 +58,7 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 
 function numberOrNull(value: unknown): number | null {
   if (value === null || value === undefined || value === "") return null;
+  if (typeof value !== "number" && typeof value !== "string") return null;
   const n = typeof value === "number" ? value : Number(value);
   return Number.isFinite(n) ? n : null;
 }
@@ -149,7 +150,7 @@ function inboxActive(snapshot: ObservatorySnapshot): number {
   const inbox = snapshot.runner?.inbox;
   if (typeof inbox === "number") return inbox;
   if (inbox && typeof inbox === "object") {
-    return Number(inbox.pending ?? 0) + Number(inbox.processing ?? 0);
+    return (numberOrNull(inbox.pending) ?? 0) + (numberOrNull(inbox.processing) ?? 0);
   }
   return 0;
 }

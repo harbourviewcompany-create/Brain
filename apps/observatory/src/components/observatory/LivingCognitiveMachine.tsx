@@ -3,12 +3,12 @@
 import { FormEvent, useEffect, useMemo, useState, type CSSProperties } from "react";
 import { submitBrainCommand } from "@/lib/api";
 import { buildLivingBrainModel } from "@/lib/living-brain";
+import { readMotionPreference, writeMotionPreference, type MotionMode } from "@/lib/motion-preference";
 import type { BrainCommandMode } from "@/types/living-brain";
 import type { CognitiveScene, ObservatorySnapshot } from "@/types/observatory";
 import styles from "./LivingCognitiveMachine.module.css";
 
 type InspectLevel = "whole" | "region" | "pathway" | "node" | "evidence";
-type MotionMode = "auto" | "reduced" | "off";
 
 interface Props {
   snapshot: ObservatorySnapshot | null;
@@ -53,10 +53,12 @@ function reportedNumber(value: unknown): string {
   return typeof value === "number" && Number.isFinite(value) ? value.toFixed(2) : "not reported";
 }
 
-function displayDate(value?: string | null): string {
-  if (!value) return "unknown";
+function displayDate(value: unknown): string {
+  if (typeof value !== "string" || !value.trim()) return "unknown";
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  if (!Number.isFinite(date.getTime())) return "invalid timestamp";
+  try { return date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }); }
+  catch { return date.toISOString(); }
 }
 
 function payloadSummary(payload: Record<string, unknown>): string {
@@ -83,13 +85,13 @@ export function LivingCognitiveMachine({ snapshot, history, scene, loading, poll
   const [motion, setMotion] = useState<MotionMode>("auto");
 
   useEffect(() => {
-    const saved = window.localStorage.getItem("brain-observatory-motion");
-    if (saved === "auto" || saved === "reduced" || saved === "off") setMotion(saved);
+    const saved = readMotionPreference(() => window.localStorage);
+    if (saved) setMotion(saved);
   }, []);
 
   const updateMotion = (next: MotionMode) => {
     setMotion(next);
-    window.localStorage.setItem("brain-observatory-motion", next);
+    writeMotionPreference(() => window.localStorage, next);
   };
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
@@ -142,7 +144,7 @@ export function LivingCognitiveMachine({ snapshot, history, scene, loading, poll
         </div>
         <div className={styles.liveMetrics} aria-label="Live Brain status">
           <span><small>STATE</small><b>{loading ? "SYNC" : !snapshot && pollError ? "UNAVAILABLE" : model.state.toUpperCase()}</b></span>
-          <span><small>CYCLES</small><b>{snapshot?.runner?.ticks ?? snapshot?.health?.heartbeat?.ticks ?? 0}</b></span>
+          <span><small>CYCLES</small><b>{typeof snapshot?.runner?.ticks === "number" && Number.isFinite(snapshot.runner.ticks) ? snapshot.runner.ticks : typeof snapshot?.health?.heartbeat?.ticks === "number" && Number.isFinite(snapshot.health.heartbeat.ticks) ? snapshot.health.heartbeat.ticks : "—"}</b></span>
         </div>
         <button className={styles.graphButton} type="button" onClick={onOpenGraph}>Graph</button>
       </header>
@@ -277,7 +279,7 @@ export function LivingCognitiveMachine({ snapshot, history, scene, loading, poll
 
         <section className={styles.systemConditions} aria-label="Cognitive conditions">
           <h2>COGNITIVE CONDITIONS</h2>
-          {model.warnings.length ? model.warnings.map((warning) => (
+          {!snapshot ? <div data-severity="warning"><b>NOT OBSERVED</b><span>No runtime observation is available.</span></div> : model.warnings.length ? model.warnings.map((warning) => (
             <div key={`${warning.label}:${warning.detail}`} data-severity={warning.severity}><b>{warning.label}</b><span>{warning.detail}</span></div>
           )) : <div data-severity="ok"><b>NOMINAL</b><span>No degraded condition is reported by current read surfaces.</span></div>}
         </section>
