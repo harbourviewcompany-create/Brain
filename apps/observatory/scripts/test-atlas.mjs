@@ -63,3 +63,33 @@ assert.equal(selectAtlasAuthority(upstreamEnv,"events").mode,"blocked");
 assert.equal(selectAtlasAuthority({...upstreamEnv,ATLAS_READ_ONLY_API_KEY:"write-test"},"beliefs").mode,"blocked");
 assert.equal(selectAtlasAuthority({...upstreamEnv,ATLAS_READ_ONLY_UPSTREAM:"https://other.example"},"beliefs").mode,"blocked");
 console.log("Atlas archive identity, digest, source selection and no-fallback regressions: PASS");
+
+const { compareObservationWindows, chronologicalRows } = await import(moduleURL(outputText));
+for (const bad of [
+  { ...row, confidence: "0.5" },
+  { ...row, statement: 5 },
+  { ...row, state: false },
+  { ...row, version: -1 },
+  { ...row, created_at: "2026-12-15" },
+]) assert.throws(() => projectObservation("beliefs", { items: [bad] }, now));
+for (const bad of [
+  { ...received, records: [{ id: row.id, fields: { statement: row.statement, confidence: "0.5", state: row.state } }] },
+  { ...received, records: [{ id: row.id, fields: { statement: row.statement, confidence: 2, state: row.state } }] },
+  { ...received, totalInResponse: 0 },
+  { ...received, truncated: true },
+  { ...received, records: [] },
+]) assert.throws(() => validateObservation("beliefs", bad));
+const later = "2026-12-15T20:00:15.000Z";
+const previous = projectObservation("beliefs", { items: [row,{...row,id:"disappears"},{...row,id:"unchanged"}] }, now);
+const next = projectObservation("beliefs", { items: [{...row,confidence:0.6},{...row,id:"newly-visible"},{...row,id:"unchanged"}] }, later);
+assert.deepEqual(compareObservationWindows(previous,next),{status:"compared",newlySeen:1,changed:1,noLongerVisible:1,unchanged:1});
+assert.equal(compareObservationWindows(null,next).status,"initial");
+assert.equal(compareObservationWindows(next,previous).status,"incompatible");
+assert.equal(compareObservationWindows(previous,{...next,origin:"historical-snapshot",snapshotSha256:anchor.sha256}).status,"incompatible");
+assert.equal(compareObservationWindows(archive,{...archive,snapshotSha256:"a".repeat(64)}).status,"incompatible");
+const events = projectObservation("events",{items:[{id:"early",event_type:"cycle.completed",occurred_at:now},{id:"late",event_type:"cycle.completed",occurred_at:later},{id:"a",event_type:"cycle.completed",occurred_at:later}]},later);
+assert.deepEqual(chronologicalRows(events).map(x=>x.id),["a","late","early"]);
+assert.deepEqual(events.records.map(x=>x.id),["early","late","a"]);
+assert.throws(()=>projectObservation("events",{items:[{id:"unknown-time",event_type:"cycle.completed"}]},now));
+assert.throws(()=>validateObservation("events",{...events,records:[{id:"unknown-time",fields:{event_type:"cycle.completed"}},...events.records.slice(1)]}));
+console.log("Atlas semantic symmetry, observed-window comparison and event ordering: PASS");
