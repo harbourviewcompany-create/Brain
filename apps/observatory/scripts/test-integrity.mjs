@@ -367,6 +367,24 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
   assert(assessEvidence([first,q(make(1,other,"contradicts"),other)],target).status==="conflicting_evidence","conflicting reports remain unresolved");
   assert(!assessEvidence([first,second],target).automaticBeliefRevision && !assessEvidence([first,second],target).automaticPredictionResolution,"no automatic unsupported knowledge mutation");
   assert(assessEvidence([first,second],{...target,beliefId:"different"}).status==="no_attributed_evidence","cross-target evidence excluded");
+  const moduleUrl=(relative,rewrite)=>"data:text/javascript;base64,"+Buffer.from(rewrite(ts.transpileModule(fs.readFileSync(path.join(root,relative),"utf8"),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText)).toString("base64");
+  const cognitiveUrl=moduleUrl("src/lib/cognitive-continuation.ts",c=>c.replace('from "./historical-memory"','from '+JSON.stringify(histUrl)));
+  const evidenceUrl=moduleUrl("src/lib/epistemic-integrity.ts",c=>c.replace('from "./historical-memory"','from '+JSON.stringify(histUrl)));
+  const {emptyJournal,nextCycle}=await import(cognitiveUrl);
+  const {evaluateInvestigationEvidence}=await loadProduction("src/lib/investigation-evidence.ts",c=>c.replace('from "./cognitive-continuation"','from '+JSON.stringify(cognitiveUrl)).replace('from "./epistemic-integrity"','from '+JSON.stringify(evidenceUrl)));
+  const historicalRoot={version:"fixture",ticks:48,processed:48,identityDigest:"original",phase:"wake",focus:null,goals:[],goalLock:null,lastDelta:"original",lastCycle:null,selfPhase:"observing",sleepPressure:0,stress:0,wm:[],beliefs:[{id:"b1",statement:"test hypothesis",confidence:0.5,state:"hypothesis",evidence_ids:[]}],evidence:[],predictions:[{id:"p1",belief_id:"b1",status:"open"}],outcomes:[],signals:[],contradictions:[],curiosity:[],learning:[],edges:[]};
+  const journal=emptyJournal(historicalRoot,target.rootDigest);
+  const cycle=nextCycle(historicalRoot,journal,target.openedAt);
+  journal.cycles.push(cycle);
+  const bound=make(0,bytes,"supports",{investigationDigest:cycle.digest});
+  const before=JSON.stringify(historicalRoot);
+  const evaluated=evaluateInvestigationEvidence(historicalRoot,target.rootDigest,journal,cycle.digest,[{observation:bound,artifact:bytes}],authority,target.now);
+  assert(evaluated.results[0].status==="attributed","actual verified investigation accepts correctly bound evidence");
+  let invalidJournal=false;
+  try{evaluateInvestigationEvidence(historicalRoot,target.rootDigest,{...journal,cycles:[{...cycle,tick:999}]},cycle.digest,[],authority,target.now)}catch{invalidJournal=true}
+  assert(invalidJournal,"tampered investigation cannot receive evidence");
+  assert(JSON.stringify(historicalRoot)===before,"evidence qualification leaves original cognitive state untouched");
+
 }
 
 const integritySrc = fs.readFileSync(path.join(root, "src/lib/integrity.ts"), "utf8");
