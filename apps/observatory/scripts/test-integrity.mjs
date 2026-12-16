@@ -337,6 +337,38 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
   assert(JSON.stringify(rootState)===before,"historical root is never mutated");
 }
 
+{
+  const {createHash,generateKeyPairSync,sign} = await import("node:crypto");
+  const histSrc = fs.readFileSync(path.join(root,"src/lib/historical-memory.ts"),"utf8");
+  const histJs = ts.transpileModule(histSrc,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
+  const histUrl = "data:text/javascript;base64,"+Buffer.from(histJs).toString("base64");
+  const {signingMessage,qualifyObservation,assessEvidence} = await loadProduction("src/lib/epistemic-integrity.ts",c=>c.replace('from "./historical-memory"','from '+JSON.stringify(histUrl)));
+  const target={rootDigest:"a".repeat(64),investigationDigest:"b".repeat(64),beliefId:"b1",predictionId:"p1",openedAt:"2026-01-01T00:00:00.000Z",now:"2026-01-03T00:00:00.000Z"};
+  const keys=[generateKeyPairSync("ed25519"),generateKeyPairSync("ed25519")];
+  const authority=keys.map((kp,i)=>({sourceId:"source"+i,keyId:"key"+i,independenceGroup:"group"+i,publicKeyPem:kp.publicKey.export({type:"spki",format:"pem"}),validFrom:target.openedAt,validUntil:target.now,revoked:false}));
+  const make=(i,artifact,relation="supports",override={})=>{
+    const u={schema:"brain-observation-v1",rootDigest:target.rootDigest,investigationDigest:target.investigationDigest,beliefId:target.beliefId,predictionId:target.predictionId,sourceId:authority[i].sourceId,keyId:authority[i].keyId,observedAt:"2026-01-02T00:00:00.000Z",artifactSha256:createHash("sha256").update(artifact).digest("hex"),claim:"attributed test observation",relation,...override};
+    return {...u,signature:sign(null,signingMessage(u),keys[i].privateKey).toString("base64url")};
+  };
+  const bytes=Buffer.from("first source record"), other=Buffer.from("second source record");
+  const one=make(0,bytes),two=make(1,other);
+  const q=(o,b,registry=authority)=>qualifyObservation(o,b,registry,target);
+  const first=q(one,bytes),second=q(two,other);
+  assert(first.status==="attributed" && first.truth==="not_established","signature establishes attribution, never truth");
+  assert(q({...one,claim:"changed"},bytes).status==="quarantined","tampered signed claim quarantined");
+  assert(q(one,other).status==="quarantined","artifact substitution quarantined");
+  assert(q(make(0,bytes,"supports",{investigationDigest:"c".repeat(64)}),bytes).status==="quarantined","cross-investigation replay blocked");
+  assert(q(make(0,bytes,"supports",{observedAt:"2026-01-04T00:00:00.000Z"}),bytes).status==="quarantined","future observation quarantined");
+  assert(q(one,bytes,[]).status==="quarantined","unregistered source rejected");
+  assert(q(one,bytes,[{...authority[0],revoked:true}]).status==="quarantined","revoked source rejected");
+  assert(assessEvidence([first,first],target).status==="insufficient_independence","duplicate evidence cannot establish corroboration");
+  assert(assessEvidence([first,q(make(1,bytes),bytes)],target).status==="insufficient_independence","copies of an artifact cannot create independence");
+  assert(assessEvidence([first,second],target).status==="qualified_for_review","two distinct source groups qualify for review only");
+  assert(assessEvidence([first,q(make(1,other,"contradicts"),other)],target).status==="conflicting_evidence","conflicting reports remain unresolved");
+  assert(!assessEvidence([first,second],target).automaticBeliefRevision && !assessEvidence([first,second],target).automaticPredictionResolution,"no automatic unsupported knowledge mutation");
+  assert(assessEvidence([first,second],{...target,beliefId:"different"}).status==="no_attributed_evidence","cross-target evidence excluded");
+}
+
 const integritySrc = fs.readFileSync(path.join(root, "src/lib/integrity.ts"), "utf8");
 for (const token of [
   "normalizeIdArray",
