@@ -1,0 +1,125 @@
+/** One execution boundary over the existing segmented investigation writer.
+ * Learning is a deterministic projection of committed review events, not a
+ * second mutable journal. Historical confidence is never rewritten.
+ * Independent checkpoint and capture services are explicit trusted ports.
+ */
+import {createHash,createPublicKey,verify} from "node:crypto";
+import {historicalDigest} from "./historical-memory";
+import {segmentedInvestigations} from "./segmented-investigations";
+import {replayIntegratedInvestigations,appendIntegratedInvestigation} from "./integrated-investigations";
+import type {InvestigationAction} from "./investigation-lifecycle";
+import type {InvestigationStorage,InvestigationAnchor} from "./durable-investigations";
+import type {SnapshotPayload} from "./sovereign-persist";
+
+type Trust=Parameters<typeof appendIntegratedInvestigation>[5];
+type Bundle=NonNullable<Parameters<typeof appendIntegratedInvestigation>[7]>;
+type Task=ReturnType<typeof replayIntegratedInvestigations>["tasks"][number];
+type Capture={digest:string;bytes:Uint8Array};
+export type SignedCheckpoint={schema:"brain-cognitive-checkpoint-v1";rootDigest:string;legacyHead:string;
+  sequence:number;digest:string;observedAt:string;signature:string};
+export type CheckpointPort={read:()=>Promise<unknown>;
+  advance:(expected:SignedCheckpoint,candidate:InvestigationAnchor)=>Promise<void>};
+export type CapturePort={read:(digest:string)=>Promise<Uint8Array|null>;
+  create:(digest:string,bytes:Uint8Array)=>Promise<void>};
+const hex=(x:unknown):x is string=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x);
+const iso=(x:unknown):x is string=>typeof x==="string"&&Number.isFinite(Date.parse(x))&&new Date(x).toISOString()===x;
+const obj=(x:unknown):x is Record<string,unknown>=>x!==null&&typeof x==="object"&&!Array.isArray(x);
+export function checkpointSigningMessage(checkpoint:Omit<SignedCheckpoint,"signature">){
+  return Buffer.from("brain-cognitive-checkpoint-v1:"+historicalDigest(checkpoint),"utf8");
+}
+export function verifyCognitiveCheckpoint(input:unknown,rootDigest:string,legacyHead:string,publicKeyPem:string,now:string):SignedCheckpoint{
+  if(!obj(input)||Object.keys(input).sort().join("|")!=="digest|legacyHead|observedAt|rootDigest|schema|sequence|signature"||
+    input.schema!=="brain-cognitive-checkpoint-v1"||input.rootDigest!==rootDigest||input.legacyHead!==legacyHead||
+    typeof input.sequence!=="number"||!Number.isSafeInteger(input.sequence)||input.sequence<0||!hex(input.digest)||
+    (input.sequence===0&&input.digest!==legacyHead)||!iso(input.observedAt)||!iso(now)||input.observedAt>now||
+    Date.parse(now)-Date.parse(input.observedAt)>300000||typeof input.signature!=="string"||!/^[A-Za-z0-9_-]{86}$/.test(input.signature))
+    throw Error("cognitive_checkpoint_invalid_or_stale");
+  const checkpoint=input as unknown as SignedCheckpoint,{signature,...unsigned}=checkpoint;
+  const key=createPublicKey(publicKeyPem);
+  if(key.asymmetricKeyType!=="ed25519"||Buffer.from(signature,"base64url").toString("base64url")!==signature||
+    !verify(null,checkpointSigningMessage(unsigned),key,Buffer.from(signature,"base64url")))throw Error("cognitive_checkpoint_signature_invalid");
+  return checkpoint;
+}
+function captureValid(digest:string,bytes:Uint8Array|null){
+  return !!bytes&&bytes.byteLength>0&&bytes.byteLength<=262144&&createHash("sha256").update(bytes).digest("hex")===digest;
+}
+export function anchoredCognitiveExecution(storage:InvestigationStorage,captures:CapturePort,checkpoints:CheckpointPort,
+  checkpointPublicKeyPem:string,root:SnapshotPayload,rootDigest:string,legacy:unknown,legacyHead:string){
+  const ledger=segmentedInvestigations(storage,root,rootDigest,legacy);
+  async function checkpoint(trust:Trust){
+    // Independent key must not be the governance or review-witness key.
+    const der=(pem:string)=>createPublicKey(pem).export({type:"spki",format:"der"});
+    if(der(checkpointPublicKeyPem).equals(der(trust.authority.governancePublicKeyPem))||
+      der(checkpointPublicKeyPem).equals(der(trust.witnessPublicKeyPem)))throw Error("cognitive_checkpoint_not_independent");
+    return verifyCognitiveCheckpoint(await checkpoints.read(),rootDigest,legacyHead,checkpointPublicKeyPem,trust.now);
+  }
+  async function state(authority:unknown,trust:Trust){
+    const anchor=await checkpoint(trust),saved=await ledger.read(authority,trust,anchor);
+    if(saved.head.legacyHead!==legacyHead)throw Error("cognitive_legacy_head_mismatch");
+    const verified=replayIntegratedInvestigations(saved.envelope,root,rootDigest,legacy,authority,trust);
+    const learning=[];
+    const byDigest=new Map(saved.envelope.bundles.map(b=>[historicalDigest(b),b]));
+    const compromised=new Set(verified.reappraisal);
+    for(const event of saved.envelope.journal.events){
+      if(event.kind!=="record_review"||!event.receiptDigest)continue;
+      const bundle=byDigest.get(event.receiptDigest);
+      if(!bundle)throw Error("cognitive_review_missing");
+      let available=true;
+      for(const e of bundle.evidence)if(!captureValid(e.artifactDigest,await captures.read(e.artifactDigest)))available=false;
+      const task=verified.tasks.find(t=>t.id===event.taskId);
+      if(!task)throw Error("cognitive_task_missing");
+      const anchored=event.sequence<=anchor.sequence;
+      learning.push({eventDigest:event.digest,sequence:event.sequence,taskId:task.id,beliefId:task.beliefId,predictionId:task.predictionId,
+        investigationId:event.investigationId,disposition:bundle.disposition,artifactDigests:bundle.evidence.map(e=>e.artifactDigest),
+        status:!anchored?"awaiting_checkpoint":compromised.has(event.receiptDigest)?"reappraisal_required":!available?"artifact_unavailable":"reviewed_evidence",
+        confidenceChange:null,truth:"not_established" as const});
+    }
+    return {anchor,saved,tasks:verified.tasks,learning,checkpointPending:saved.head.sequence!==anchor.sequence};
+  }
+  async function advance(authority:unknown,trust:Trust){
+    const before=await state(authority,trust);
+    if(!before.checkpointPending)return before;
+    // External service must independently verify and monotonically CAS its head.
+    try{await checkpoints.advance(before.anchor,{sequence:before.saved.head.sequence,digest:before.saved.head.eventDigest});}catch{/* read back */}
+    const after=await state(authority,trust);
+    if(after.checkpointPending)throw Error("cognitive_checkpoint_publication_pending");
+    return after;
+  }
+  async function execute(authority:unknown,trust:Trust,action:InvestigationAction,bundle:Bundle|null,artifacts:readonly Capture[]){
+    const before=await state(authority,trust);
+    if(before.checkpointPending)throw Error("cognitive_checkpoint_reconciliation_required");
+    const required=new Set(bundle?.evidence.map(e=>e.artifactDigest)??[]);
+    if(artifacts.length>32||artifacts.length!==required.size||new Set(artifacts.map(a=>a.digest)).size!==artifacts.length||
+      artifacts.some(a=>!required.has(a.digest)||!captureValid(a.digest,a.bytes)))throw Error("cognitive_artifacts_invalid");
+    // Validate admission before any immutable capture writes.
+    const existing=before.saved.envelope.journal.events.find(e=>e.requestDigest===action.requestDigest);
+    if(!existing)appendIntegratedInvestigation(before.saved.envelope,root,rootDigest,legacy,authority,trust,action,bundle);
+    for(const artifact of artifacts){
+      try{await captures.create(artifact.digest,artifact.bytes);}catch{/* verify existing bytes */}
+      if(!captureValid(artifact.digest,await captures.read(artifact.digest)))throw Error("cognitive_artifact_write_unconfirmed");
+    }
+    const committed=await ledger.submit(authority,trust,before.anchor,action,bundle);
+    try{
+      const after=await advance(authority,trust);
+      return {status:"anchored" as const,committed,learning:after.learning};
+    }catch{
+      // The transaction may be committed but is NOT independently anchored.
+      // No second memory write or success assertion on an uncertain checkpoint.
+      return {status:"committed_checkpoint_pending" as const,committed,learning:[]};
+    }
+  }
+  async function select(authority:unknown,trust:Trust){
+    const current=await state(authority,trust);
+    if(current.checkpointPending)throw Error("cognitive_checkpoint_reconciliation_required");
+    const task=current.tasks.find(t=>t.status==="awaiting_evidence")??current.tasks.find(t=>t.status==="queued")??null;
+    return {task,learning:current.learning};
+  }
+  async function run(authority:unknown,trust:Trust,acquire:(task:Readonly<Task>)=>Promise<{action:InvestigationAction;bundle:Bundle|null;artifacts:readonly Capture[]}>){
+    const selected=await select(authority,trust);
+    if(!selected.task)return {status:"idle" as const,learning:selected.learning};
+    const input=await acquire(Object.freeze({...selected.task}));
+    if(input.action.taskId!==selected.task.id)throw Error("cognitive_acquisition_task_mismatch");
+    return execute(authority,trust,input.action,input.bundle,input.artifacts);
+  }
+  return {state,advance,execute,select,run};
+}
