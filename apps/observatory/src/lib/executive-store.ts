@@ -7,6 +7,7 @@ import type { Objective, Trigger } from "./executive-model";
 import { takeCommandBatch } from "./executive-command";
 import {anchoredCognitiveExecution,type CheckpointPort,type CapturePort} from "./anchored-cognitive-execution";
 import {privateInvestigationStorage,privateInvestigationCaptures} from "./investigation-blob-storage";
+import {remoteCheckpointPort} from "./checkpoint-transport";
 function encoded(value:unknown) {
   const body=JSON.stringify(value);
   if(Buffer.byteLength(body)>MAX_JOURNAL_BYTES)throw Error("executive_object_size");
@@ -49,4 +50,13 @@ export async function anchoredExecutiveContext(config:{
   if(!token)throw Error("anchored_executive_storage_unconfigured");
   return anchoredCognitiveExecution(privateInvestigationStorage(token),config.captures??privateInvestigationCaptures(token,rootDigest,config.frozenLegacyHead),config.checkpoints,
     config.checkpointPublicKeyPem,root,rootDigest,legacy,config.frozenLegacyHead);
+}
+
+/** Direct server-side executive entrypoint with a separately hosted anchor. */
+export async function executeAnchoredExecutive(config:{frozenLegacyHead:string;checkpointPublicKeyPem:string;
+  checkpointEndpoint:string;checkpointCredential:string},authority:Parameters<Awaited<ReturnType<typeof anchoredExecutiveContext>>["run"]>[0],
+  trust:Parameters<Awaited<ReturnType<typeof anchoredExecutiveContext>>["run"]>[1],
+  acquire:Parameters<Awaited<ReturnType<typeof anchoredExecutiveContext>>["run"]>[2],requestedTaskId?:string){
+  const context=await anchoredExecutiveContext({...config,checkpoints:remoteCheckpointPort(config.checkpointEndpoint,config.checkpointCredential)});
+  return context.run(authority,{...trust,now:new Date().toISOString()},acquire,requestedTaskId);
 }
