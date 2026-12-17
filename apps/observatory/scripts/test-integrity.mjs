@@ -375,6 +375,53 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
   assert(JSON.stringify(journal)===oldJournal&&JSON.stringify(rootState)===before&&verifyJournal(journal,rootState,digest).cycles[0].digest===cycle.digest,"v1 journal and historical root unchanged by v2");
 }
 
+{
+  // Actual cryptographic authority history; keys are disposable fixtures only.
+  const {generateKeyPairSync,sign}=await import("node:crypto");
+  const histSrc=fs.readFileSync(path.join(root,"src/lib/historical-memory.ts"),"utf8");
+  const histJs=ts.transpileModule(histSrc,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
+  const histUrl="data:text/javascript;base64,"+Buffer.from(histJs).toString("base64");
+  const {historicalDigest}=await import(histUrl);
+  const {verifyAuthorityHistory,authoritySigningMessage,receiptSigningMessage,assessAuthorityReceipt}=await loadProduction("src/lib/authority-history.ts",c=>c.replace('from "./historical-memory"','from '+JSON.stringify(histUrl)));
+  const gov=generateKeyPairSync("ed25519"),old=generateKeyPairSync("ed25519"),replacement=generateKeyPairSync("ed25519"),reviewer=generateKeyPairSync("ed25519");
+  const pem=k=>k.publicKey.export({type:"spki",format:"pem"});
+  const rootDigest="a".repeat(64),subjectDigest="b".repeat(64),events=[];
+  const date=n=>`2026-01-${String(n).padStart(2,"0")}T00:00:00.000Z`;
+  const head=()=>events.length?historicalDigest(events.at(-1)):rootDigest;
+  const change=(change,recordedAt)=>{const unsigned={schema:"brain-authority-event-v1",rootDigest,sequence:events.length+1,previousDigest:head(),recordedAt,change};return {...unsigned,signature:sign(null,authoritySigningMessage(unsigned),gov.privateKey).toString("base64url")};};
+  const grant=(keyId,k,role="source",principalId="origin")=>({kind:"grant",role,principalId,keyId,publicKeyPem:pem(k),independenceGroup:"group-a",validFrom:date(1),validUntil:date(30)});
+  const trust=()=>({rootDigest,headDigest:head(),governancePublicKeyPem:pem(gov)});
+  const history=()=>verifyAuthorityHistory(events,trust());
+  const receipt=(keyId,k,issuedAt,authorityHead=head(),role="source",principalId="origin")=>{const unsigned={schema:"brain-authority-receipt-v1",rootDigest,authorityHead,keyId,role,principalId,subjectDigest,issuedAt};return {...unsigned,signature:sign(null,receiptSigningMessage(unsigned),k.privateKey).toString("base64url")};};
+  const expected=(now,mode="replay")=>({role:"source",principalId:"origin",subjectDigest,now,mode});
+  const refusal=(fn,reason)=>{try{fn();return false;}catch(e){return e.message===reason;}};
+  events.push(change(grant("old",old),date(1)));
+  const h1=head(),first=receipt("old",old,date(2));
+  assert(assessAuthorityReceipt(first,history(),expected(date(2),"admission")).status==="attributed","current signed receipt admitted");
+  events.push(change({kind:"retire",keyId:"old"},date(3)));
+  events.push(change({...grant("replacement",replacement),validFrom:date(3)},date(3)));
+  assert(assessAuthorityReceipt(first,history(),expected(date(4))).status==="attributed","prospective retirement preserves previously eligible replay");
+  assert(assessAuthorityReceipt(first,history(),expected(date(4),"admission")).status==="rejected","retired key cannot admit new work");
+  assert(assessAuthorityReceipt(receipt("old",old,date(4)),history(),expected(date(4))).status==="rejected","post-retirement signature rejected");
+  assert(assessAuthorityReceipt(receipt("replacement",replacement,date(4),h1),history(),expected(date(4))).status==="rejected","receipt cannot claim head preceding grant");
+  assert(assessAuthorityReceipt(receipt("replacement",replacement,date(4)),history(),expected(date(4),"admission")).status==="attributed","replacement key admitted");
+  assert(refusal(()=>verifyAuthorityHistory(events.slice(0,1),trust()),"authority_head_mismatch"),"valid prefix cannot replace anchored head");
+  const altered=events.map((e,i)=>i===0?{...e,change:{...e.change,principalId:"tampered"}}:e);
+  assert(refusal(()=>verifyAuthorityHistory(altered,trust()),"authority_signature_invalid"),"tampered signed grant rejected");
+  const duplicate=change({...grant("duplicate",replacement),validFrom:date(4)},date(4));
+  assert(refusal(()=>verifyAuthorityHistory([...events,duplicate],{...trust(),headDigest:historicalDigest(duplicate)}),"authority_key_reused"),"key reuse across identities rejected");
+  events.push(change({...grant("reviewer",reviewer,"reviewer","reviewer-id"),validFrom:date(4)},date(4)));
+  assert(assessAuthorityReceipt(receipt("reviewer",reviewer,date(4),head(),"reviewer","reviewer-id"),history(),expected(date(4))).status==="rejected","reviewer cannot impersonate source");
+  assert(assessAuthorityReceipt(first,history(),{...expected(date(4)),subjectDigest:"c".repeat(64)}).status==="rejected","subject substitution rejected");
+  events.push(change({kind:"compromise",keyId:"old",affectedFrom:date(2)},date(5)));
+  assert(assessAuthorityReceipt(first,history(),expected(date(5))).status==="reappraisal_required","retroactive compromise explicitly flags historical record");
+  assert(assessAuthorityReceipt(receipt("replacement",replacement,date(5)),history(),expected(date(6),"admission")).status==="rejected","stale admission refused");
+  const fresh=receipt("replacement",replacement,date(5));
+  assert(assessAuthorityReceipt({...fresh,signature:first.signature},history(),expected(date(5))).status==="rejected","receipt signature substitution rejected");
+  assert(assessAuthorityReceipt(fresh,history(),expected(date(30),"admission")).status==="rejected","expired key rejected for admission");
+  assert(assessAuthorityReceipt(fresh,history(),expected(date(30))).status==="attributed","expiry does not delete historic attribution");
+}
+
 const integritySrc = fs.readFileSync(path.join(root, "src/lib/integrity.ts"), "utf8");
 for (const token of [
   "normalizeIdArray",
