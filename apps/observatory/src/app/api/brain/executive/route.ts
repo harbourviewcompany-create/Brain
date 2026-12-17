@@ -1,8 +1,11 @@
 import { operatorCookieFromHeader, operatorSessionConfig, verifySession } from "@/lib/operator-session";
 import { continuationEnabled, rootContext, readOperatorCommands } from "@/lib/continuation-store";
 import { continuationBlockers } from "@/lib/cognitive-recovery";
-import { auditExecutive, executeExecutive, readExecutive } from "@/lib/executive-store";
+import { auditExecutive, auditLatestExecutiveMemory, executeExecutive, readExecutive, readUnifiedMemory } from "@/lib/executive-store";
+import { queryUnifiedMemory } from "@/lib/unified-memory";
 import { isObjective } from "@/lib/executive-model";
+import { solvePropositions } from "@/lib/propositional-reasoning";
+import { factsAsPremises } from "@/lib/cognitive-workspace";
 export const dynamic="force-dynamic";
 export const runtime="nodejs";
 export const maxDuration=30;
@@ -19,6 +22,22 @@ export async function GET(request:Request) {
   const denied=await guard(request);if(denied)return denied;
   try{
     const params=new URL(request.url).searchParams;
+    if(params.get("memory_context_audit")==="1"){
+      try{return Response.json(await auditLatestExecutiveMemory(),{headers});}
+      catch{return Response.json({detail:"executive_memory_context_unverified"},{status:503,headers});}
+    }
+    if(params.get("memory")==="1"){
+      const query=params.get("q");
+      if(query!==null&&query.length>240)return Response.json({detail:"memory_query_invalid"},{status:400,headers});
+      try{
+        const graph=await readUnifiedMemory();
+        if(query===null)return Response.json(graph,{headers});
+        return Response.json({checkpointCycles:graph.checkpointCycles,headDigest:graph.headDigest,
+          headSequence:graph.headSequence,historyComplete:graph.historyComplete,
+          verificationScope:graph.verificationScope,independentRollbackAnchor:false,
+          ...queryUnifiedMemory(graph,query)},{headers});
+      }catch{return Response.json({detail:"unified_memory_unverified_or_budget_exceeded"},{status:503,headers});}
+    }
     if(params.get("diagnostics")==="1"){
       // Authenticated read-only probes; do not initialize or modify any ledger.
       let checkpointTicks:number;
@@ -46,6 +65,23 @@ export async function GET(request:Request) {
 export async function POST(request:Request) {
   const denied=await guard(request);if(denied)return denied;
   if(request.headers.get("origin")!==new URL(request.url).origin)return Response.json({detail:"origin_required"},{status:403,headers});
+  if(new URL(request.url).searchParams.get("reason")==="1"){
+    // Conditional logical analysis only; no acquisition, execution or memory write.
+    let value:{premises:unknown;query:unknown;includeLatestFacts?:boolean};
+    try{const body=await request.text();if(Buffer.byteLength(body)>8192)throw Error("size");value=JSON.parse(body);
+      if(!value||!Array.isArray(value.premises)||(value.includeLatestFacts!==undefined&&typeof value.includeLatestFacts!=="boolean"))throw Error("shape");
+      solvePropositions(value.premises,value.query);
+    }catch{return Response.json({detail:"invalid_or_over_budget_reasoning_problem"},{status:400,headers});}
+    let latest:Awaited<ReturnType<typeof readExecutive>>|null=null;
+    if(value.includeLatestFacts){try{latest=await readExecutive();if(!latest.latest?.reasoning)return Response.json({detail:"workspace_facts_unavailable"},{status:503,headers});}
+      catch{return Response.json({detail:"workspace_facts_unverified"},{status:503,headers});}}
+    try{
+      const facts=latest?.latest?.reasoning?.facts??[];
+      const result=solvePropositions([...factsAsPremises(facts),...(value.premises as unknown[])],value.query);
+      return Response.json({result,authority:"conditional_on_supplied_premises",workspaceFactHead:latest?.latest?.digest??null,
+        observedFacts:facts,userAssumptions:value.premises,knowledgeWrite:false,independentRollbackAnchor:false},{headers});
+    }catch{return Response.json({detail:"reasoning_budget_exceeded"},{status:400,headers});}
+  }
   let objective:unknown;
   let nextCycle=false;
   try{const body=await request.text();if(Buffer.byteLength(body)>512)throw Error("size");const value=JSON.parse(body);objective=value.objective;nextCycle=value.next_cycle===true;}catch{return Response.json({detail:"invalid_investigation"},{status:400,headers});}
