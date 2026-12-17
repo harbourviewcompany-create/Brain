@@ -486,6 +486,76 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
   assert(verified.reappraisal.length===0&&env.bundles.length===1,"integrated review atomically represented by journal plus bundle");
   assert(refuses(()=>replay(t2,{...env,bundles:[]})),"integrated missing receipt refused");
   assert(refuses(()=>replay(t2,{...env,bundles:[bundle,bundle]})),"integrated duplicate bundle refused");
+  // Durable publication tests execute actual lifecycle/authority/ledger modules.
+  const {durableInvestigations}=await import(moduleUrl("durable-investigations",["historical-memory","integrated-investigations"]));
+  const objects=new Map();let version=0,loseAck=false,failPublish=false;
+  const storage={
+    async read(path){const x=objects.get(path);return x?structuredClone(x):null;},
+    async create(path,value){if(objects.has(path))throw Error("exists");objects.set(path,{value:structuredClone(value),etag:String(++version)});},
+    async publish(path,value,etag){if(failPublish)throw Error("pre-commit failure");
+      if((objects.get(path)?.etag??null)!==etag)throw Error("CAS conflict");
+      objects.set(path,{value:structuredClone(value),etag:String(++version)});
+      if(loseAck){loseAck=false;throw Error("ack lost");}}
+  };
+  const ledger=durableInvestigations(storage,rootState,rootDigest,legacy);
+  const initialAnchor={sequence:0,digest:legacy.cycles.at(-1).digest};
+  const first=await ledger.submit(authority,trust(t1),initialAnchor,open,null);
+  assert(first.status==="committed"&&first.head.sequence===1,"durable first action committed");
+  const anchor1={sequence:1,digest:first.event.digest};
+  const headPath=[...objects.keys()].find(p=>p.endsWith("/head.json"));
+  const firstHead=structuredClone(objects.get(headPath));
+  const reviewAction={...action,receiptDigest:historicalDigest(bundle)};
+  failPublish=true;
+  let refused=false;
+  try{await ledger.submit(authority,trust(t2),anchor1,reviewAction,bundle);}catch{refused=true;}
+  assert(refused&&(await ledger.read(authority,trust(t2),anchor1)).head.sequence===1,"orphan version is not a committed review");
+  failPublish=false;loseAck=true;
+  const second=await ledger.submit(authority,trust(t2),anchor1,reviewAction,bundle);
+  assert(second.status==="committed_reconciled"&&second.head.sequence===2,"lost publication acknowledgment reconciled");
+  const anchor2={sequence:2,digest:second.event.digest};
+  const restarted=durableInvestigations(storage,rootState,rootDigest,legacy);
+  assert((await restarted.read(authority,trust(t2),anchor2)).head.sequence===2,"restart recovers verified history");
+  const retry=await restarted.submit(authority,trust(t2),anchor2,reviewAction,bundle);
+  assert(retry.status==="already_committed"&&retry.event.digest===second.event.digest,"identical request retry is idempotent");
+  refused=false;
+  try{await restarted.submit(authority,trust(t2),anchor2,{...reviewAction,at:t1},bundle);}catch{refused=true;}
+  assert(refused,"reused request with different action refused");
+  const secondHead=structuredClone(objects.get(headPath));
+  objects.set(headPath,firstHead);refused=false;
+  try{await restarted.read(authority,trust(t2),anchor2);}catch{refused=true;}
+  assert(refused,"valid older head rejected against independent anchor");
+  objects.delete(headPath);refused=false;
+  try{await restarted.read(authority,trust(t2),anchor2);}catch{refused=true;}
+  assert(refused,"deleted head cannot restart anchored history");
+  objects.set(headPath,secondHead);
+  const latestPath=[...objects.keys()].find(p=>p.endsWith("/"+second.head.versionDigest+".json"));
+  const latest=structuredClone(objects.get(latestPath));objects.delete(latestPath);refused=false;
+  try{await restarted.read(authority,trust(t2),anchor2);}catch{refused=true;}
+  assert(refused,"missing immutable version refused");
+  objects.set(latestPath,latest);
+  const corrupt=structuredClone(latest);corrupt.value.journal.events[0].sequence=99;objects.set(latestPath,corrupt);refused=false;
+  try{await restarted.read(authority,trust(t2),anchor2);}catch{refused=true;}
+  assert(refused,"tampered immutable version refused");
+  objects.set(latestPath,latest);
+  refused=false;
+  try{await restarted.read(authority,trust(t2),{sequence:2,digest:"f".repeat(64)});}catch{refused=true;}
+  assert(refused,"divergent independent anchor refused");
+  // Two independently constructed writers race at the same initial pointer.
+  const raceObjects=new Map();let raceVersion=0,arrivals=0,release;
+  const gate=new Promise(resolve=>{release=resolve;});
+  const raceStorage={
+    async read(path){const x=raceObjects.get(path);return x?structuredClone(x):null;},
+    async create(path,value){if(raceObjects.has(path))throw Error("exists");raceObjects.set(path,{value:structuredClone(value),etag:String(++raceVersion)});},
+    async publish(path,value,etag){arrivals++;if(arrivals===2)release();await gate;
+      if((raceObjects.get(path)?.etag??null)!==etag)throw Error("CAS conflict");
+      raceObjects.set(path,{value:structuredClone(value),etag:String(++raceVersion)});}
+  };
+  const writer1=durableInvestigations(raceStorage,rootState,rootDigest,legacy);
+  const writer2=durableInvestigations(raceStorage,rootState,rootDigest,legacy);
+  const races=await Promise.allSettled([writer1.submit(authority,trust(t1),initialAnchor,open,null),
+    writer2.submit(authority,trust(t1),initialAnchor,{...open,requestDigest:historicalDigest("competing request")},null)]);
+  assert(races.filter(x=>x.status==="fulfilled").length===1&&races.filter(x=>x.status==="rejected").length===1&&
+    (await writer1.read(authority,trust(t1),initialAnchor)).head.sequence===1,"competing CAS writers publish exactly one action");
   change({kind:"retire",keyId:"s1"},t3);
   assert(replay(t3).reappraisal.length===0,"integrated prospective retirement preserves historical replay");
   change({kind:"compromise",keyId:"s2",affectedFrom:t2},t3);
