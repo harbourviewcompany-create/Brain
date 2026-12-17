@@ -5,6 +5,7 @@
  */
 import {createHash,createPublicKey,verify} from "node:crypto";
 import {historicalDigest} from "./historical-memory";
+import {verifyAuthorityHistory} from "./authority-history";
 import {segmentedInvestigations} from "./segmented-investigations";
 import {replayIntegratedInvestigations,appendIntegratedInvestigation} from "./integrated-investigations";
 import type {InvestigationAction} from "./investigation-lifecycle";
@@ -44,17 +45,19 @@ function captureValid(digest:string,bytes:Uint8Array|null){
   return !!bytes&&bytes.byteLength>0&&bytes.byteLength<=262144&&createHash("sha256").update(bytes).digest("hex")===digest;
 }
 export function anchoredCognitiveExecution(storage:InvestigationStorage,captures:CapturePort,checkpoints:CheckpointPort,
-  checkpointPublicKeyPem:string,root:SnapshotPayload,rootDigest:string,legacy:unknown,legacyHead:string){
+  checkpointPublicKeyPem:string,root:SnapshotPayload,rootDigest:string,legacy:unknown,legacyHead:string,clock:()=>string=()=>new Date().toISOString()){
   const ledger=segmentedInvestigations(storage,root,rootDigest,legacy);
-  async function checkpoint(trust:Trust){
+  async function checkpoint(authority:unknown,trust:Trust){
     // Independent key must not be the governance or review-witness key.
     const der=(pem:string)=>createPublicKey(pem).export({type:"spki",format:"der"});
-    if(der(checkpointPublicKeyPem).equals(der(trust.authority.governancePublicKeyPem))||
+    const fp=der(checkpointPublicKeyPem).toString("base64");
+    const history=verifyAuthorityHistory(authority,trust.authority);
+    if(history.entries.some(e=>e.fingerprint===fp)||der(checkpointPublicKeyPem).equals(der(trust.authority.governancePublicKeyPem))||
       der(checkpointPublicKeyPem).equals(der(trust.witnessPublicKeyPem)))throw Error("cognitive_checkpoint_not_independent");
     return verifyCognitiveCheckpoint(await checkpoints.read(),rootDigest,legacyHead,checkpointPublicKeyPem,trust.now);
   }
   async function state(authority:unknown,trust:Trust){
-    const anchor=await checkpoint(trust),saved=await ledger.read(authority,trust,anchor);
+    const anchor=await checkpoint(authority,trust),saved=await ledger.read(authority,trust,anchor);
     if(saved.head.legacyHead!==legacyHead)throw Error("cognitive_legacy_head_mismatch");
     const verified=replayIntegratedInvestigations(saved.envelope,root,rootDigest,legacy,authority,trust);
     const learning=[];
@@ -81,7 +84,7 @@ export function anchoredCognitiveExecution(storage:InvestigationStorage,captures
     if(!before.checkpointPending)return before;
     // External service must independently verify and monotonically CAS its head.
     try{await checkpoints.advance(before.anchor,{sequence:before.saved.head.sequence,digest:before.saved.head.eventDigest});}catch{/* read back */}
-    const after=await state(authority,trust);
+    const after=await state(authority,{...trust,now:clock()});
     if(after.checkpointPending)throw Error("cognitive_checkpoint_publication_pending");
     return after;
   }
@@ -119,7 +122,10 @@ export function anchoredCognitiveExecution(storage:InvestigationStorage,captures
     if(!selected.task)return {status:"idle" as const,learning:selected.learning};
     const input=await acquire(Object.freeze({...selected.task}));
     if(input.action.taskId!==selected.task.id)throw Error("cognitive_acquisition_task_mismatch");
-    return execute(authority,trust,input.action,input.bundle,input.artifacts);
+    const now=clock();
+    if(!iso(now)||!iso(input.action.at)||input.action.at>now||Date.parse(now)-Date.parse(input.action.at)>300000)throw Error("cognitive_acquisition_clock_invalid");
+    // The signed witness time is the admission instant, bounded against the trusted runtime clock.
+    return execute(authority,{...trust,now:input.action.at},input.action,input.bundle,input.artifacts);
   }
   return {state,advance,execute,select,run};
 }
