@@ -836,6 +836,15 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
   const savedServiceAnchor=serviceAnchor;serviceAnchor=null;refused=false;
   try{await service.read();}catch{refused=true;}
   assert(refused,"missing independent repository cannot silently bootstrap");serviceAnchor=savedServiceAnchor;
+  const {remoteCheckpointPort,independentCheckpointHandler}=await import(moduleUrl("checkpoint-transport"));
+  const handler=independentCheckpointHandler(service,request=>request.headers.get("authorization")==="Bearer fixture-only");
+  const transport=remoteCheckpointPort("https://checkpoint.invalid/anchor","fixture-only",async(url,init)=>handler(new Request(url,init)));
+  assert((await transport.read()).sequence===2,"authenticated checkpoint transport reads verified signed anchor");
+  const unauthorized=await handler(new Request("https://checkpoint.invalid/anchor"));
+  assert(unauthorized.status===401&&unauthorized.headers.get("cache-control")==="no-store","checkpoint transport refuses unauthenticated requests");
+  assert(refuses(()=>remoteCheckpointPort("http://checkpoint.invalid/anchor","fixture-only")),"checkpoint transport refuses insecure endpoint");
+  const remoteExecutive=anchoredCognitiveExecution(cpStorage,artifactPort,transport,pem(checkpointKey),rootState,rootDigest,legacy,initialAnchor.digest,()=>cpClock);
+  assert((await remoteExecutive.state(authority,trust(t2))).learning[0].status==="reviewed_evidence","executive consumes independently served signed checkpoint over transport");
   change({kind:"retire",keyId:"s1"},t3);
   assert(replay(t3).reappraisal.length===0,"integrated prospective retirement preserves historical replay");
   change({kind:"compromise",keyId:"s2",affectedFrom:t2},t3);
