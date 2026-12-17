@@ -4,7 +4,7 @@
 import {get,put} from "@vercel/blob";
 import type {InvestigationStorage} from "./durable-investigations";
 const CAP=1048576;
-const allowed=/^sovereign\/investigations\/v2\/[a-f0-9]{64}\/[a-f0-9]{64}\/(?:head\.json|versions\/[a-f0-9]{64}\.json)$/;
+const allowed=/^sovereign\/investigations\/v2\/[a-f0-9]{64}\/[a-f0-9]{64}\/(?:head\.json|(?:versions|segments)\/[a-f0-9]{64}\.json)$/;
 function assertPath(path:string){if(!allowed.test(path))throw Error("investigation_storage_path_invalid");}
 function body(value:unknown){
   const encoded=JSON.stringify(value);
