@@ -741,6 +741,76 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
   try{await large.read([],largeTrust,largeAnchor);}catch{refused=true;}
   assert(refused,"anchored segmented history cannot bootstrap after head deletion");
   largeObjects.set(oldHeadPath,originalHead);
+  // Actual integrated executive -> artifact -> segment -> independent checkpoint -> learning replay.
+  const {createHash}=await import("node:crypto");
+  const {anchoredCognitiveExecution,checkpointSigningMessage}=await import(moduleUrl("anchored-cognitive-execution",["historical-memory","authority-history","segmented-investigations","integrated-investigations"]));
+  const checkpointKey=generateKeyPairSync("ed25519"),cpObjects=new Map(),artifactObjects=new Map();
+  let cpVersion=0,cpClock=t1,denyAdvance=false;
+  const cpStorage={
+    async read(path){const x=cpObjects.get(path);return x?structuredClone(x):null;},
+    async create(path,value){if(cpObjects.has(path))throw Error("exists");cpObjects.set(path,{value:structuredClone(value),etag:String(++cpVersion)});},
+    async publish(path,value,etag){if((cpObjects.get(path)?.etag??null)!==etag)throw Error("CAS conflict");cpObjects.set(path,{value:structuredClone(value),etag:String(++cpVersion)});}
+  };
+  const artifactPort={
+    async create(digest,bytes){if(artifactObjects.has(digest))throw Error("exists");artifactObjects.set(digest,Uint8Array.from(bytes));},
+    async read(digest){const bytes=artifactObjects.get(digest);return bytes?Uint8Array.from(bytes):null;}
+  };
+  const makeCheckpoint=(sequence,digest)=>{
+    const u={schema:"brain-cognitive-checkpoint-v1",rootDigest,legacyHead:initialAnchor.digest,sequence,digest,observedAt:cpClock};
+    return {...u,signature:sig(checkpointSigningMessage(u),checkpointKey)};
+  };
+  let signedCheckpoint=makeCheckpoint(0,initialAnchor.digest);
+  const checkpointPort={
+    async read(){return structuredClone(signedCheckpoint);},
+    async advance(expected,candidate){
+      if(denyAdvance)throw Error("independent checkpoint service unavailable");
+      if(historicalDigest(expected)!==historicalDigest(signedCheckpoint)||candidate.sequence<=expected.sequence)throw Error("checkpoint CAS");
+      signedCheckpoint=makeCheckpoint(candidate.sequence,candidate.digest);
+    }
+  };
+  const makeExecutive=()=>anchoredCognitiveExecution(cpStorage,artifactPort,checkpointPort,pem(checkpointKey),rootState,rootDigest,legacy,initialAnchor.digest,()=>cpClock);
+  const executive=makeExecutive();
+  const opened=await executive.run(authority,trust(t1),async selected=>{
+    assert(selected.id===task.id,"anchored executive selects actual queued historical task");
+    return {action:open,bundle:null,artifacts:[]};
+  },task.id);
+  assert(opened.status==="anchored"&&signedCheckpoint.sequence===1,"executive open committed and independently signed");
+  const raw1=Buffer.from("independent source artifact one"),raw2=Buffer.from("independent source artifact two");
+  const d1=createHash("sha256").update(raw1).digest("hex"),d2=createHash("sha256").update(raw2).digest("hex");
+  const actualBundle=signedBundle({...body,evidence:[capture("s1",s1,d1,"supports"),capture("s2",s2,d2,"supports")]});
+  const actualAction={...action,receiptDigest:historicalDigest(actualBundle)};
+  const artifacts=[{digest:d1,bytes:raw1},{digest:d2,bytes:raw2}];
+  cpClock=t2;refused=false;
+  try{await executive.execute(authority,trust(t2),actualAction,actualBundle,[{digest:d1,bytes:raw2},artifacts[1]]);}catch{refused=true;}
+  assert(refused&&artifactObjects.size===0,"invalid actual artifact bytes rejected before writes");
+  denyAdvance=true;
+  const pending=await executive.run(authority,trust(t2),async()=>({action:actualAction,bundle:actualBundle,artifacts}),task.id);
+  assert(pending.status==="committed_checkpoint_pending"&&pending.learning.length===0,"committed review not exposed as learning before checkpoint");
+  const pendingState=await makeExecutive().state(authority,trust(t2));
+  assert(pendingState.checkpointPending&&pendingState.learning[0].status==="awaiting_checkpoint"&&signedCheckpoint.sequence===1,"restart sees unanchored commit explicitly");
+  refused=false;
+  try{await executive.select(authority,trust(t2));}catch{refused=true;}
+  assert(refused,"pending checkpoint blocks next cognitive execution");
+  denyAdvance=false;
+  const learned=await makeExecutive().advance(authority,trust(t2));
+  assert(learned.learning[0].status==="reviewed_evidence"&&learned.beliefAssessments[0].status==="supported_by_review"&&signedCheckpoint.sequence===2,"checkpoint reconciliation publishes deterministic qualitative learning");
+  assert(learned.beliefAssessments[0].calibratedConfidence===null&&JSON.stringify(rootState)===before,"learning preserves historical confidence and memory");
+  const priorArtifact=artifactObjects.get(d1);artifactObjects.delete(d1);
+  assert((await makeExecutive().state(authority,trust(t2))).beliefAssessments[0].status==="artifact_unavailable","missing actual artifact suppresses active assessment");
+  artifactObjects.set(d1,priorArtifact);
+  const cpSaved=signedCheckpoint;signedCheckpoint={...cpSaved,digest:"f".repeat(64)};refused=false;
+  try{await makeExecutive().state(authority,trust(t2));}catch{refused=true;}
+  assert(refused,"tampered independent checkpoint refused");signedCheckpoint=cpSaved;
+  refused=false;
+  try{await makeExecutive().state(authority,trust(t3));}catch{refused=true;}
+  assert(refused,"stale checkpoint refuses execution");
+  const cpHeadPath=[...cpObjects.keys()].find(p=>p.endsWith("/head.json")),cpHead=cpObjects.get(cpHeadPath);
+  cpObjects.delete(cpHeadPath);refused=false;
+  try{await makeExecutive().state(authority,trust(t2));}catch{refused=true;}
+  assert(refused,"independently anchored memory cannot reset on head deletion");
+  cpObjects.set(cpHeadPath,cpHead);
+  const retried=await makeExecutive().execute(authority,trust(t2),actualAction,actualBundle,artifacts);
+  assert(retried.status==="anchored"&&retried.committed.status==="already_committed"&&retried.learning.length===1,"anchored execution retries without duplicate learning");
   change({kind:"retire",keyId:"s1"},t3);
   assert(replay(t3).reappraisal.length===0,"integrated prospective retirement preserves historical replay");
   change({kind:"compromise",keyId:"s2",affectedFrom:t2},t3);
