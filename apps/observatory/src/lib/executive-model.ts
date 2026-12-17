@@ -43,14 +43,14 @@ export function prepareMemoryContext(graph:UnifiedMemory,before:ExecutiveState,p
     const unique=new Map<string,MemoryReference>();
     for(const n of matches){const k=n.kind+":"+n.sourceDigest;if(!unique.has(k))unique.set(k,{kind:n.kind as MemoryReference["kind"],digest:n.sourceDigest});}
     const references=[...unique.values()].slice(0,8);
-    const selected=new Set(matches.filter(n=>references.some(r=>r.digest===n.sourceDigest&&r.kind===n.kind)).map(n=>n.id));
+    const unresolved=new Set(graph.issues.map(i=>i.nodeId));
     objectives[o]={priorDigest:prior,priorInWindow:prior!==null&&graph.nodes.some(n=>n.kind==="revision"&&n.authority==="executive"&&n.sourceDigest===prior),references,
-      unresolvedReferences:Math.min(8,new Set(graph.issues.filter(i=>selected.has(i.nodeId)).map(i=>i.nodeId)).size)};
+      unresolvedReferences:references.filter(r=>matches.some(n=>n.kind===r.kind&&n.sourceDigest===r.digest&&unresolved.has(n.id))).length};
   }
   return {format:"brain-memory-context-v1",rootDigest:before.rootDigest,canonicalRootDigest:graph.canonicalRootDigest,headDigest:previousDigest,
     headSequence:before.sequence,graphDigest:historicalDigest(graph),historyComplete:graph.historyComplete,objectives};
 }
-function validateMemoryContext(value:MemoryContext,before:ExecutiveState,previousDigest:string|null):MemoryContext{
+export function validateMemoryContext(value:MemoryContext,before:ExecutiveState,previousDigest:string|null):MemoryContext{
   if(!record(value)||value.format!=="brain-memory-context-v1"||value.rootDigest!==before.rootDigest||
     value.headDigest!==previousDigest||value.headSequence!==before.sequence||!DIGEST.test(value.canonicalRootDigest)||!DIGEST.test(value.graphDigest)||
     typeof value.historyComplete!=="boolean"||!record(value.objectives))throw Error("memory_context_invalid");

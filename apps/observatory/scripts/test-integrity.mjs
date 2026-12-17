@@ -533,6 +533,15 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
   const integrated=buildUnifiedMemory(rooted,rootHash,await cognitive.history(8));
   assert(integrated.edges.some(e=>e.relation==="retrieved_context")&&integrated.edges.some(e=>e.relation==="compared_prior_knowledge"),"graph reflects actual context retrieval and comparison");
   assert(JSON.stringify(memoryRoot)===beforeMemory,"memory-guided execution preserves historical source");
+  const reconstruction=await cognitive.auditLatestMemory(prepare);
+  assert(reconstruction.status==="reconstructed"&&reconstruction.headSequence===5&&!reconstruction.independentRollbackAnchor,"latest context independently reconstructed from its original predecessor");
+  rejected=false;try{await cognitive.auditLatestMemory(async(h,state)=>({...await prepare(h,state),graphDigest:"f".repeat(64)}));}catch{rejected=true;}
+  assert(rejected,"context reconstruction mismatch rejected");
+  assert((await freshLedger.auditLatestMemory(prepare)).status==="no_memory_context","missing context never certified");
+  // A stale memory receipt must be rejected before acquisition.
+  let acquired=false;now="2027-02-01T05:00:00.000Z";
+  rejected=false;try{await cognitive.run("operator",async o=>{acquired=true;return observe(o);},clock,"dependency_currency",undefined,async()=>oldContext);}catch{rejected=true;}
+  assert(rejected&&!acquired,"stale memory context rejected before external acquisition");
 
 }
 
@@ -582,6 +591,7 @@ assert(!hookSrc.includes(" as any"), "hook must not use as any");
   assert(commandExecutionMessage("c",{status:"committed",latest:{commandBatch:[{id:"c"}],decision:"abstain"}}).includes("no knowledge revision"),"abstention remains explicit");
   assert(commandExecutionMessage("c",{status:"committed",latest:{commandBatch:[{id:"c"}],decision:"match"}}).includes("revision verified"),"verified selected command revision reported");
   assert(commandExecutionMessage("c",null).includes("unconfirmed"),"failed execution does not discard durable receipt");
+  assert(commandExecutionMessage("c",{status:"committed",latest:{commandBatch:[{id:"c"}],decision:"match",learningResult:{kind:"confirmed_unchanged"}}}).includes("no new revision"),"corroboration never reported as a new revision");
 }
 
 if (failures.length) {

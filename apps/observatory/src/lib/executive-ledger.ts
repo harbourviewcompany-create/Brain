@@ -1,7 +1,7 @@
 /** Generic CAS ledger, independently exercisable with an isolated storage adapter. */
 import { historicalDigest } from "./historical-memory";
 import { planCommandBatch, type CommandReference } from "./executive-command";
-import { buildExecutiveEvent, canRun, initialExecutive, selectInvestigation, selectMemoryInvestigation, verifyExecutiveEvent, verifyExecutiveLink, type ExecutiveEvent, type Objective, type Observation, type Trigger, type MemoryContext, type ExecutiveState } from "./executive-model";
+import { buildExecutiveEvent, canRun, initialExecutive, selectInvestigation, selectMemoryInvestigation, validateMemoryContext, verifyExecutiveEvent, verifyExecutiveLink, type ExecutiveEvent, type Objective, type Observation, type Trigger, type MemoryContext, type ExecutiveState } from "./executive-model";
 export type ExecutiveStorage={read:(path:string)=>Promise<{value:unknown;etag:string}|null>;create:(path:string,value:unknown)=>Promise<void>;publish:(path:string,value:unknown,etag:string|null)=>Promise<void>};
 const hex=/^[a-f0-9]{64}$/;
 export function executiveLedger(storage:ExecutiveStorage,rootDigest:string,prefix:string) {
@@ -36,8 +36,7 @@ export function executiveLedger(storage:ExecutiveStorage,rootDigest:string,prefi
     if(!canRun(current.state,trigger,startedAt))return {status:"already_attempted" as const,...current};
     const batch=!requested&&loadCommands?await loadCommands(current.state.commandCursor??0):[];
     const plan=planCommandBatch(current.state.commandCursor??0,batch);
-    const memory=prepareMemory?await prepareMemory(await historyFrom(current,8),current.state):undefined;
-    if(prepareMemory&&!memory)throw Error("executive_memory_required");
+    const memory=prepareMemory?validateMemoryContext(await prepareMemory(await historyFrom(current,8),current.state),current.state,current.latest?.digest??null):undefined;
     const objective=requested??plan.objective??(memory?selectMemoryInvestigation(current.state,memory):selectInvestigation(current.state));
     const observations=await acquire(objective);
     const candidate=buildExecutiveEvent(current.state,current.latest?.digest??null,trigger,objective,startedAt,clock(),observations,batch.length?batch:undefined,memory);
@@ -112,5 +111,18 @@ export function executiveLedger(storage:ExecutiveStorage,rootDigest:string,prefi
       independentRollbackAnchor:false as const};
   }
   async function history(limit=16){return historyFrom(await read(),limit);}
-  return {read,run,linked,audit,history};
+  /** Reconstruct the context actually used at the observed head from its
+   * predecessor, not from the newer graph. No memory writes or acquisition. */
+  async function auditLatestMemory(prepare:(history:Awaited<ReturnType<typeof history>>,state:ExecutiveState)=>Promise<MemoryContext>){
+    const current=await read(),latest=current.latest;
+    if(!latest?.memoryContext)return {status:"no_memory_context" as const,headDigest:latest?.digest??null,headSequence:current.state.sequence,independentRollbackAnchor:false as const};
+    const prior=latest.previousDigest?await event(latest.previousDigest):null;
+    verifyExecutiveLink(latest,prior);
+    const previous={state:prior?.after??initialExecutive(rootDigest),latest:prior,etag:null};
+    const rebuilt=validateMemoryContext(await prepare(await historyFrom(previous,8),previous.state),previous.state,prior?.digest??null);
+    if(historicalDigest(rebuilt)!==historicalDigest(latest.memoryContext))throw Error("executive_memory_context_mismatch");
+    return {status:"reconstructed" as const,headDigest:latest.digest,headSequence:current.state.sequence,contextDigest:historicalDigest(rebuilt),
+      graphDigest:rebuilt.graphDigest,historyComplete:rebuilt.historyComplete,independentRollbackAnchor:false as const};
+  }
+  return {read,run,linked,audit,history,auditLatestMemory};
 }

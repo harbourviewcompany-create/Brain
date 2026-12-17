@@ -1,7 +1,7 @@
 import { operatorCookieFromHeader, operatorSessionConfig, verifySession } from "@/lib/operator-session";
 import { continuationEnabled, rootContext, readOperatorCommands } from "@/lib/continuation-store";
 import { continuationBlockers } from "@/lib/cognitive-recovery";
-import { auditExecutive, executeExecutive, readExecutive, readUnifiedMemory } from "@/lib/executive-store";
+import { auditExecutive, auditLatestExecutiveMemory, executeExecutive, readExecutive, readUnifiedMemory } from "@/lib/executive-store";
 import { queryUnifiedMemory } from "@/lib/unified-memory";
 import { isObjective } from "@/lib/executive-model";
 export const dynamic="force-dynamic";
@@ -20,6 +20,10 @@ export async function GET(request:Request) {
   const denied=await guard(request);if(denied)return denied;
   try{
     const params=new URL(request.url).searchParams;
+    if(params.get("memory_context_audit")==="1"){
+      try{return Response.json(await auditLatestExecutiveMemory(),{headers});}
+      catch{return Response.json({detail:"executive_memory_context_unverified"},{status:503,headers});}
+    }
     if(params.get("memory")==="1"){
       const query=params.get("q");
       if(query!==null&&query.length>240)return Response.json({detail:"memory_query_invalid"},{status:400,headers});

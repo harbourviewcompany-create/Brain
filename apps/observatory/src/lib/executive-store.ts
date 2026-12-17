@@ -37,6 +37,14 @@ export async function executeExecutive(trigger:Trigger,objective?:Objective) {
   return {status,state,latest,verification_scope:"head_and_immediate_predecessor",continuous_daemon:false};
 }
 
+export async function auditLatestExecutiveMemory(){
+  const {root,rootDigest}=await rootContext();
+  const selection=historicalSelection(process.env);
+  if(!selection||selection.rawSha256!==rootDigest)throw Error("memory_root_selection_changed");
+  const authority=executiveLedger(storage,rootDigest,`sovereign/continuations/v1/${rootDigest}/executive-v1`);
+  return authority.auditLatestMemory(async (history,before)=>prepareMemoryContext(buildUnifiedMemory(root,selection.sha256,history),before,history.headDigest));
+}
+
 export async function auditExecutive(anchor?:{sequence:number;digest:string},limit=16) {
   return (await ledger()).audit(anchor,limit);
 }
