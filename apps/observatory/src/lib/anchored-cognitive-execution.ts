@@ -73,11 +73,21 @@ export function anchoredCognitiveExecution(storage:InvestigationStorage,captures
       if(!task)throw Error("cognitive_task_missing");
       const anchored=event.sequence<=anchor.sequence;
       learning.push({eventDigest:event.digest,sequence:event.sequence,taskId:task.id,beliefId:task.beliefId,predictionId:task.predictionId,
-        investigationId:event.investigationId,disposition:bundle.disposition,artifactDigests:bundle.evidence.map(e=>e.artifactDigest),
+        investigationId:event.investigationId,reviewDigest:event.receiptDigest,disposition:bundle.disposition,artifactDigests:bundle.evidence.map(e=>e.artifactDigest),
         status:!anchored?"awaiting_checkpoint":compromised.has(event.receiptDigest)?"reappraisal_required":!available?"artifact_unavailable":"reviewed_evidence",
         confidenceChange:null,truth:"not_established" as const});
     }
-    return {anchor,saved,tasks:verified.tasks,learning,checkpointPending:saved.head.sequence!==anchor.sequence};
+    // The current qualitative belief assessment is derived from the same
+    // committed review event. Reopening never silently carries an old verdict
+    // into a new round. Prior revisions remain available in learning.
+    const beliefAssessments=verified.tasks.filter(t=>t.kind==="evidence_review").map(task=>{
+      const active=learning.find(l=>l.reviewDigest===task.reviewDigest&&l.investigationId===task.investigationId);
+      const status=active?.status==="reviewed_evidence"?active.disposition==="supports"?"supported_by_review":active.disposition==="contradicts"?"contradicted_by_review":"inconclusive":
+        active?.status??"review_pending";
+      return {beliefId:task.beliefId,investigationId:task.investigationId,status,
+        revisionEventDigest:active?.eventDigest??null,legacyConfidencePreserved:true,calibratedConfidence:null,truth:"not_established" as const};
+    });
+    return {anchor,saved,tasks:verified.tasks,learning,beliefAssessments,checkpointPending:saved.head.sequence!==anchor.sequence};
   }
   async function advance(authority:unknown,trust:Trust){
     const before=await state(authority,trust);
@@ -105,22 +115,22 @@ export function anchoredCognitiveExecution(storage:InvestigationStorage,captures
     const committed=await ledger.submit(authority,trust,before.anchor,action,bundle);
     try{
       const after=await advance(authority,trust);
-      return {status:"anchored" as const,committed,learning:after.learning};
+      return {status:"anchored" as const,committed,learning:after.learning,beliefAssessments:after.beliefAssessments};
     }catch{
       // The transaction may be committed but is NOT independently anchored.
       // No second memory write or success assertion on an uncertain checkpoint.
-      return {status:"committed_checkpoint_pending" as const,committed,learning:[]};
+      return {status:"committed_checkpoint_pending" as const,committed,learning:[],beliefAssessments:[]};
     }
   }
   async function select(authority:unknown,trust:Trust){
     const current=await state(authority,trust);
     if(current.checkpointPending)throw Error("cognitive_checkpoint_reconciliation_required");
     const task=current.tasks.find(t=>t.status==="awaiting_evidence")??current.tasks.find(t=>t.status==="queued")??null;
-    return {task,learning:current.learning};
+    return {task,learning:current.learning,beliefAssessments:current.beliefAssessments};
   }
   async function run(authority:unknown,trust:Trust,acquire:(task:Readonly<Task>)=>Promise<{action:InvestigationAction;bundle:Bundle|null;artifacts:readonly Capture[]}>){
     const selected=await select(authority,trust);
-    if(!selected.task)return {status:"idle" as const,learning:selected.learning};
+    if(!selected.task)return {status:"idle" as const,learning:selected.learning,beliefAssessments:selected.beliefAssessments};
     const input=await acquire(Object.freeze({...selected.task}));
     if(input.action.taskId!==selected.task.id)throw Error("cognitive_acquisition_task_mismatch");
     const now=clock();
