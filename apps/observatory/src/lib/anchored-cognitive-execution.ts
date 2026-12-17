@@ -85,7 +85,8 @@ export function anchoredCognitiveExecution(storage:InvestigationStorage,captures
     // External service must independently verify and monotonically CAS its head.
     try{await checkpoints.advance(before.anchor,{sequence:before.saved.head.sequence,digest:before.saved.head.eventDigest});}catch{/* read back */}
     const after=await state(authority,{...trust,now:clock()});
-    if(after.checkpointPending)throw Error("cognitive_checkpoint_publication_pending");
+    if(after.checkpointPending||after.anchor.sequence<before.saved.head.sequence||
+      after.saved.envelope.journal.events[before.saved.head.sequence-1]?.digest!==before.saved.head.eventDigest)throw Error("cognitive_checkpoint_publication_pending");
     return after;
   }
   async function execute(authority:unknown,trust:Trust,action:InvestigationAction,bundle:Bundle|null,artifacts:readonly Capture[]){
@@ -124,8 +125,8 @@ export function anchoredCognitiveExecution(storage:InvestigationStorage,captures
     if(input.action.taskId!==selected.task.id)throw Error("cognitive_acquisition_task_mismatch");
     const now=clock();
     if(!iso(now)||!iso(input.action.at)||input.action.at>now||Date.parse(now)-Date.parse(input.action.at)>300000)throw Error("cognitive_acquisition_clock_invalid");
-    // The signed witness time is the admission instant, bounded against the trusted runtime clock.
-    return execute(authority,{...trust,now:input.action.at},input.action,input.bundle,input.artifacts);
+    // Admission uses a fresh trusted runtime clock; the signed witness time may precede it within the bounded window.
+    return execute(authority,{...trust,now},input.action,input.bundle,input.artifacts);
   }
   return {state,advance,execute,select,run};
 }
