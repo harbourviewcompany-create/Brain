@@ -49,9 +49,10 @@ export function emptyInvestigationJournal(root:SnapshotPayload,rootDigest:string
 }
 function transition(tasks:Map<string,Task>,journal:Journal,action:InvestigationAction,verifyReceipt:ReceiptVerifier,legacyAt:string|null):Event{
   if(!record(action)||Object.keys(action).sort().join("|")!=="at|kind|receiptDigest|requestDigest|taskId"||
-    !iso(action.at)||!hex.test(action.taskId)||!hex.test(action.requestDigest)||
+    !iso(action.at)||typeof action.taskId!=="string"||!hex.test(action.taskId)||
+    typeof action.requestDigest!=="string"||!hex.test(action.requestDigest)||
     !["open","record_review","reopen"].includes(action.kind)||
-    (action.receiptDigest!==null&&!hex.test(action.receiptDigest)))throw Error("invalid_investigation_action");
+    (action.receiptDigest!==null&&(typeof action.receiptDigest!=="string"||!hex.test(action.receiptDigest))))throw Error("invalid_investigation_action");
   if(journal.events.length>=MAX_EVENTS)throw Error("investigation_capacity_reached");
   const prior=journal.events.at(-1);
   if((prior?.at??legacyAt??"")>action.at)throw Error("investigation_clock_rollback");
