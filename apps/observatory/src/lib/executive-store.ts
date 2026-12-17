@@ -6,7 +6,7 @@ import { acquireObservations } from "./executive-acquisition";
 import type { Objective, Trigger } from "./executive-model";
 import { takeCommandBatch } from "./executive-command";
 import {anchoredCognitiveExecution,type CheckpointPort,type CapturePort} from "./anchored-cognitive-execution";
-import {privateInvestigationStorage} from "./investigation-blob-storage";
+import {privateInvestigationStorage,privateInvestigationCaptures} from "./investigation-blob-storage";
 function encoded(value:unknown) {
   const body=JSON.stringify(value);
   if(Buffer.byteLength(body)>MAX_JOURNAL_BYTES)throw Error("executive_object_size");
@@ -38,7 +38,7 @@ export async function auditExecutive(anchor?:{sequence:number;digest:string},lim
 // The integrated path is available to a trusted server-side orchestrator only.
 // Existing executive-v1 endpoints and schedules remain unchanged until cutover.
 export async function anchoredExecutiveContext(config:{
-  frozenLegacyHead:string;checkpointPublicKeyPem:string;checkpoints:CheckpointPort;captures:CapturePort;
+  frozenLegacyHead:string;checkpointPublicKeyPem:string;checkpoints:CheckpointPort;captures?:CapturePort;
 }){
   const {root,rootDigest}=await rootContext();
   const liveLegacy=await readContinuation();
@@ -47,6 +47,6 @@ export async function anchoredExecutiveContext(config:{
   const legacy={...liveLegacy,cycles:liveLegacy.cycles.slice(0,count)};
   const token=process.env.BLOB_READ_WRITE_TOKEN?.trim();
   if(!token)throw Error("anchored_executive_storage_unconfigured");
-  return anchoredCognitiveExecution(privateInvestigationStorage(token),config.captures,config.checkpoints,
+  return anchoredCognitiveExecution(privateInvestigationStorage(token),config.captures??privateInvestigationCaptures(token,rootDigest,config.frozenLegacyHead),config.checkpoints,
     config.checkpointPublicKeyPem,root,rootDigest,legacy,config.frozenLegacyHead);
 }
