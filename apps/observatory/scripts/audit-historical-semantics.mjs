@@ -4,6 +4,7 @@
  */
 import {readFileSync,statSync} from "node:fs";
 import {createHash} from "node:crypto";
+import {pathToFileURL} from "node:url";
 
 function auditHistoricalSemantics(snapshot) {
   if (!snapshot || typeof snapshot !== "object" || Array.isArray(snapshot)) throw Error("snapshot_object_required");
@@ -88,6 +89,9 @@ function runSemanticSelfTests() {
   return {status:"passed",assertionGroups:10};
 }
 
+export {auditHistoricalSemantics};
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
 const args=process.argv.slice(2);
 if(args.length===1&&args[0]==="--self-test"){console.log(JSON.stringify(runSemanticSelfTests()));}
 else {
@@ -100,4 +104,5 @@ else {
     const parsed=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(raw));
     console.log(JSON.stringify({rawDigestMatches:true,...auditHistoricalSemantics(parsed)},null,2));
   } catch { console.error("Audit refused: invalid input, size, digest or snapshot structure. No memory content emitted."); process.exitCode=1; }
+}
 }
