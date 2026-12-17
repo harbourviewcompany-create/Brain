@@ -499,6 +499,25 @@ for (const token of [
 }
 assert(!hookSrc.includes(" as any"), "hook must not use as any");
 
+
+{
+  const {continuationBlockers,projectLegacyContradiction,commandExecutionMessage}=await loadProduction("src/lib/cognitive-recovery.ts");
+  const valid={BRAIN_CONTINUATION_MODE:"enabled",BRAIN_RUNTIME_MODE:"sovereign",CRON_SECRET:"configured",BLOB_READ_WRITE_TOKEN:"configured"};
+  assert(continuationBlockers(valid).length===0,"valid continuation configuration");
+  assert(continuationBlockers({...valid,BRAIN_API_URL:"https://unexpected.invalid"}).includes("runtime_authority_conflict"),"conflicting authority fails closed");
+  assert(continuationBlockers({...valid,CRON_SECRET:""}).includes("scheduler_credential_missing"),"missing scheduler credential diagnosed");
+  const known=new Set(["b1","b2"]),row={id:"c",left:"b1",right:"b2"};
+  const projected=projectLegacyContradiction(row,known);
+  assert(JSON.stringify(projected.belief_ids)===JSON.stringify(["b1","b2"]),"explicit historical pair recovered");
+  assert(!("belief_ids" in row)&&!("supporting_evidence_ids" in projected)&&!("status" in projected),"checkpoint unmodified; missing evidence/status not invented");
+  assert(projectLegacyContradiction({...row,right:"missing"},known).belief_ids===undefined,"dangling historical pair not projected");
+  assert(projectLegacyContradiction({...row,belief_ids:null},known).belief_ids===null,"explicit malformed collection remains visible");
+  assert(commandExecutionMessage("c",{status:"committed",latest:{commandBatch:[{id:"c"},{id:"other"}],decision:"match"}}).includes("different investigation"),"different selected command not reported as completed");
+  assert(commandExecutionMessage("c",{status:"committed",latest:{commandBatch:[{id:"c"}],decision:"abstain"}}).includes("no knowledge revision"),"abstention remains explicit");
+  assert(commandExecutionMessage("c",{status:"committed",latest:{commandBatch:[{id:"c"}],decision:"match"}}).includes("revision verified"),"verified selected command revision reported");
+  assert(commandExecutionMessage("c",null).includes("unconfirmed"),"failed execution does not discard durable receipt");
+}
+
 if (failures.length) {
   console.error("integrity regressions failed:");
   for (const failure of failures) console.error(" -", failure);

@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import type { ExecutiveEvent, ExecutiveState, Objective } from "@/lib/executive-model";
-type View={state:ExecutiveState;latest:ExecutiveEvent|null;status?:string};
+type View={state:ExecutiveState;latest:ExecutiveEvent|null;status?:string;checkpointTicks?:number;commandCount?:number;execution_status?:string};
 const titles:Record<Objective,string>={deployment_alignment:"Deployment alignment",dependency_currency:"Dependency currency"};
 export function CognitiveExecutivePanel() {
   const [data,setData]=useState<View|null>(null);
@@ -10,10 +10,10 @@ export function CognitiveExecutivePanel() {
   useEffect(()=>{
     const controller=new AbortController();
     async function load(){
-      try{const r=await fetch("/api/brain/executive",{cache:"no-store",signal:controller.signal});
-        if(!r.ok)throw Error("Executive history unavailable");
+      try{const r=await fetch("/api/brain/executive?diagnostics=1",{cache:"no-store",signal:controller.signal});
+        if(!r.ok){const body=await r.json().catch(()=>null);throw Error(typeof body?.detail==="string"?body.detail:"Executive history unavailable");}
         const v=await r.json() as View;if(!controller.signal.aborted){setData(v);setError(null);}}
-      catch{if(!controller.signal.aborted)setError("Executive history unavailable");}
+      catch(e){if(!controller.signal.aborted){setError(e instanceof Error?e.message:"Executive history unavailable");setData(null);}}
     }
     void load();
     const timer=window.setInterval(()=>{void load();},60000);
@@ -31,7 +31,9 @@ export function CognitiveExecutivePanel() {
     <p className="text-cockpit-muted">Evidence-linked investigation · historical memory remains immutable. Scheduled and operator-triggered execution, not a continuous daemon.</p>
     {error&&<p role="status" className="text-cockpit-muted">{error}</p>}
     {data&&<><p>{data.state.completed} evidence-complete investigations · {data.state.sequence} recorded attempts</p>
-      <p>Command cursor: {data.state.commandCursor??0}</p>
+      <p>Command cursor: {data.state.commandCursor??0}{data.commandCount!==undefined?` / ${data.commandCount} durable commands`:""}</p>
+      {data.checkpointTicks!==undefined&&<p>Verified historical checkpoint: {data.checkpointTicks} cycles (immutable)</p>}
+      {!data.latest&&<p>No committed executive attempt has been observed.</p>}
       {data.status==="already_attempted"&&<p>Operator investigation already attempted this hour.</p>}
       {data.latest&&<div className="space-y-1"><strong>{titles[data.latest.objective]}</strong><p>Decision: {data.latest.decision==="abstain"?"Insufficient evidence":data.latest.decision}</p>
         {data.latest.commandBatch&&<p>{data.latest.commandBatch.length} command records evaluated for supported investigation intent.</p>}

@@ -1,5 +1,6 @@
 import { operatorCookieFromHeader, operatorSessionConfig, verifySession } from "@/lib/operator-session";
-import { continuationEnabled } from "@/lib/continuation-store";
+import { continuationEnabled, rootContext, readOperatorCommands } from "@/lib/continuation-store";
+import { continuationBlockers } from "@/lib/cognitive-recovery";
 import { auditExecutive, executeExecutive, readExecutive } from "@/lib/executive-store";
 import { isObjective } from "@/lib/executive-model";
 export const dynamic="force-dynamic";
@@ -11,13 +12,26 @@ async function guard(request:Request) {
   if(!config)return Response.json({detail:"operator_auth_not_configured"},{status:503,headers});
   if(!await verifySession(config,operatorCookieFromHeader(request.headers.get("cookie"))))
     return Response.json({detail:"operator_session_required"},{status:401,headers});
-  if(process.env.VERCEL_ENV!=="production"||!continuationEnabled())return Response.json({detail:"executive_not_enabled"},{status:503,headers});
+  if(process.env.VERCEL_ENV!=="production"||!continuationEnabled())return Response.json({detail:"executive_not_enabled",blockers:[...(process.env.VERCEL_ENV!=="production"?["not_production"]:[]),...continuationBlockers(process.env)]},{status:503,headers});
   return null;
 }
 export async function GET(request:Request) {
   const denied=await guard(request);if(denied)return denied;
   try{
     const params=new URL(request.url).searchParams;
+    if(params.get("diagnostics")==="1"){
+      // Authenticated read-only probes; do not initialize or modify any ledger.
+      let checkpointTicks:number;
+      try{checkpointTicks=(await rootContext()).root.ticks;}
+      catch{return Response.json({detail:"historical_checkpoint_unverified",stage:"checkpoint"},{status:503,headers});}
+      let commandCount:number;
+      try{commandCount=(await readOperatorCommands()).total;}
+      catch{return Response.json({detail:"operator_journal_unverified",stage:"command_journal",checkpointTicks},{status:503,headers});}
+      try{
+        const executive=await readExecutive();
+        return Response.json({...executive,checkpointTicks,commandCount,stage:"verified_read",execution_status:executive.latest?"recorded_attempt":"no_recorded_attempt"},{headers});
+      }catch{return Response.json({detail:"executive_history_unverified",stage:"executive_ledger",checkpointTicks,commandCount},{status:503,headers});}
+    }
     if(params.get("audit")==="1"){
       const digest=params.get("anchor_digest"),sequence=params.get("anchor_sequence");
       if((digest===null)!==(sequence===null)|| (digest!==null&&(!/^[a-f0-9]{64}$/.test(digest)||!/^\d+$/.test(sequence??"")||!Number.isSafeInteger(Number(sequence))||Number(sequence)<1)))

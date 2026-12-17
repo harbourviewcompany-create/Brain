@@ -2,6 +2,7 @@
 
 import { FormEvent, useEffect, useMemo, useState, type CSSProperties } from "react";
 import { submitBrainCommand } from "@/lib/api";
+import { commandExecutionMessage } from "@/lib/cognitive-recovery";
 import { CognitiveExecutivePanel } from "./CognitiveExecutivePanel";
 import { buildLivingBrainModel } from "@/lib/living-brain";
 import { readMotionPreference, writeMotionPreference, type MotionMode } from "@/lib/motion-preference";
@@ -112,7 +113,15 @@ export function LivingCognitiveMachine({ snapshot, history, scene, loading, poll
       const id = String(receipt.inbox_id ?? receipt.id ?? "").trim();
       const result = receipt.result;
       const action = result && typeof result === "object" && "nextAction" in result && typeof result.nextAction === "string" ? result.nextAction : null;
-      setCommandStatus(receipt.status==="recorded_for_executive" ? "Investigation recorded. Run the next executive cycle or await scheduled execution." : action ? `Recorded and investigated: ${action}` : id ? `Accepted into durable cognition · ${id}` : "Accepted into durable cognition");
+      if(receipt.status==="recorded_for_executive"&&id){
+        setCommandStatus("Command recorded durably; requesting the next verified executive cycle…");
+        // The command receipt is already durable. Failure of this second
+        // authenticated request must never cause re-submission of the command.
+        try{
+          const execution=await fetch("/api/brain/executive",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({next_cycle:true})});
+          setCommandStatus(commandExecutionMessage(id,execution.ok?await execution.json():null));
+        }catch{setCommandStatus(commandExecutionMessage(id,null));}
+      }else setCommandStatus(action ? `Recorded and investigated: ${action}` : id ? `Accepted into durable cognition · ${id}` : "Accepted into durable cognition");
     } catch (error) {
       setCommandStatus(null);
       setCommandError(error instanceof Error ? error.message : String(error));
@@ -152,7 +161,7 @@ export function LivingCognitiveMachine({ snapshot, history, scene, loading, poll
         </div>
         <div className={styles.liveMetrics} aria-label="Live Brain status">
           <span><small>STATE</small><b>{loading ? "SYNC" : !snapshot && pollError ? "UNAVAILABLE" : model.state.toUpperCase()}</b></span>
-          <span><small>CYCLES</small><b>{typeof snapshot?.runner?.ticks === "number" && Number.isFinite(snapshot.runner.ticks) ? snapshot.runner.ticks : typeof snapshot?.health?.heartbeat?.ticks === "number" && Number.isFinite(snapshot.health.heartbeat.ticks) ? snapshot.health.heartbeat.ticks : "—"}</b></span>
+          <span><small>{snapshot?.runner?.historical_read_only ? "CHECKPOINT CYCLES" : "CYCLES"}</small><b>{typeof snapshot?.runner?.ticks === "number" && Number.isFinite(snapshot.runner.ticks) ? snapshot.runner.ticks : typeof snapshot?.health?.heartbeat?.ticks === "number" && Number.isFinite(snapshot.health.heartbeat.ticks) ? snapshot.health.heartbeat.ticks : "—"}</b></span>
         </div>
         <button className={styles.graphButton} type="button" onClick={onOpenGraph}>Graph</button>
       </header>

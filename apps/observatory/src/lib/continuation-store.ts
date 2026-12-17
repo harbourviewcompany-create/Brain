@@ -6,10 +6,9 @@ import { emptyJournal, nextCycle, verifyJournal, MAX_JOURNAL_BYTES, type Continu
 import { emptyCommands, verifyCommands } from "./operator-cognition";
 import { archiveRef, COMMAND_PAGE_SIZE, findRequest, initialSegment, lastSequence, needsEarlierPage, nextSegmentCommand, parseRequest, rollSegment, verifySegment, type ArchiveRef, type CommandSegment, type RequestInput } from "./operator-segments";
 
+import { continuationBlockers } from "./cognitive-recovery";
 export function continuationEnabled(env: Record<string,string|undefined> = process.env): boolean {
-  return env.BRAIN_CONTINUATION_MODE === "enabled" && env.BRAIN_RUNTIME_MODE === "sovereign"
-    && !env.BRAIN_API_URL?.trim() && !!env.CRON_SECRET?.trim()
-    && !!env.BLOB_READ_WRITE_TOKEN?.trim();
+  return continuationBlockers(env).length===0;
 }
 
 export async function readJournal(path: string): Promise<{value:unknown;etag:string}|null> {
