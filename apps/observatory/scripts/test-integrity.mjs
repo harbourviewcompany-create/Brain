@@ -802,8 +802,8 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
   try{await makeExecutive().state(authority,trust(t2));}catch{refused=true;}
   assert(refused,"tampered independent checkpoint refused");signedCheckpoint=cpSaved;
   refused=false;
-  try{await makeExecutive().state(authority,trust(t3));}catch{refused=true;}
-  assert(refused,"stale checkpoint refuses execution");
+  cpClock=t3;try{await makeExecutive().state(authority,trust(t3));}catch{refused=true;}
+  assert(refused,"stale checkpoint refuses execution");cpClock=t2;
   const cpHeadPath=[...cpObjects.keys()].find(p=>p.endsWith("/head.json")),cpHead=cpObjects.get(cpHeadPath);
   cpObjects.delete(cpHeadPath);refused=false;
   try{await makeExecutive().state(authority,trust(t2));}catch{refused=true;}
@@ -811,6 +811,31 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
   cpObjects.set(cpHeadPath,cpHead);
   const retried=await makeExecutive().execute(authority,trust(t2),actualAction,actualBundle,artifacts);
   assert(retried.status==="anchored"&&retried.committed.status==="already_committed"&&retried.learning.length===1,"anchored execution retries without duplicate learning");
+  // Service-side signer independently replays from its separately retained CAS pointer.
+  const {independentCheckpointService}=await import(moduleUrl("independent-checkpoint-service",["historical-memory","segmented-investigations","authority-history","anchored-cognitive-execution"]));
+  let serviceAnchor={sequence:1,digest:opened.committed.event.digest};
+  const repo={async read(){return serviceAnchor?{...serviceAnchor}:null;},
+    async compareAndSet(expected,next){if(historicalDigest(expected)!==historicalDigest(serviceAnchor))return false;serviceAnchor={...next};return true;}};
+  const service=independentCheckpointService({repository:repo,reader:cpStorage,captures:artifactPort,root:rootState,rootDigest,legacy,legacyHead:initialAnchor.digest,
+    privateKeyPem:checkpointKey.privateKey.export({type:"pkcs8",format:"pem"}),loadAuthority:async()=>({authority,trust:trust(cpClock)}),clock:()=>cpClock});
+  const servicePrior=await service.read();
+  refused=false;
+  try{await service.advance(servicePrior,{sequence:2,digest:"f".repeat(64)});}catch{refused=true;}
+  assert(refused&&serviceAnchor.sequence===1,"independent signer rejects a fabricated proposed memory head");
+  artifactObjects.delete(d1);refused=false;
+  try{await service.advance(servicePrior,{sequence:2,digest:retried.committed.event.digest});}catch{refused=true;}
+  assert(refused&&serviceAnchor.sequence===1,"independent signer rejects publication when artifact bytes are missing");
+  artifactObjects.set(d1,priorArtifact);
+  await service.advance(servicePrior,{sequence:2,digest:retried.committed.event.digest});
+  assert((await service.read()).sequence===2&&serviceAnchor.digest===retried.committed.event.digest,"independent service replays, verifies artifacts and advances separate CAS anchor");
+  refused=false;
+  try{await service.advance(servicePrior,{sequence:2,digest:retried.committed.event.digest});}catch{refused=true;}
+  assert(refused,"independent signer rejects stale checkpoint CAS");
+  const serviceExecutive=anchoredCognitiveExecution(cpStorage,artifactPort,service,pem(checkpointKey),rootState,rootDigest,legacy,initialAnchor.digest,()=>cpClock);
+  assert((await serviceExecutive.state(authority,trust(t2))).beliefAssessments[0].status==="supported_by_review","executive consumes actual independently verified service checkpoint");
+  const savedServiceAnchor=serviceAnchor;serviceAnchor=null;refused=false;
+  try{await service.read();}catch{refused=true;}
+  assert(refused,"missing independent repository cannot silently bootstrap");serviceAnchor=savedServiceAnchor;
   change({kind:"retire",keyId:"s1"},t3);
   assert(replay(t3).reappraisal.length===0,"integrated prospective retirement preserves historical replay");
   change({kind:"compromise",keyId:"s2",affectedFrom:t2},t3);
