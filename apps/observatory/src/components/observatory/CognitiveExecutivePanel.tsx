@@ -34,10 +34,19 @@ export function CognitiveExecutivePanel() {
       <p>Command cursor: {data.state.commandCursor??0}{data.commandCount!==undefined?` / ${data.commandCount} durable commands`:""}</p>
       {data.checkpointTicks!==undefined&&<p>Verified historical checkpoint: {data.checkpointTicks} cycles (immutable)</p>}
       {!data.latest&&<p>No committed executive attempt has been observed.</p>}
+      {data.state.workspace&&<div className="rounded border border-cockpit-border p-2 space-y-1"><strong>Persistent cognitive workspace</strong>
+        <p>{data.state.workspace.slots.length}/{data.state.workspace.capacity} attention slots · {titles[data.state.workspace.focus]}</p>
+        <p>Last committed workspace sequence: {data.state.workspace.sequence}</p>
+        <p>{Object.entries(data.state.workspace.tasks).map(([key,task])=>titles[key as Objective]+": "+task.status.replaceAll("_"," ")).join(" · ")}</p>
+        <p>Evicted attention references remain in the underlying memory ledger.</p></div>}
       {data.status==="already_attempted"&&<p>Operator investigation already attempted this hour.</p>}
       {data.latest&&<div className="space-y-1"><strong>{titles[data.latest.objective]}</strong><p>Decision: {data.latest.decision==="abstain"?"Insufficient evidence":data.latest.decision}</p>
         {data.latest.commandBatch&&<p>{data.latest.commandBatch.length} command records evaluated for supported investigation intent.</p>}
-        <p className="break-words">{data.latest.revision?.statement??"No knowledge revision was made."}</p><small>{data.latest.completedAt}</small></div>}
+        <p className="break-words">{data.latest.revision?.statement??"No knowledge revision was made."}</p>
+        {data.latest.learningResult&&<p>Learning outcome: {data.latest.learningResult.kind.replaceAll("_"," ")}</p>}
+        {data.latest.reasoning&&<p>Logical evaluation: {data.latest.reasoning.result.verdict} · {data.latest.reasoning.facts.length} attributed facts · {data.latest.evictedAttention?.length??0} attention references evicted</p>}
+        {data.latest.memoryContext&&<p>Verified read context: {data.latest.memoryContext.objectives[data.latest.objective].references.length} historical references · predecessor sequence {data.latest.memoryContext.headSequence} · {data.latest.memoryContext.historyComplete?"complete observed ancestry":"bounded ancestry"}</p>}
+        <small>{data.latest.completedAt}</small></div>}
       {Object.values(data.state.knowledge).map(k=><div key={k.objective} className="rounded border border-cockpit-border p-2 break-words"><strong>{titles[k.objective]} · revision {k.revision}</strong><p>{k.statement}</p><small>{k.observedAt}</small></div>)}</>}
     <p>In Inspect or Solve mode, submit “investigate deployment alignment” or “investigate dependency currency” to queue a supported investigation.</p>
     <button type="button" disabled={busy} onClick={()=>void investigate()} className="rounded border border-cockpit-border px-3 py-2 disabled:opacity-50">Run next executive cycle</button>

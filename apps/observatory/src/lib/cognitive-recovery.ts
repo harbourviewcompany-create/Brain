@@ -16,7 +16,7 @@ export function projectLegacyContradiction(row:Record<string,unknown>,known:Read
   return {...row,belief_ids:[left,right],relationship_projection:"historical_left_right"};
 }
 export function commandExecutionMessage(receiptId:string,result:unknown):string{
-  const value=result as {status?:unknown;latest?:{commandBatch?:Array<{id?:unknown;sequence?:unknown}>;decision?:unknown};state?:{commandCursor?:unknown}}|null;
+  const value=result as {status?:unknown;latest?:{commandBatch?:Array<{id?:unknown;sequence?:unknown}>;decision?:unknown;learningResult?:{kind?:unknown}};state?:{commandCursor?:unknown}}|null;
   if(!value||!["committed","committed_reconciled","concurrent_attempt_committed","already_attempted"].includes(String(value.status)))return "Command recorded durably; executive completion unconfirmed.";
   const batch=value.latest?.commandBatch;
   // The selected supported command is the final item of a verified command batch.
@@ -24,6 +24,7 @@ export function commandExecutionMessage(receiptId:string,result:unknown):string{
   if(selected?.id!==receiptId)return value.status==="already_attempted"?"Command recorded; hourly execution budget already used.":"Command recorded; a different investigation was executed. This command remains unconfirmed.";
   const decision=value.latest?.decision;
   if(decision==="abstain")return "Investigation recorded and executed; insufficient evidence, no knowledge revision.";
+  if(value.latest?.learningResult?.kind==="confirmed_unchanged")return "Investigation executed; fresh evidence corroborates prior knowledge, no new revision.";
   if(decision==="match"||decision==="difference")return "Investigation executed; evidence-linked knowledge revision verified.";
   return "Command recorded durably; executive completion unconfirmed.";
 }
