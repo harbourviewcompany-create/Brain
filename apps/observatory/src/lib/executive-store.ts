@@ -1,5 +1,6 @@
 import { put } from "@vercel/blob";
 import { readJournal, rootContext, readOperatorCommandBatch, readContinuation } from "./continuation-store";
+import {historicalDigest} from "./historical-memory";
 import { MAX_JOURNAL_BYTES } from "./cognitive-continuation";
 import { executiveLedger, type ExecutiveStorage } from "./executive-ledger";
 import { acquireObservations } from "./executive-acquisition";
@@ -28,6 +29,7 @@ export async function readExecutive() {
   return {state,latest,verification_scope:"head_and_immediate_predecessor",continuous_daemon:false};
 }
 export async function executeExecutive(trigger:Trigger,objective?:Objective) {
+  if(executiveMode()!=="legacy")throw Error("legacy_executive_disabled");
   const {status,state,latest}=await (await ledger()).run(trigger,acquireObservations,()=>new Date().toISOString(),objective,async after=>takeCommandBatch(after,await readOperatorCommandBatch(after)));
   return {status,state,latest,verification_scope:"head_and_immediate_predecessor",continuous_daemon:false};
 }
@@ -59,4 +61,93 @@ export async function executeAnchoredExecutive(config:{frozenLegacyHead:string;c
   acquire:Parameters<Awaited<ReturnType<typeof anchoredExecutiveContext>>["run"]>[2],requestedTaskId?:string){
   const context=await anchoredExecutiveContext({...config,checkpoints:remoteCheckpointPort(config.checkpointEndpoint,config.checkpointCredential)});
   return context.run(authority,{...trust,now:new Date().toISOString()},acquire,requestedTaskId);
+}
+
+/** One explicit production execution selector. Missing/invalid anchored configuration
+ * never falls back to the legacy writer. The default preserves current operation
+ * until the operator completes and verifies the cutover.
+ */
+const anchoredKeys=["BRAIN_ANCHORED_LEGACY_HEAD","BRAIN_ANCHORED_CHECKPOINT_PUBLIC_KEY",
+  "BRAIN_ANCHORED_CHECKPOINT_ENDPOINT","BRAIN_ANCHORED_CHECKPOINT_CREDENTIAL",
+  "BRAIN_ANCHORED_AUTHORITY_HEAD","BRAIN_ANCHORED_AUTHORITY_HISTORY","BRAIN_ANCHORED_GOVERNANCE_PUBLIC_KEY",
+  "BRAIN_ANCHORED_WITNESS_PUBLIC_KEY","BRAIN_ANCHORED_ACQUISITION_ENDPOINT","BRAIN_ANCHORED_ACQUISITION_CREDENTIAL"] as const;
+export function executiveMode(env:Record<string,string|undefined>=process.env):"legacy"|"anchored"{
+  const mode=env.BRAIN_EXECUTIVE_MODE??"legacy";
+  if(mode!=="legacy"&&mode!=="anchored")throw Error("executive_mode_invalid");
+  return mode;
+}
+export function executiveActivationReadiness(env:Record<string,string|undefined>=process.env){
+  const missing=anchoredKeys.filter(k=>!env[k]?.trim());
+  return {mode:executiveMode(env),missing_configuration:missing,configured:missing.length===0,
+    live_provider_verified:false,production_enabled:env.VERCEL_ENV==="production"&&env.BRAIN_EXECUTIVE_MODE==="anchored"};
+}
+async function configuredAnchoredContext(){
+  if(executiveMode()!=="anchored"||process.env.VERCEL_ENV!=="production")throw Error("anchored_execution_not_enabled");
+  if(!executiveActivationReadiness().configured)throw Error("anchored_configuration_incomplete");
+  const env=(key:typeof anchoredKeys[number])=>process.env[key]!.trim();
+  const legacyHead=env("BRAIN_ANCHORED_LEGACY_HEAD"),authorityHead=env("BRAIN_ANCHORED_AUTHORITY_HEAD");
+  if(!/^[a-f0-9]{64}$/.test(legacyHead)||!/^[a-f0-9]{64}$/.test(authorityHead))throw Error("anchored_digest_invalid");
+  const {rootDigest}=await rootContext();
+  const authority:unknown=JSON.parse(env("BRAIN_ANCHORED_AUTHORITY_HISTORY"));
+  const trust={authority:{rootDigest,headDigest:authorityHead,governancePublicKeyPem:env("BRAIN_ANCHORED_GOVERNANCE_PUBLIC_KEY")},
+    witnessPublicKeyPem:env("BRAIN_ANCHORED_WITNESS_PUBLIC_KEY"),now:new Date().toISOString()};
+  const context=await anchoredExecutiveContext({frozenLegacyHead:legacyHead,
+    checkpointPublicKeyPem:env("BRAIN_ANCHORED_CHECKPOINT_PUBLIC_KEY"),
+    checkpoints:remoteCheckpointPort(env("BRAIN_ANCHORED_CHECKPOINT_ENDPOINT"),env("BRAIN_ANCHORED_CHECKPOINT_CREDENTIAL"))});
+  const endpoint=new URL(env("BRAIN_ANCHORED_ACQUISITION_ENDPOINT"));
+  if(endpoint.protocol!=="https:"||endpoint.username||endpoint.password||endpoint.hash||endpoint.search)throw Error("anchored_acquisition_endpoint_invalid");
+  return {authority,trust,context,endpoint,credential:env("BRAIN_ANCHORED_ACQUISITION_CREDENTIAL")};
+}
+type AnchoredContext=Awaited<ReturnType<typeof configuredAnchoredContext>>;
+type Acquisition=Parameters<AnchoredContext["context"]["run"]>[2];
+function remoteAcquisition(c:AnchoredContext):Acquisition{
+  return async (task,learningContext)=>{
+    // An opening is only planning, not evidence or a completed learning event.
+    if(task.status==="queued")return {action:{taskId:task.id,kind:"open",at:new Date().toISOString(),
+      requestDigest:historicalDigest({schema:"brain-open-investigation-v1",id:task.investigationId}),receiptDigest:null},bundle:null,artifacts:[]};
+    const request=JSON.stringify({task,learning:learningContext.learning.slice(-8),beliefAssessments:learningContext.beliefAssessments.filter(b=>b.beliefId===task.beliefId)});
+    if(Buffer.byteLength(request)>262144)throw Error("anchored_acquisition_request_limit");
+    const response=await fetch(c.endpoint,{method:"POST",headers:{"content-type":"application/json","authorization":"Bearer "+c.credential},
+      body:request,redirect:"error",cache:"no-store",signal:AbortSignal.timeout(10000)});
+    if(!response.ok||!response.body)throw Error("anchored_acquisition_unavailable");
+    const reader=response.body.getReader(),chunks:Uint8Array[]=[];let size=0;
+    try{while(true){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;
+      if(size>1048576){await reader.cancel();throw Error("anchored_acquisition_response_limit");}chunks.push(value);}}
+    finally{reader.releaseLock();}
+    const raw=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(Buffer.concat(chunks))) as {action?:unknown;bundle?:unknown;artifacts?:unknown};
+    if(!raw||!raw.action||!raw.bundle||!Array.isArray(raw.artifacts)||raw.artifacts.length>32)throw Error("anchored_acquisition_invalid");
+    const artifacts=raw.artifacts.map(item=>{
+      if(!item||typeof item.digest!=="string"||!/^[a-f0-9]{64}$/.test(item.digest)||typeof item.base64!=="string"||item.base64.length>349528)
+        throw Error("anchored_acquisition_artifact_invalid");
+      const bytes=Buffer.from(item.base64,"base64");
+      if(bytes.toString("base64")!==item.base64)throw Error("anchored_acquisition_artifact_invalid");
+      return {digest:item.digest,bytes};
+    });
+    // The existing execution contract independently validates all action,
+    // source/reviewer/witness signatures, digest bindings and actual bytes.
+    return {action:raw.action,bundle:raw.bundle,artifacts} as Awaited<ReturnType<Acquisition>>;
+  };
+}
+function anchoredView(value:Awaited<ReturnType<AnchoredContext["context"]["state"]>>,status:string){
+  return {mode:"anchored" as const,status,sequence:value.saved.head.sequence,anchored_sequence:value.anchor.sequence,
+    checkpoint_pending:value.checkpointPending,reviewed:value.learning.filter(l=>l.status==="reviewed_evidence").length,
+    tasks:value.tasks.map(t=>({id:t.id,kind:t.kind,beliefId:t.beliefId,status:t.status,round:t.round})),
+    assessments:value.beliefAssessments,continuous_daemon:false,calibrated_confidence:false};
+}
+export async function readConfiguredExecutive(){
+  if(executiveMode()==="legacy")return {...await readExecutive(),mode:"legacy" as const};
+  const c=await configuredAnchoredContext();
+  return anchoredView(await c.context.state(c.authority,c.trust),"verified_state");
+}
+export async function executeConfiguredExecutive(trigger:Trigger,objective?:Objective,taskId?:string){
+  if(executiveMode()==="legacy"){
+    if(taskId)throw Error("legacy_task_unsupported");
+    return {...await executeExecutive(trigger,objective),mode:"legacy" as const};
+  }
+  if(objective!==undefined)throw Error("anchored_legacy_objective_unsupported");
+  const c=await configuredAnchoredContext();
+  const before=await c.context.state(c.authority,c.trust);
+  if(before.checkpointPending)return anchoredView(await c.context.advance(c.authority,c.trust),"checkpoint_reconciled");
+  const result=await c.context.run(c.authority,c.trust,remoteAcquisition(c),taskId);
+  return anchoredView(await c.context.state(c.authority,c.trust),result.status);
 }
