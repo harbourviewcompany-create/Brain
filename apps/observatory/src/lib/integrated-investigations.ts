@@ -53,7 +53,7 @@ function validateBundle(input:unknown,action:Readonly<InvestigationAction>,task:
   const {receiptDigest,...expectedAction}=action;
   if(historicalDigest(b.action)!==historicalDigest(expectedAction)||!iso(b.witness.observedAt)||
     b.witness.observedAt!==action.at||b.witness.observedAt>trust.now||
-    (mode==="admission"&&action.at!==trust.now))throw Error("review_action_or_clock_mismatch");
+    (mode==="admission"&&Date.parse(trust.now)-Date.parse(action.at)>300000))throw Error("review_action_or_clock_mismatch");
   const {witness,...witnessed}=b;
   const signature=witness.signature;
   if(typeof signature!=="string"||!/^[A-Za-z0-9_-]{86}$/.test(signature)||
@@ -118,7 +118,7 @@ export function replayIntegratedInvestigations(value:unknown,root:SnapshotPayloa
 export function appendIntegratedInvestigation(value:Envelope,root:SnapshotPayload,rootDigest:string,legacy:unknown,authority:unknown,trust:Trust,action:InvestigationAction,bundle:Bundle|null){
   const state=replayIntegratedInvestigations(value,root,rootDigest,legacy,authority,trust);
   const history=verifyAuthorityHistory(authority,trust.authority);
-  if(action.at!==trust.now)throw Error("integrated_admission_clock");
+  if(!iso(action.at)||!iso(trust.now)||action.at>trust.now||Date.parse(trust.now)-Date.parse(action.at)>300000)throw Error("integrated_admission_clock");
   const task=state.tasks.find(t=>t.id===action.taskId);
   if(!task)throw Error("integrated_task_unknown");
   if(action.kind==="open"){
