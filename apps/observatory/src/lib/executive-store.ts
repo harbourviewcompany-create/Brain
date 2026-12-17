@@ -4,7 +4,8 @@ import {historicalDigest} from "./historical-memory";
 import { MAX_JOURNAL_BYTES } from "./cognitive-continuation";
 import { executiveLedger, type ExecutiveStorage } from "./executive-ledger";
 import { acquireObservations } from "./executive-acquisition";
-import type { Objective, Trigger } from "./executive-model";
+import {anchoredKeys,executiveMode,executiveActivationReadiness,type Objective,type Trigger} from "./executive-model";
+export {executiveMode,executiveActivationReadiness} from "./executive-model";
 import { takeCommandBatch } from "./executive-command";
 import {anchoredCognitiveExecution,type CheckpointPort,type CapturePort} from "./anchored-cognitive-execution";
 import {privateInvestigationStorage,privateInvestigationCaptures} from "./investigation-blob-storage";
@@ -67,27 +68,13 @@ export async function executeAnchoredExecutive(config:{frozenLegacyHead:string;c
  * never falls back to the legacy writer. The default preserves current operation
  * until the operator completes and verifies the cutover.
  */
-const anchoredKeys=["BRAIN_ANCHORED_LEGACY_HEAD","BRAIN_ANCHORED_CHECKPOINT_PUBLIC_KEY",
-  "BRAIN_ANCHORED_CHECKPOINT_ENDPOINT","BRAIN_ANCHORED_CHECKPOINT_CREDENTIAL",
-  "BRAIN_ANCHORED_AUTHORITY_HEAD","BRAIN_ANCHORED_AUTHORITY_HISTORY","BRAIN_ANCHORED_GOVERNANCE_PUBLIC_KEY",
-  "BRAIN_ANCHORED_WITNESS_PUBLIC_KEY","BRAIN_ANCHORED_ACQUISITION_ENDPOINT","BRAIN_ANCHORED_ACQUISITION_CREDENTIAL"] as const;
-export function executiveMode(env:Record<string,string|undefined>=process.env):"legacy"|"anchored"{
-  const mode=env.BRAIN_EXECUTIVE_MODE??"legacy";
-  if(mode!=="legacy"&&mode!=="anchored")throw Error("executive_mode_invalid");
-  return mode;
-}
-export function executiveActivationReadiness(env:Record<string,string|undefined>=process.env){
-  const missing=anchoredKeys.filter(k=>!env[k]?.trim());
-  return {mode:executiveMode(env),missing_configuration:missing,configured:missing.length===0,
-    live_provider_verified:false,production_enabled:env.VERCEL_ENV==="production"&&env.BRAIN_EXECUTIVE_MODE==="anchored"};
-}
-async function configuredAnchoredContext(){
-  if(executiveMode()!=="anchored"||process.env.VERCEL_ENV!=="production")throw Error("anchored_execution_not_enabled");
+async function configuredAnchoredContext(preflight=false){
+  if((!preflight&&executiveMode()!=="anchored")||process.env.VERCEL_ENV!=="production")throw Error("anchored_execution_not_enabled");
   if(!executiveActivationReadiness().configured)throw Error("anchored_configuration_incomplete");
   const env=(key:typeof anchoredKeys[number])=>process.env[key]!.trim();
   const legacyHead=env("BRAIN_ANCHORED_LEGACY_HEAD"),authorityHead=env("BRAIN_ANCHORED_AUTHORITY_HEAD");
   if(!/^[a-f0-9]{64}$/.test(legacyHead)||!/^[a-f0-9]{64}$/.test(authorityHead))throw Error("anchored_digest_invalid");
-  const {rootDigest}=await rootContext();
+  const {root,rootDigest}=await rootContext();
   const authority:unknown=JSON.parse(env("BRAIN_ANCHORED_AUTHORITY_HISTORY"));
   const trust={authority:{rootDigest,headDigest:authorityHead,governancePublicKeyPem:env("BRAIN_ANCHORED_GOVERNANCE_PUBLIC_KEY")},
     witnessPublicKeyPem:env("BRAIN_ANCHORED_WITNESS_PUBLIC_KEY"),now:new Date().toISOString()};
@@ -96,7 +83,7 @@ async function configuredAnchoredContext(){
     checkpoints:remoteCheckpointPort(env("BRAIN_ANCHORED_CHECKPOINT_ENDPOINT"),env("BRAIN_ANCHORED_CHECKPOINT_CREDENTIAL"))});
   const endpoint=new URL(env("BRAIN_ANCHORED_ACQUISITION_ENDPOINT"));
   if(endpoint.protocol!=="https:"||endpoint.username||endpoint.password||endpoint.hash||endpoint.search)throw Error("anchored_acquisition_endpoint_invalid");
-  return {authority,trust,context,endpoint,credential:env("BRAIN_ANCHORED_ACQUISITION_CREDENTIAL")};
+  return {authority,trust,context,endpoint,root,credential:env("BRAIN_ANCHORED_ACQUISITION_CREDENTIAL")};
 }
 type AnchoredContext=Awaited<ReturnType<typeof configuredAnchoredContext>>;
 type Acquisition=Parameters<AnchoredContext["context"]["run"]>[2];
@@ -105,7 +92,10 @@ function remoteAcquisition(c:AnchoredContext):Acquisition{
     // An opening is only planning, not evidence or a completed learning event.
     if(task.status==="queued")return {action:{taskId:task.id,kind:"open",at:new Date().toISOString(),
       requestDigest:historicalDigest({schema:"brain-open-investigation-v1",id:task.investigationId}),receiptDigest:null},bundle:null,artifacts:[]};
-    const request=JSON.stringify({task,learning:learningContext.learning.slice(-8),beliefAssessments:learningContext.beliefAssessments.filter(b=>b.beliefId===task.beliefId)});
+    const belief=c.root.beliefs.find(b=>b.id===task.beliefId);
+    if(!belief||typeof belief.statement!=="string"||!belief.statement.trim())throw Error("anchored_acquisition_claim_missing");
+    // Send only the selected claim to the explicitly configured private acquisition service.
+    const request=JSON.stringify({task,claim:belief.statement,learning:learningContext.learning.slice(-8),beliefAssessments:learningContext.beliefAssessments.filter(b=>b.beliefId===task.beliefId)});
     if(Buffer.byteLength(request)>262144)throw Error("anchored_acquisition_request_limit");
     const response=await fetch(c.endpoint,{method:"POST",headers:{"content-type":"application/json","authorization":"Bearer "+c.credential},
       body:request,redirect:"error",cache:"no-store",signal:AbortSignal.timeout(10000)});
@@ -150,4 +140,21 @@ export async function executeConfiguredExecutive(trigger:Trigger,objective?:Obje
   if(before.checkpointPending)return anchoredView(await c.context.advance(c.authority,c.trust),"checkpoint_reconciled");
   const result=await c.context.run(c.authority,c.trust,remoteAcquisition(c),taskId);
   return anchoredView(await c.context.state(c.authority,c.trust),result.status);
+}
+
+/** Authenticated, metadata-only readiness. Does not acquire or publish anything. */
+export async function readExecutiveActivation(){
+  const readiness=executiveActivationReadiness();
+  const result={...readiness,historical_root_verified:false,independent_checkpoint_verified:false,
+    committed_sequence:null as number|null,anchored_sequence:null as number|null};
+  if(process.env.VERCEL_ENV!=="production")return result;
+  try{await rootContext();result.historical_root_verified=true;}catch{return result;}
+  if(!readiness.configured)return result;
+  try{
+    const c=await configuredAnchoredContext(true);
+    const state=await c.context.state(c.authority,c.trust);
+    result.independent_checkpoint_verified=true;
+    result.committed_sequence=state.saved.head.sequence;result.anchored_sequence=state.anchor.sequence;
+  }catch{/* report unavailable, never infer provider success */}
+  return result;
 }
