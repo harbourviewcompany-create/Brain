@@ -335,6 +335,44 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
   assert(planInvestigation(rootState,journal.cycles).kind==="await_observation","idle operation cannot fabricate new work");
   assert(nextCycle(rootState,journal,"2026-01-02T00:00:00.000Z")===null,"idle day cannot inflate completed cycle count");
   assert(JSON.stringify(rootState)===before,"historical root is never mutated");
+  // V2 preserves the exact legacy journal and distinguishes investigation kinds.
+  const legacySrc=fs.readFileSync(path.join(root,"src/lib/cognitive-continuation.ts"),"utf8");
+  const legacyJs=ts.transpileModule(legacySrc,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText.replace('from "./historical-memory"','from '+JSON.stringify(histUrl));
+  const legacyUrl="data:text/javascript;base64,"+Buffer.from(legacyJs).toString("base64");
+  const {emptyInvestigationJournal,replayInvestigationJournal,appendInvestigationAction}=await loadProduction("src/lib/investigation-lifecycle.ts",c=>c.replace('from "./historical-memory"','from '+JSON.stringify(histUrl)).replace('from "./cognitive-continuation"','from '+JSON.stringify(legacyUrl)));
+  const oldJournal=JSON.stringify(journal);
+  const authority=new Map();
+  const verify=(action,task)=>authority.get(action.receiptDigest)===JSON.stringify([action.kind,task.investigationId]);
+  const replay=v=>replayInvestigationJournal(v,rootState,digest,journal,verify);
+  let v2=emptyInvestigationJournal(rootState,digest,journal);
+  const state=replay(v2);
+  const evidenceTask=state.tasks.find(t=>t.kind==="evidence_review");
+  const predictionTask=state.tasks.find(t=>t.kind==="prediction_review");
+  assert(evidenceTask?.status==="queued"&&predictionTask?.status==="awaiting_evidence","v2 separates evidence and prediction investigations");
+  assert(evidenceTask.id!==predictionTask.id&&predictionTask.legacyDigest===cycle.digest&&evidenceTask.legacyDigest===null,"v2 distinct identities preserve legacy receipt");
+  const action=(kind,n,receiptDigest=null,taskId=evidenceTask.id,at="2026-01-02T00:00:00.000Z")=>({taskId,kind,at,requestDigest:historicalDigest({request:n}),receiptDigest});
+  const append=(a)=>appendInvestigationAction(v2,rootState,digest,journal,a,verify);
+  const refused=(a,reason)=>{try{append(a);return false;}catch(e){return e.message===reason;}};
+  assert(refused(action("record_review",1,"1".repeat(64)),"investigation_transition_invalid"),"cannot record review before opening");
+  v2=append(action("open",2));
+  assert(replay(v2).tasks.find(t=>t.id===evidenceTask.id).status==="awaiting_evidence","opening does not certify knowledge");
+  assert(refused(action("open",2),"investigation_request_reused"),"duplicate request rejected");
+  assert(refused(action("record_review",3,"1".repeat(64)),"investigation_receipt_unverified_or_reused"),"unverified review rejected");
+  const review="2".repeat(64),reopen="3".repeat(64);
+  authority.set(review,JSON.stringify(["record_review",evidenceTask.investigationId]));
+  v2=append(action("record_review",4,review));
+  assert(replay(v2).tasks.find(t=>t.id===evidenceTask.id).status==="review_recorded","authorized review receipt recorded without changing belief");
+  assert(refused(action("reopen",5,review),"investigation_receipt_unverified_or_reused"),"receipt replay rejected");
+  authority.set(reopen,JSON.stringify(["reopen",evidenceTask.investigationId]));
+  v2=append(action("reopen",6,reopen));
+  const renewed=replay(v2).tasks.find(t=>t.id===evidenceTask.id);
+  assert(renewed.round===2&&renewed.investigationId!==evidenceTask.investigationId&&renewed.status==="awaiting_evidence","authorized reopening yields fresh investigation identity");
+  assert(refused(action("record_review",7,review),"investigation_receipt_unverified_or_reused"),"old review cannot be reused for a new round");
+  assert(refused(action("record_review",8,"4".repeat(64),evidenceTask.id,"2026-01-01T00:00:00.000Z"),"investigation_clock_rollback"),"clock rollback rejected");
+  let tampered=false;
+  try{replay({...v2,events:v2.events.map((e,i)=>i===0?{...e,sequence:99}:e)});}catch{tampered=true;}
+  assert(tampered,"tampered investigation event rejected");
+  assert(JSON.stringify(journal)===oldJournal&&JSON.stringify(rootState)===before&&verifyJournal(journal,rootState,digest).cycles[0].digest===cycle.digest,"v1 journal and historical root unchanged by v2");
 }
 
 const integritySrc = fs.readFileSync(path.join(root, "src/lib/integrity.ts"), "utf8");
