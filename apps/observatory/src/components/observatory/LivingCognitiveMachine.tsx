@@ -2,6 +2,7 @@
 
 import { FormEvent, useEffect, useMemo, useState, type CSSProperties } from "react";
 import { submitBrainCommand } from "@/lib/api";
+import { CognitiveExecutivePanel } from "./CognitiveExecutivePanel";
 import { buildLivingBrainModel } from "@/lib/living-brain";
 import { readMotionPreference, writeMotionPreference, type MotionMode } from "@/lib/motion-preference";
 import type { BrainCommandMode } from "@/types/living-brain";
@@ -77,6 +78,7 @@ export function LivingCognitiveMachine({ snapshot, history, scene, loading, poll
   const [command, setCommand] = useState("");
   const [mode, setMode] = useState<BrainCommandMode>("solve");
   const [submitting, setSubmitting] = useState(false);
+  const [pendingRequest, setPendingRequest] = useState<{content:string;mode:BrainCommandMode;id:string}|null>(null);
   const [commandStatus, setCommandStatus] = useState<string | null>(null);
   const [commandError, setCommandError] = useState<string | null>(null);
   const [region, setRegion] = useState("attention");
@@ -102,9 +104,15 @@ export function LivingCognitiveMachine({ snapshot, history, scene, loading, poll
     setCommandError(null);
     setCommandStatus("Submitting to the canonical perception pipeline…");
     try {
-      const receipt = await submitBrainCommand(content, mode);
+      const request = pendingRequest?.content === content && pendingRequest.mode === mode
+        ? pendingRequest : {content,mode,id:new Date().toISOString()+":"+crypto.randomUUID()};
+      setPendingRequest(request);
+      const receipt = await submitBrainCommand(content, mode, request.id);
+      setPendingRequest(null);
       const id = String(receipt.inbox_id ?? receipt.id ?? "").trim();
-      setCommandStatus(id ? `Accepted into durable cognition · ${id}` : "Accepted into durable cognition");
+      const result = receipt.result;
+      const action = result && typeof result === "object" && "nextAction" in result && typeof result.nextAction === "string" ? result.nextAction : null;
+      setCommandStatus(receipt.status==="recorded_for_executive" ? "Investigation recorded. Run the next executive cycle or await scheduled execution." : action ? `Recorded and investigated: ${action}` : id ? `Accepted into durable cognition · ${id}` : "Accepted into durable cognition");
     } catch (error) {
       setCommandStatus(null);
       setCommandError(error instanceof Error ? error.message : String(error));
@@ -193,6 +201,8 @@ export function LivingCognitiveMachine({ snapshot, history, scene, loading, poll
           )) : <p>No operator commands are present in the durable signal stream.</p>}
         </details>
       </section>
+
+      {snapshot?.health?.status === "historical_read_only" && <CognitiveExecutivePanel />}
 
       <main className={styles.brainStage}>
         <div className={styles.cortex} aria-hidden="true">

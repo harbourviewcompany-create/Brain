@@ -6,6 +6,10 @@ import {
   operatorCookieFromHeader,
   operatorSessionConfig,
   verifySession,
+  OPERATOR_COOKIE,
+  renewTrustedSession,
+  isTrustedRenewalNavigation,
+  sessionCookieOptions,
 } from "@/lib/operator-session";
 
 /**
@@ -66,7 +70,15 @@ export async function middleware(request: NextRequest) {
     return unauthorized(request, "operator_session_required", 401);
   }
 
-  return NextResponse.next();
+  const response = NextResponse.next();
+  if (!isApiPath(pathname) && isTrustedRenewalNavigation(request.method, request.headers)) {
+    const renewed = await renewTrustedSession(config, cookie);
+    if (renewed) {
+      response.cookies.set(OPERATOR_COOKIE, renewed.value, sessionCookieOptions(renewed.maxAge));
+      response.headers.set("cache-control", "private, no-store");
+    }
+  }
+  return response;
 }
 
 export const config = {
