@@ -1,6 +1,6 @@
 import { operatorCookieFromHeader, operatorSessionConfig, verifySession } from "@/lib/operator-session";
 import { continuationEnabled } from "@/lib/continuation-store";
-import { auditExecutive, executeConfiguredExecutive, readConfiguredExecutive, executiveMode, executiveActivationReadiness } from "@/lib/executive-store";
+import { auditExecutive, executeConfiguredExecutive, readConfiguredExecutive, executiveMode, readExecutiveActivation } from "@/lib/executive-store";
 import { isObjective } from "@/lib/executive-model";
 export const dynamic="force-dynamic";
 export const runtime="nodejs";
@@ -18,7 +18,7 @@ export async function GET(request:Request) {
   const params=new URL(request.url).searchParams;
   const denied=await guard(request,params.get("activation")==="1");if(denied)return denied;
   try{
-    if(params.get("activation")==="1")return Response.json(executiveActivationReadiness(),{headers});
+    if(params.get("activation")==="1")return Response.json(await readExecutiveActivation(),{headers});
     if(params.get("audit")==="1"){
       if(executiveMode()!=="legacy")return Response.json({detail:"use_anchored_state_for_current_execution"},{status:409,headers});
       const digest=params.get("anchor_digest"),sequence=params.get("anchor_sequence");
