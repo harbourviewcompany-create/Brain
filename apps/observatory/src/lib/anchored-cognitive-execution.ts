@@ -54,10 +54,13 @@ export function anchoredCognitiveExecution(storage:InvestigationStorage,captures
     const history=verifyAuthorityHistory(authority,trust.authority);
     if(history.entries.some(e=>e.fingerprint===fp)||der(checkpointPublicKeyPem).equals(der(trust.authority.governancePublicKeyPem))||
       der(checkpointPublicKeyPem).equals(der(trust.witnessPublicKeyPem)))throw Error("cognitive_checkpoint_not_independent");
-    return verifyCognitiveCheckpoint(await checkpoints.read(),rootDigest,legacyHead,checkpointPublicKeyPem,trust.now);
+    const signed=await checkpoints.read();
+    return verifyCognitiveCheckpoint(signed,rootDigest,legacyHead,checkpointPublicKeyPem,clock());
   }
   async function state(authority:unknown,trust:Trust){
-    const anchor=await checkpoint(authority,trust),saved=await ledger.read(authority,trust,anchor);
+    const anchor=await checkpoint(authority,trust);
+    trust={...trust,now:clock()};
+    const saved=await ledger.read(authority,trust,anchor);
     if(saved.head.legacyHead!==legacyHead)throw Error("cognitive_legacy_head_mismatch");
     const verified=replayIntegratedInvestigations(saved.envelope,root,rootDigest,legacy,authority,trust);
     const learning=[];
@@ -100,6 +103,7 @@ export function anchoredCognitiveExecution(storage:InvestigationStorage,captures
     return after;
   }
   async function execute(authority:unknown,trust:Trust,action:InvestigationAction,bundle:Bundle|null,artifacts:readonly Capture[]){
+    trust={...trust,now:clock()};
     const before=await state(authority,trust);
     if(before.checkpointPending)throw Error("cognitive_checkpoint_reconciliation_required");
     const required=new Set(bundle?.evidence.map(e=>e.artifactDigest)??[]);
@@ -107,12 +111,12 @@ export function anchoredCognitiveExecution(storage:InvestigationStorage,captures
       artifacts.some(a=>!required.has(a.digest)||!captureValid(a.digest,a.bytes)))throw Error("cognitive_artifacts_invalid");
     // Validate admission before any immutable capture writes.
     const existing=before.saved.envelope.journal.events.find(e=>e.requestDigest===action.requestDigest);
-    if(!existing)appendIntegratedInvestigation(before.saved.envelope,root,rootDigest,legacy,authority,trust,action,bundle);
+    if(!existing)appendIntegratedInvestigation(before.saved.envelope,root,rootDigest,legacy,authority,{...trust,now:clock()},action,bundle);
     for(const artifact of artifacts){
       try{await captures.create(artifact.digest,artifact.bytes);}catch{/* verify existing bytes */}
       if(!captureValid(artifact.digest,await captures.read(artifact.digest)))throw Error("cognitive_artifact_write_unconfirmed");
     }
-    const committed=await ledger.submit(authority,trust,before.anchor,action,bundle);
+    const committed=await ledger.submit(authority,{...trust,now:clock()},before.anchor,action,bundle);
     try{
       const after=await advance(authority,trust);
       return {status:"anchored" as const,committed,learning:after.learning,beliefAssessments:after.beliefAssessments};
