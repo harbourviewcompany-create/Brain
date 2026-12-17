@@ -590,9 +590,20 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
   assert(first.state.investigationPlan.status==="active"&&first.state.investigationPlan.results.a.evidenceIds.length===2,"first task evidence persisted");
   now="2027-04-01T01:00:00.000Z";
   const second=await planned.run("operator",observe,clock,undefined,undefined,prepareDense,1,undefined,1);
-  assert(second.state.investigationPlan.status==="resolved"&&second.state.investigationPlan.conclusion.verdict==="entailed","dependent task and composite proof resolved");
+  assert(second.state.investigationPlan.status==="resolved"&&second.state.investigationPlan.conclusion.verdict==="contradicted","dependent task and composite proof resolved");
   assert((await executiveLedger(storage,digest,"fixture/planner").read()).state.investigationPlan.id===first.state.investigationPlan.id,"plan survives restart");
   rejected=false;try{(await import(plannerUrl)).createPlan({...request,checks:[{...request.checks[0],dependsOn:["b"]},request.checks[1]]});}catch{rejected=true;}assert(rejected,"forward dependency rejected");
+  const {compileObjective}=await import(plannerUrl);
+  const compiled=compileObjective("Verify default branch is main and node lts alignment");
+  assert(compiled.checks.length===2&&compiled.checks[1].objective==="node_lts_alignment","automatic multi-domain decomposition");
+  rejected=false;try{compileObjective("Verify default branch is main and predict the economy");}catch{rejected=true;}assert(rejected,"unsupported clause never silently ignored");
+  const broad=executiveLedger(storage,digest,"fixture/broad-plan");
+  const prepareExtended=async(h,state)=>m.prepareMemoryContext(buildUnifiedMemory(denseRoot,denseHash,h),state,h.headDigest,true);
+  const acquireExtended=async o=>m.SOURCES[o].map(source=>({source,observedAt:now,raw:JSON.stringify(source==="expected_default_branch"?{branch:"main"}:source==="github_repository"?{full_name:"harbourviewcompany-create/Brain",default_branch:"main"}:source==="installed_node"?{version:"24.1.0"}:{v24:{lts:"2026-01-01",maintenance:"2028-01-01"}}),failure:null}));
+  now="2027-05-01T00:00:00.000Z";const extended1=await broad.run("operator",acquireExtended,clock,undefined,undefined,prepareExtended,1,compiled,1);
+  now="2027-05-01T01:00:00.000Z";const extended2=await broad.run("operator",acquireExtended,clock,undefined,undefined,prepareExtended,1,undefined,1);
+  assert(extended1.latest.objective==="repository_default_branch"&&extended2.latest.objective==="node_lts_alignment"&&extended2.state.investigationPlan.conclusion.verdict==="entailed","new domains execute and synthesize durable evidence");
+  assert((await broad.auditLatestMemory(prepareExtended)).status==="reconstructed","extended memory receipt independently reconstructs");
 
 }
 

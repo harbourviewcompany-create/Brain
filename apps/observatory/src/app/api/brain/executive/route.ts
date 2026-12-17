@@ -4,7 +4,7 @@ import { continuationBlockers } from "@/lib/cognitive-recovery";
 import { auditExecutive, auditLatestExecutiveMemory, executeExecutive, readExecutive, readUnifiedMemory } from "@/lib/executive-store";
 import { queryUnifiedMemory } from "@/lib/unified-memory";
 import { isObjective } from "@/lib/executive-model";
-import {createPlan,type PlanRequest} from "@/lib/investigation-planner";
+import {compileObjective,createPlan,type PlanRequest} from "@/lib/investigation-planner";
 import { solvePropositions } from "@/lib/propositional-reasoning";
 import { factsAsPremises } from "@/lib/cognitive-workspace";
 export const dynamic="force-dynamic";
@@ -85,8 +85,8 @@ export async function POST(request:Request) {
   }
   if(new URL(request.url).searchParams.get("plan")==="1"){
     let plan:PlanRequest;
-    try{const body=await request.text();if(Buffer.byteLength(body)>8192)throw Error("size");plan=createPlan(JSON.parse(body)).request;}catch{return Response.json({detail:"invalid_plan"},{status:400,headers});}
-    try{return Response.json(await executeExecutive("operator",undefined,plan),{headers});}catch{return Response.json({detail:"plan_commit_unconfirmed"},{status:503,headers});}
+    try{const body=await request.text();if(Buffer.byteLength(body)>8192)throw Error("size");const input=JSON.parse(body);plan=typeof input?.goal==="string"&&input.checks===undefined&&input.query===undefined?compileObjective(input.goal):createPlan(input).request;}catch{return Response.json({detail:"invalid_or_unsupported_plan"},{status:400,headers});}
+    try{const result=await executeExecutive("operator",undefined,plan);return Response.json(result,{status:result.status==="already_attempted"?429:200,headers});}catch{return Response.json({detail:"plan_commit_unconfirmed"},{status:503,headers});}
   }
   let objective:unknown;
   let nextCycle=false;

@@ -119,13 +119,13 @@ export function executiveLedger(storage:ExecutiveStorage,rootDigest:string,prefi
   async function history(limit=16):Promise<HistoryWindow>{return historyFrom(await read(),limit);}
   /** Reconstruct the context actually used at the observed head from its
    * predecessor, not from the newer graph. No memory writes or acquisition. */
-  async function auditLatestMemory(prepare:(history:HistoryWindow,state:ExecutiveState)=>Promise<MemoryContext>){
+  async function auditLatestMemory(prepare:(history:HistoryWindow,state:ExecutiveState,extended?:boolean)=>Promise<MemoryContext>){
     const current=await read(),latest=current.latest;
     if(!latest?.memoryContext)return {status:"no_memory_context" as const,headDigest:latest?.digest??null,headSequence:current.state.sequence,independentRollbackAnchor:false as const};
     const prior=latest.previousDigest?await event(latest.previousDigest):null;
     verifyExecutiveLink(latest,prior);
     const previous={state:prior?.after??initialExecutive(rootDigest),latest:prior,etag:null};
-    const rebuilt=validateMemoryContext(await prepare(await historyFrom(previous,8),previous.state),previous.state,prior?.digest??null);
+    const rebuilt=validateMemoryContext(await prepare(await historyFrom(previous,8),previous.state,latest.memoryContext.format==="brain-memory-context-v2"),previous.state,prior?.digest??null);
     if(historicalDigest(rebuilt)!==historicalDigest(latest.memoryContext))throw Error("executive_memory_context_mismatch");
     return {status:"reconstructed" as const,headDigest:latest.digest,headSequence:current.state.sequence,contextDigest:historicalDigest(rebuilt),
       graphDigest:rebuilt.graphDigest,historyComplete:rebuilt.historyComplete,independentRollbackAnchor:false as const};

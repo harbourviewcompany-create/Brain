@@ -34,7 +34,7 @@ export async function executeExecutive(trigger:Trigger,objective?:Objective,plan
   const authority=executiveLedger(storage,rootDigest,`sovereign/continuations/v1/${rootDigest}/executive-v1`);
   const {status,state,latest}=await authority.run(trigger,acquireObservations,()=>new Date().toISOString(),objective,
     async after=>takeCommandBatch(after,await readOperatorCommandBatch(after)),
-    async (history,before)=>prepareMemoryContext(buildUnifiedMemory(root,selection.sha256,history),before,history.headDigest),1,planRequest,1);
+    async (history,before)=>prepareMemoryContext(buildUnifiedMemory(root,selection.sha256,history),before,history.headDigest,true),1,planRequest,1);
   return {status,state,latest,verification_scope:"head_and_immediate_predecessor",continuous_daemon:false};
 }
 
@@ -43,7 +43,7 @@ export async function auditLatestExecutiveMemory(){
   const selection=historicalSelection(process.env);
   if(!selection||selection.rawSha256!==rootDigest)throw Error("memory_root_selection_changed");
   const authority=executiveLedger(storage,rootDigest,`sovereign/continuations/v1/${rootDigest}/executive-v1`);
-  return authority.auditLatestMemory(async (history,before)=>prepareMemoryContext(buildUnifiedMemory(root,selection.sha256,history),before,history.headDigest));
+  return authority.auditLatestMemory(async (history,before,extended)=>prepareMemoryContext(buildUnifiedMemory(root,selection.sha256,history),before,history.headDigest,extended));
 }
 
 export async function auditExecutive(anchor?:{sequence:number;digest:string},limit=16) {

@@ -14,16 +14,17 @@ export function compareObservedValues(values:[string|null,string|null],digests:[
   const query:Formula={atom:"observations_match"};
   return {format:"brain-reasoning-v1",facts,query,result:solvePropositions(factsAsPremises(facts),query)};
 }
-const objectives=["deployment_alignment","dependency_currency"] as const;
+const core=["deployment_alignment","dependency_currency"] as const;
+const objectives=[...core,"repository_default_branch","node_lts_alignment"] as const;
 const hex=/^[a-f0-9]{64}$/;
 const kinds=["context","observation","knowledge"] as const;
 export function advanceWorkspace(prior:CognitiveWorkspace|undefined,sequence:number,objective:Objective,context:MemoryContext,learning:LearningResult,knowledgeDigest:string|null,observations:string[]){
   if(!Number.isSafeInteger(sequence)||sequence!==context.headSequence+1||!objectives.includes(objective))throw Error("workspace_sequence_invalid");
   if(prior&&(prior.format!=="brain-workspace-v1"||prior.capacity!==WORKSPACE_CAPACITY||prior.sequence!==sequence-1||!objectives.includes(prior.focus)||!Array.isArray(prior.slots)||prior.slots.length>WORKSPACE_CAPACITY||
     prior.slots.some(s=>!kinds.includes(s.kind)||!hex.test(s.digest)||!objectives.includes(s.objective)||!Number.isSafeInteger(s.lastTouched)||s.lastTouched<1||s.lastTouched>prior.sequence)||
-    objectives.some(o=>!prior.tasks[o]||!["pending","evidence_complete","needs_evidence"].includes(prior.tasks[o].status)||
+    core.some(o=>!prior.tasks[o]||!["pending","evidence_complete","needs_evidence"].includes(prior.tasks[o].status)||
     (prior.tasks[o].lastAttempt!==null&&(!Number.isSafeInteger(prior.tasks[o].lastAttempt)||prior.tasks[o].lastAttempt!<1||prior.tasks[o].lastAttempt!>prior.sequence)))))throw Error("workspace_prior_invalid");
-  const tasks:Record<Objective,WorkspaceTask>=prior?{...prior.tasks}:{deployment_alignment:{status:"pending",lastAttempt:null},dependency_currency:{status:"pending",lastAttempt:null}};
+  const tasks:Record<Objective,WorkspaceTask>=prior?{...prior.tasks}:{deployment_alignment:{status:"pending",lastAttempt:null},dependency_currency:{status:"pending",lastAttempt:null}} as Record<Objective,WorkspaceTask>;
   tasks[objective]={status:learning.kind==="insufficient_evidence"?"needs_evidence":"evidence_complete",lastAttempt:sequence};
   const key=(s:WorkspaceSlot)=>s.kind+":"+s.digest;
   const slots=new Map<string,WorkspaceSlot>();

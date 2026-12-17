@@ -5,10 +5,11 @@ import type { UnifiedMemory } from "./unified-memory";
 import {createPlan,nextCheck,advancePlan,type PlanRequest,type PlanState} from "./investigation-planner";
 import { advanceWorkspace, compareObservedValues, type CognitiveWorkspace, type ReasoningReceipt, type WorkspaceSlot } from "./cognitive-workspace";
 import { planCommandBatch, type CommandReference } from "./executive-command";
-export const OBJECTIVES=["deployment_alignment","dependency_currency"] as const;
+export const CORE_OBJECTIVES=["deployment_alignment","dependency_currency"] as const;
+export const OBJECTIVES=[...CORE_OBJECTIVES,"repository_default_branch","node_lts_alignment"] as const;
 export type Objective=typeof OBJECTIVES[number];
 export type Trigger="scheduled"|"operator";
-export type Source="deployment_metadata"|"github_main"|"installed_next"|"npm_next_tags";
+export type Source="deployment_metadata"|"github_main"|"installed_next"|"npm_next_tags"|"expected_default_branch"|"github_repository"|"installed_node"|"node_release_schedule";
 export const MAX_OBSERVATION_BYTES=32768;
 const SHA=/^[a-f0-9]{40}$/;
 const VERSION=/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
@@ -19,26 +20,26 @@ export type Observation={source:Source;observedAt:string;raw:string|null;failure
 export type Knowledge={objective:Objective;revision:number;verdict:"match"|"difference";statement:string;values:[string,string];evidenceIds:string[];observedAt:string;supersedes:string|null;digest:string};
 export type ExecutiveState={format:"brain-executive-state-v1";rootDigest:string;sequence:number;completed:number;lastScheduledDay:string|null;lastOperatorHour:string|null;attempts:Partial<Record<Objective,string>>;knowledge:Partial<Record<Objective,Knowledge>>;commandCursor?:number;workspace?:CognitiveWorkspace;investigationPlan?:PlanState};
 export type ExecutiveEvent={format:"brain-executive-event-v1";rootDigest:string;previousDigest:string|null;trigger:Trigger;objective:Objective;startedAt:string;completedAt:string;observations:Observation[];hypotheses:[string,string];decision:"match"|"difference"|"abstain";revision:Knowledge|null;before:ExecutiveState;after:ExecutiveState;digest:string;commandBatch?:CommandReference[];memoryContext?:MemoryContext;learningResult?:LearningResult;workspaceProtocol?:1;reasoning?:ReasoningReceipt;evictedAttention?:WorkspaceSlot[];planRequest?:PlanRequest;planProtocol?:1};
-export const SOURCES:Record<Objective,readonly [Source,Source]>={deployment_alignment:["deployment_metadata","github_main"],dependency_currency:["installed_next","npm_next_tags"]};
+export const SOURCES:Record<Objective,readonly [Source,Source]>={deployment_alignment:["deployment_metadata","github_main"],dependency_currency:["installed_next","npm_next_tags"],repository_default_branch:["expected_default_branch","github_repository"],node_lts_alignment:["installed_node","node_release_schedule"]};
 export function isObjective(x:unknown):x is Objective {return typeof x==="string"&&OBJECTIVES.includes(x as Objective);}
 export function initialExecutive(rootDigest:string):ExecutiveState {
   if(!DIGEST.test(rootDigest))throw Error("executive_root_invalid");
   return {format:"brain-executive-state-v1",rootDigest,sequence:0,completed:0,lastScheduledDay:null,lastOperatorHour:null,attempts:{},knowledge:{}};
 }
 export function selectInvestigation(state:ExecutiveState):Objective {
-  return [...OBJECTIVES].sort((a,b)=>(state.attempts[a]??"").localeCompare(state.attempts[b]??"")||OBJECTIVES.indexOf(a)-OBJECTIVES.indexOf(b))[0];
+  return [...CORE_OBJECTIVES].sort((a,b)=>(state.attempts[a]??"").localeCompare(state.attempts[b]??"")||OBJECTIVES.indexOf(a)-OBJECTIVES.indexOf(b))[0];
 }
 /** Historical matches are retrieval context, never votes for factual claims. */
 export type MemoryReference={kind:"belief"|"evidence"|"curiosity"|"contradiction";digest:string};
 export type ObjectiveMemory={priorDigest:string|null;priorInWindow:boolean;references:MemoryReference[];unresolvedReferences:number};
-export type MemoryContext={format:"brain-memory-context-v1";rootDigest:string;canonicalRootDigest:string;headDigest:string|null;headSequence:number;graphDigest:string;historyComplete:boolean;objectives:Record<Objective,ObjectiveMemory>};
+export type MemoryContext={format:"brain-memory-context-v1"|"brain-memory-context-v2";rootDigest:string;canonicalRootDigest:string;headDigest:string|null;headSequence:number;graphDigest:string;historyComplete:boolean;objectives:Record<Objective,ObjectiveMemory>};
 export type LearningResult={kind:"new_knowledge"|"changed_knowledge"|"confirmed_unchanged"|"insufficient_evidence";priorDigest:string|null;freshEvidenceIds:string[]};
-const relevant:Record<Objective,RegExp>={deployment_alignment:/\b(deploy(?:ment|ed)?|commit|github|runtime|repository)\b/i,dependency_currency:/\b(dependenc(?:y|ies)|next(?:\.js)?|version|package|registry)\b/i};
+const relevant:Record<Objective,RegExp>={deployment_alignment:/\b(deploy(?:ment|ed)?|commit|github|runtime|repository)\b/i,dependency_currency:/\b(dependenc(?:y|ies)|next(?:\.js)?|version|package|registry)\b/i,repository_default_branch:/\b(repository|branch|github)\b/i,node_lts_alignment:/\b(node(?:\.js)?|lts|runtime)\b/i};
 const memoryKinds=["belief","evidence","curiosity","contradiction"] as const;
-export function prepareMemoryContext(graph:UnifiedMemory,before:ExecutiveState,previousDigest:string|null):MemoryContext{
+export function prepareMemoryContext(graph:UnifiedMemory,before:ExecutiveState,previousDigest:string|null,extended=false):MemoryContext{
   if(graph.rawRootDigest!==before.rootDigest||graph.headDigest!==previousDigest||graph.headSequence!==before.sequence)throw Error("memory_context_stale");
   const objectives={} as Record<Objective,ObjectiveMemory>;
-  for(const o of OBJECTIVES){
+  for(const o of extended?OBJECTIVES:CORE_OBJECTIVES){
     const prior=before.knowledge[o]?.digest??null;
     const matches=graph.nodes.filter(n=>n.authority==="historical"&&memoryKinds.includes(n.kind as MemoryReference["kind"])&&relevant[o].test(n.label))
       .sort((a,b)=>a.sourceDigest.localeCompare(b.sourceDigest)||a.kind.localeCompare(b.kind));
@@ -49,15 +50,15 @@ export function prepareMemoryContext(graph:UnifiedMemory,before:ExecutiveState,p
     objectives[o]={priorDigest:prior,priorInWindow:prior!==null&&graph.nodes.some(n=>n.kind==="revision"&&n.authority==="executive"&&n.sourceDigest===prior),references,
       unresolvedReferences:references.filter(r=>matches.some(n=>n.kind===r.kind&&n.sourceDigest===r.digest&&unresolved.has(n.id))).length};
   }
-  return {format:"brain-memory-context-v1",rootDigest:before.rootDigest,canonicalRootDigest:graph.canonicalRootDigest,headDigest:previousDigest,
+  return {format:extended?"brain-memory-context-v2":"brain-memory-context-v1",rootDigest:before.rootDigest,canonicalRootDigest:graph.canonicalRootDigest,headDigest:previousDigest,
     headSequence:before.sequence,graphDigest:historicalDigest(graph),historyComplete:graph.historyComplete,objectives};
 }
 export function validateMemoryContext(value:MemoryContext,before:ExecutiveState,previousDigest:string|null):MemoryContext{
-  if(!record(value)||value.format!=="brain-memory-context-v1"||value.rootDigest!==before.rootDigest||
+  if(!record(value)||(value.format!=="brain-memory-context-v1"&&value.format!=="brain-memory-context-v2")||value.rootDigest!==before.rootDigest||
     value.headDigest!==previousDigest||value.headSequence!==before.sequence||!DIGEST.test(value.canonicalRootDigest)||!DIGEST.test(value.graphDigest)||
     typeof value.historyComplete!=="boolean"||!record(value.objectives))throw Error("memory_context_invalid");
   const objectives={} as Record<Objective,ObjectiveMemory>;
-  for(const o of OBJECTIVES){
+  for(const o of value.format==="brain-memory-context-v2"?OBJECTIVES:CORE_OBJECTIVES){
     const v=value.objectives[o],prior=before.knowledge[o]?.digest??null;
     if(!record(v)||v.priorDigest!==prior||typeof v.priorInWindow!=="boolean"||(prior===null&&v.priorInWindow)||
       !Array.isArray(v.references)||v.references.length>8||!Number.isSafeInteger(v.unresolvedReferences)||v.unresolvedReferences<0||v.unresolvedReferences>v.references.length)
@@ -70,7 +71,7 @@ export function validateMemoryContext(value:MemoryContext,before:ExecutiveState,
     if(new Set(keys).size!==keys.length||keys.some((k,i)=>i>0&&keys[i-1].localeCompare(k)>0))throw Error("memory_reference_order");
     objectives[o]={priorDigest:prior,priorInWindow:v.priorInWindow,references:refs,unresolvedReferences:v.unresolvedReferences};
   }
-  const normalized:MemoryContext={format:"brain-memory-context-v1",rootDigest:before.rootDigest,canonicalRootDigest:value.canonicalRootDigest,headDigest:previousDigest,
+  const normalized:MemoryContext={format:value.format,rootDigest:before.rootDigest,canonicalRootDigest:value.canonicalRootDigest,headDigest:previousDigest,
     headSequence:before.sequence,graphDigest:value.graphDigest,historyComplete:value.historyComplete,objectives};
   if(historicalDigest(value)!==historicalDigest(normalized))throw Error("memory_context_shape");
   return normalized;
@@ -79,7 +80,7 @@ export function validateMemoryContext(value:MemoryContext,before:ExecutiveState,
  * Among similarly recent work, missing knowledge or explicit historical gaps
  * make a useful next investigation. Operator selection remains authoritative. */
 export function selectMemoryInvestigation(state:ExecutiveState,context:MemoryContext):Objective{
-  const oldest=selectInvestigation(state),other=OBJECTIVES.find(o=>o!==oldest)!;
+  const oldest=selectInvestigation(state),other=CORE_OBJECTIVES.find(o=>o!==oldest)!;
   const a=state.attempts[oldest],b=state.attempts[other];
   if(!a||!b||Date.parse(b)-Date.parse(a)>=86400000)return oldest;
   const priority=(o:Objective)=>(state.knowledge[o]?0:16)+context.objectives[o].unresolvedReferences;
@@ -105,12 +106,22 @@ export function observationValue(o:Observation):string|null {
     }
     case "installed_next":if(parsed.name!=="next")return null;value=parsed.version;break;
     case "npm_next_tags":value=parsed.latest;break;
+    case "expected_default_branch":return parsed.branch==="main"?"main":null;
+    case "github_repository":return typeof parsed.full_name==="string"&&parsed.full_name.toLowerCase()==="harbourviewcompany-create/brain"&&typeof parsed.default_branch==="string"&&/^[A-Za-z0-9_./-]{1,128}$/.test(parsed.default_branch)?parsed.default_branch:null;
+    case "installed_node":return typeof parsed.version==="string"&&/^\d+\.\d+\.\d+$/.test(parsed.version)?parsed.version.split(".")[0]:null;
+    case "node_release_schedule":{
+      const date=o.observedAt.slice(0,10);const day=(v:unknown):v is string=>typeof v==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(v);
+      const active=Object.entries(parsed).filter(([key,v])=>/^v[1-9]\d{0,2}$/.test(key)&&record(v)&&day(v.lts)&&day(v.maintenance)&&v.lts<=date&&date<v.maintenance).map(([key])=>Number(key.slice(1)));
+      return active.length?String(Math.max(...active)):null;
+    }
   }
   return typeof value==="string"&&(o.source==="github_main"||o.source==="deployment_metadata"?SHA:VERSION).test(value)?value:null;
 }
 const questions:Record<Objective,[string,string]>={
   deployment_alignment:["This deployment reports the same commit as GitHub main.","This deployment reports a different commit from GitHub main."],
-  dependency_currency:["Installed Next.js equals the registry latest tag.","Installed Next.js differs from the registry latest tag."]
+  dependency_currency:["Installed Next.js equals the registry latest tag.","Installed Next.js differs from the registry latest tag."],
+  repository_default_branch:["The repository default branch equals the expected main branch.","The repository default branch differs from the expected main branch."],
+  node_lts_alignment:["The running Node.js major equals the newest active LTS major in the release schedule.","The running Node.js major differs from the newest active LTS major in the release schedule."]
 };
 export function buildExecutiveEvent(before:ExecutiveState,previousDigest:string|null,trigger:Trigger,objective:Objective,startedAt:string,completedAt:string,observations:Observation[],commandBatch?:CommandReference[],memoryContext?:MemoryContext,workspaceProtocol?:1,planRequest?:PlanRequest,planProtocol?:1):ExecutiveEvent {
   if(!isObjective(objective)||!["scheduled","operator"].includes(trigger)||!iso(startedAt)||!iso(completedAt)||completedAt<startedAt||
@@ -124,6 +135,7 @@ export function buildExecutiveEvent(before:ExecutiveState,previousDigest:string|
   if(planRequest&&before.investigationPlan?.status==="active")throw Error("plan_already_active");
   const activePlan=planRequest?createPlan(planRequest):before.investigationPlan;
   const task=nextCheck(activePlan);
+  if(!CORE_OBJECTIVES.some(o=>o===objective)&&context?.format!=="brain-memory-context-v2")throw Error("extended_context_required");
   if(task&&objective!==task.objective)throw Error("plan_task_mismatch");
   const autonomous=task?.objective??(context?selectMemoryInvestigation(before,context):selectInvestigation(before));
   if((trigger==="scheduled"||commandPlan)&&objective!==(commandPlan?.objective??autonomous))throw Error("executive_schedule_selection_invalid");
