@@ -430,6 +430,15 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
   const command=await import(commandUrl);
   const modelUrl=await compile("src/lib/executive-model.ts",{"./historical-memory":hist,"./executive-command":commandUrl});
   const m=await import(modelUrl);
+  assert(m.executiveMode({})==="legacy","existing production executive remains selected until explicit cutover");
+  assert(m.executiveMode({BRAIN_EXECUTIVE_MODE:"anchored"})==="anchored","explicit anchored runtime mode selected");
+  let invalidMode=false;try{m.executiveMode({BRAIN_EXECUTIVE_MODE:"typo"});}catch{invalidMode=true;}
+  assert(invalidMode,"unknown execution mode fails closed");
+  const readiness=m.executiveActivationReadiness({BRAIN_EXECUTIVE_MODE:"anchored",VERCEL_ENV:"production"});
+  assert(!readiness.configured&&readiness.missing_configuration.length===10&&!readiness.live_provider_verified,"missing production services cannot be reported as live");
+  const configured=Object.fromEntries(m.anchoredKeys.map(k=>[k,"fixture-only"]));
+  assert(m.executiveActivationReadiness({...configured,BRAIN_EXECUTIVE_MODE:"anchored",VERCEL_ENV:"preview"}).configured&&
+    !m.executiveActivationReadiness({...configured,BRAIN_EXECUTIVE_MODE:"anchored",VERCEL_ENV:"preview"}).production_enabled,"preview configuration never enables production execution");
   const {executiveLedger}=await import(await compile("src/lib/executive-ledger.ts",{"./historical-memory":hist,"./executive-model":modelUrl,"./executive-command":commandUrl}));
   const objects=new Map();let etag=0, loseAck=false;
   const storage={read:async p=>objects.has(p)?structuredClone(objects.get(p)):null,
