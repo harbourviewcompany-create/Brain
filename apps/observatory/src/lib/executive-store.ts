@@ -104,18 +104,28 @@ function remoteAcquisition(c:AnchoredContext):Acquisition{
     try{while(true){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;
       if(size>1048576){await reader.cancel();throw Error("anchored_acquisition_response_limit");}chunks.push(value);}}
     finally{reader.releaseLock();}
-    const raw=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(Buffer.concat(chunks))) as {action?:unknown;bundle?:unknown;artifacts?:unknown};
-    if(!raw||!raw.action||!raw.bundle||!Array.isArray(raw.artifacts)||raw.artifacts.length>32)throw Error("anchored_acquisition_invalid");
-    const artifacts=raw.artifacts.map(item=>{
-      if(!item||typeof item.digest!=="string"||!/^[a-f0-9]{64}$/.test(item.digest)||typeof item.base64!=="string"||item.base64.length>349528)
+    const raw:unknown=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(Buffer.concat(chunks)));
+    const record=(v:unknown):v is Record<string,unknown>=>v!==null&&typeof v==="object"&&!Array.isArray(v);
+    const hex=(v:unknown):v is string=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v);
+    if(!record(raw)||!record(raw.action)||!record(raw.bundle)||!Array.isArray(raw.artifacts)||raw.artifacts.length>32)
+      throw Error("anchored_acquisition_invalid");
+    const a=raw.action;
+    if(Object.keys(a).sort().join("|")!=="at|kind|receiptDigest|requestDigest|taskId"||
+      a.taskId!==task.id||(a.kind!=="record_review"&&a.kind!=="reopen")||!hex(a.requestDigest)||!hex(a.receiptDigest)||
+      a.receiptDigest!==historicalDigest(raw.bundle)||typeof a.at!=="string"||!Number.isFinite(Date.parse(a.at))||new Date(a.at).toISOString()!==a.at)
+      throw Error("anchored_acquisition_action_invalid");
+    const artifacts=raw.artifacts.map((item:unknown)=>{
+      if(!record(item)||!hex(item.digest)||typeof item.base64!=="string"||item.base64.length>349528)
         throw Error("anchored_acquisition_artifact_invalid");
       const bytes=Buffer.from(item.base64,"base64");
       if(bytes.toString("base64")!==item.base64)throw Error("anchored_acquisition_artifact_invalid");
       return {digest:item.digest,bytes};
     });
-    // The existing execution contract independently validates all action,
-    // source/reviewer/witness signatures, digest bindings and actual bytes.
-    return {action:raw.action,bundle:raw.bundle,artifacts} as Awaited<ReturnType<Acquisition>>;
+    // The integrated admission boundary independently checks the complete
+    // signed bundle, every receipt, artifact digest, and task/round binding.
+    const action:Awaited<ReturnType<Acquisition>>["action"]={taskId:task.id,kind:a.kind,at:a.at,requestDigest:a.requestDigest,receiptDigest:a.receiptDigest};
+    const bundle=raw.bundle as unknown as NonNullable<Awaited<ReturnType<Acquisition>>["bundle"]>;
+    return {action,bundle,artifacts};
   };
 }
 function anchoredView(value:Awaited<ReturnType<AnchoredContext["context"]["state"]>>,status:string){
