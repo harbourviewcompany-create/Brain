@@ -1,7 +1,8 @@
 import { operatorCookieFromHeader, operatorSessionConfig, verifySession } from "@/lib/operator-session";
 import { continuationEnabled, rootContext, readOperatorCommands } from "@/lib/continuation-store";
 import { continuationBlockers } from "@/lib/cognitive-recovery";
-import { auditExecutive, executeExecutive, readExecutive } from "@/lib/executive-store";
+import { auditExecutive, executeExecutive, readExecutive, readUnifiedMemory } from "@/lib/executive-store";
+import { queryUnifiedMemory } from "@/lib/unified-memory";
 import { isObjective } from "@/lib/executive-model";
 export const dynamic="force-dynamic";
 export const runtime="nodejs";
@@ -19,6 +20,18 @@ export async function GET(request:Request) {
   const denied=await guard(request);if(denied)return denied;
   try{
     const params=new URL(request.url).searchParams;
+    if(params.get("memory")==="1"){
+      const query=params.get("q");
+      if(query!==null&&query.length>240)return Response.json({detail:"memory_query_invalid"},{status:400,headers});
+      try{
+        const graph=await readUnifiedMemory();
+        if(query===null)return Response.json(graph,{headers});
+        return Response.json({checkpointCycles:graph.checkpointCycles,headDigest:graph.headDigest,
+          headSequence:graph.headSequence,historyComplete:graph.historyComplete,
+          verificationScope:graph.verificationScope,independentRollbackAnchor:false,
+          ...queryUnifiedMemory(graph,query)},{headers});
+      }catch{return Response.json({detail:"unified_memory_unverified_or_budget_exceeded"},{status:503,headers});}
+    }
     if(params.get("diagnostics")==="1"){
       // Authenticated read-only probes; do not initialize or modify any ledger.
       let checkpointTicks:number;

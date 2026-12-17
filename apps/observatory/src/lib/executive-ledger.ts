@@ -91,5 +91,24 @@ export function executiveLedger(storage:ExecutiveStorage,rootDigest:string,prefi
     }
     throw Error("executive_audit_unreachable");
   }
-  return {read,run,linked,audit};
+  /** Pin the observed committed head; never include orphan objects or silently
+   * represent a bounded suffix as the complete ledger. */
+  async function history(limit=16) {
+    if(!Number.isSafeInteger(limit)||limit<1||limit>32)throw Error("executive_history_limit");
+    const current=await read();
+    const events:ExecutiveEvent[]=[];
+    let cursor=current.latest;
+    while(cursor&&events.length<limit){
+      events.push(cursor);
+      const prior=cursor.previousDigest?await event(cursor.previousDigest):null;
+      verifyExecutiveLink(cursor,prior);
+      if(prior&&prior.after.sequence!==cursor.after.sequence-1)throw Error("executive_history_sequence_gap");
+      cursor=prior;
+    }
+    return {rootDigest,headDigest:current.latest?.digest??null,headSequence:current.state.sequence,
+      events:events.reverse(),complete:cursor===null,nextDigest:cursor?.digest??null,
+      verificationScope:cursor===null?"genesis_to_observed_head" as const:"bounded_verified_suffix" as const,
+      independentRollbackAnchor:false as const};
+  }
+  return {read,run,linked,audit,history};
 }

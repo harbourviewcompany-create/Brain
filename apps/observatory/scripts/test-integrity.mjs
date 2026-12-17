@@ -468,6 +468,40 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
   rejected=false;try{m.verifyExecutiveEvent({...q.latest,commandBatch:q.latest.commandBatch.slice(1)},digest);}catch{rejected=true;}
   assert(rejected,"altered command references rejected");
   assert(objects.get("fixture/original").value===rootBytes,"command integration preserves immutable root");
+
+  const {buildUnifiedMemory,queryUnifiedMemory}=await import(await compile("src/lib/unified-memory.ts",{"./historical-memory":hist,"./executive-model":modelUrl}));
+  const {historicalDigest}=await import(hist);
+  const memoryRoot={version:"v",ticks:48,processed:48,identityDigest:"original",phase:"wake",focus:null,goals:[],goalLock:null,lastDelta:"original",lastCycle:null,selfPhase:"observing",sleepPressure:0,stress:0,wm:[],
+    beliefs:[{id:"b1",statement:"historical claim",confidence:0.5,state:"established",evidence_ids:["e1","absent"],contradiction_ids:["c1"]},{id:"b2",statement:"another claim",confidence:0.3,state:"hypothesis",evidence_ids:[],contradiction_ids:[]}],
+    evidence:[{id:"e1",claim:"original evidence",belief_ids:["b1"]}],predictions:[],outcomes:[],signals:[],contradictions:[{id:"c1",left:"b1",right:"b2"}],curiosity:[],learning:[],edges:[]};
+  const beforeMemory=JSON.stringify(memoryRoot);
+  const window=await ledger.history(8);
+  const graph=buildUnifiedMemory(memoryRoot,historicalDigest(memoryRoot),window);
+  assert(window.events.length===8&&!window.complete&&window.nextDigest!==null,"bounded history suffix is explicitly incomplete");
+  assert(graph.headSequence===142&&graph.checkpointCycles===48&&!graph.historyComplete&&!graph.independentRollbackAnchor,"checkpoint cycles and current sequence remain distinct");
+  assert(graph.edges.some(e=>e.from==="historical:belief:b1"&&e.to==="historical:evidence:e1"),"explicit historical evidence connected");
+  assert(graph.issues.some(i=>i.nodeId==="historical:evidence:e1"&&i.field==="source_id"),"missing source retained as unresolved");
+  assert(graph.issues.some(i=>i.reference==="historical:evidence:absent"),"dangling evidence recorded rather than invented");
+  assert(graph.edges.some(e=>e.relation==="based_on_observation")&&graph.nodes.some(n=>n.kind==="revision"),"verified executive observations and revisions connected");
+  assert(graph.nodes.some(n=>n.kind==="command_reference")&&graph.nodes.some(n=>n.kind==="attempt"&&n.label.includes("abstain")),"command references and abstention retained");
+  assert(!graph.edges.some(e=>e.from.startsWith("executive:")&&e.to.startsWith("historical:belief:")),"no invented semantic connections");
+  assert(JSON.stringify(memoryRoot)===beforeMemory,"projection never mutates checkpoint");
+  assert(queryUnifiedMemory(graph,"original evidence").total===1,"deterministic unified query");
+  assert(queryUnifiedMemory(graph,"",1).truncated,"query results explicitly bounded");
+  rejected=false;try{buildUnifiedMemory(memoryRoot,"f".repeat(64),window);}catch{rejected=true;}
+  assert(rejected,"unverified historical root rejected");
+  rejected=false;try{buildUnifiedMemory(memoryRoot,historicalDigest(memoryRoot),{...window,headSequence:143});}catch{rejected=true;}
+  assert(rejected,"incorrect head sequence rejected");
+  rejected=false;try{buildUnifiedMemory(memoryRoot,historicalDigest(memoryRoot),{...window,events:window.events.slice(1)});}catch{rejected=true;}
+  assert(rejected,"missing leading event rejected");
+  const freshLedger=executiveLedger(storage,digest,"fixture/empty");
+  const genesis=buildUnifiedMemory(memoryRoot,historicalDigest(memoryRoot),await freshLedger.history(8));
+  assert(genesis.historyComplete&&genesis.headSequence===0&&!genesis.nodes.some(n=>n.authority==="executive"),"empty executive history remains empty");
+  const lastEventPath="fixture/executive/events/"+window.events[window.events.length-2].digest+".json";
+  const oldEvent=objects.get(lastEventPath);objects.delete(lastEventPath);
+  rejected=false;try{await ledger.history(8);}catch{rejected=true;}
+  assert(rejected,"missing ancestor fails closed");objects.set(lastEventPath,oldEvent);
+
 }
 
 const integritySrc = fs.readFileSync(path.join(root, "src/lib/integrity.ts"), "utf8");

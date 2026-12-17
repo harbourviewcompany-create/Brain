@@ -5,6 +5,8 @@ import { executiveLedger, type ExecutiveStorage } from "./executive-ledger";
 import { acquireObservations } from "./executive-acquisition";
 import type { Objective, Trigger } from "./executive-model";
 import { takeCommandBatch } from "./executive-command";
+import { historicalSelection } from "./historical-memory";
+import { buildUnifiedMemory } from "./unified-memory";
 function encoded(value:unknown) {
   const body=JSON.stringify(value);
   if(Buffer.byteLength(body)>MAX_JOURNAL_BYTES)throw Error("executive_object_size");
@@ -31,4 +33,15 @@ export async function executeExecutive(trigger:Trigger,objective?:Objective) {
 
 export async function auditExecutive(anchor?:{sequence:number;digest:string},limit=16) {
   return (await ledger()).audit(anchor,limit);
+}
+
+/** Read both authorities without mutating either. The raw checkpoint digest
+ * selects the ledger; the separately configured canonical digest validates
+ * the historical payload. */
+export async function readUnifiedMemory(){
+  const {root,rootDigest}=await rootContext();
+  const selection=historicalSelection(process.env);
+  if(!selection||selection.rawSha256!==rootDigest)throw Error("memory_root_selection_changed");
+  const history=await executiveLedger(storage,rootDigest,`sovereign/continuations/v1/${rootDigest}/executive-v1`).history(8);
+  return buildUnifiedMemory(root,selection.sha256,history);
 }
