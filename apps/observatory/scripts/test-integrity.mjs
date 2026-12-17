@@ -390,9 +390,10 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
   const command=await import(commandUrl);
   const reasoningUrl=await compile("src/lib/propositional-reasoning.ts");
   const workspaceUrl=await compile("src/lib/cognitive-workspace.ts",{"./propositional-reasoning":reasoningUrl});
-  const modelUrl=await compile("src/lib/executive-model.ts",{"./historical-memory":hist,"./executive-command":commandUrl,"./cognitive-workspace":workspaceUrl});
+  const plannerUrl=await compile("src/lib/investigation-planner.ts",{"./historical-memory":hist,"./propositional-reasoning":reasoningUrl});
+  const modelUrl=await compile("src/lib/executive-model.ts",{"./historical-memory":hist,"./executive-command":commandUrl,"./cognitive-workspace":workspaceUrl,"./investigation-planner":plannerUrl});
   const m=await import(modelUrl);
-  const {executiveLedger}=await import(await compile("src/lib/executive-ledger.ts",{"./historical-memory":hist,"./executive-model":modelUrl,"./executive-command":commandUrl}));
+  const {executiveLedger}=await import(await compile("src/lib/executive-ledger.ts",{"./historical-memory":hist,"./executive-model":modelUrl,"./executive-command":commandUrl,"./investigation-planner":plannerUrl}));
   const objects=new Map();let etag=0, loseAck=false;
   const storage={read:async p=>objects.has(p)?structuredClone(objects.get(p)):null,
     create:async(p,value)=>{if(objects.has(p))throw Error("exists");objects.set(p,{value:structuredClone(value),etag:String(++etag)});},
@@ -582,6 +583,16 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
   const races=await Promise.allSettled([work.run("operator",observe,clock,"deployment_alignment",undefined,prepareDense,1),work.run("operator",observe,clock,"dependency_currency",undefined,prepareDense,1)]);
   assert(races.some(x=>x.status==="fulfilled")&&(await restarted.read()).state.sequence===4,"workspace shares existing CAS concurrency gate");
   assert(JSON.stringify(denseRoot)===denseBytes,"workspace cannot overwrite historical memory");
+  const planned=executiveLedger(storage,digest,"fixture/planner");
+  const request={goal:"Verify both runtime conditions",checks:[{id:"a",objective:"deployment_alignment",dependsOn:[]},{id:"b",objective:"dependency_currency",dependsOn:["a"]}],query:{and:[{atom:"a"},{atom:"b"}]}};
+  now="2027-04-01T00:00:00.000Z";missing=false;different=false;
+  const first=await planned.run("operator",observe,clock,undefined,undefined,prepareDense,1,request,1);
+  assert(first.state.investigationPlan.status==="active"&&first.state.investigationPlan.results.a.evidenceIds.length===2,"first task evidence persisted");
+  now="2027-04-01T01:00:00.000Z";
+  const second=await planned.run("operator",observe,clock,undefined,undefined,prepareDense,1,undefined,1);
+  assert(second.state.investigationPlan.status==="resolved"&&second.state.investigationPlan.conclusion.verdict==="entailed","dependent task and composite proof resolved");
+  assert((await executiveLedger(storage,digest,"fixture/planner").read()).state.investigationPlan.id===first.state.investigationPlan.id,"plan survives restart");
+  rejected=false;try{(await import(plannerUrl)).createPlan({...request,checks:[{...request.checks[0],dependsOn:["b"]},request.checks[1]]});}catch{rejected=true;}assert(rejected,"forward dependency rejected");
 
 }
 
