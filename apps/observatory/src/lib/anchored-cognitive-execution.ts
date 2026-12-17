@@ -111,7 +111,10 @@ export function anchoredCognitiveExecution(storage:InvestigationStorage,captures
       artifacts.some(a=>!required.has(a.digest)||!captureValid(a.digest,a.bytes)))throw Error("cognitive_artifacts_invalid");
     // Validate admission before any immutable capture writes.
     const existing=before.saved.envelope.journal.events.find(e=>e.requestDigest===action.requestDigest);
-    if(!existing)appendIntegratedInvestigation(before.saved.envelope,root,rootDigest,legacy,authority,{...trust,now:clock()},action,bundle);
+    if(existing){
+      if(historicalDigest({taskId:existing.taskId,kind:existing.kind,at:existing.at,requestDigest:existing.requestDigest,receiptDigest:existing.receiptDigest})!==historicalDigest(action)||
+        (bundle===null?existing.receiptDigest!==null:historicalDigest(bundle)!==existing.receiptDigest))throw Error("cognitive_request_conflict");
+    }else appendIntegratedInvestigation(before.saved.envelope,root,rootDigest,legacy,authority,{...trust,now:clock()},action,bundle);
     for(const artifact of artifacts){
       try{await captures.create(artifact.digest,artifact.bytes);}catch{/* verify existing bytes */}
       if(!captureValid(artifact.digest,await captures.read(artifact.digest)))throw Error("cognitive_artifact_write_unconfirmed");
@@ -119,6 +122,7 @@ export function anchoredCognitiveExecution(storage:InvestigationStorage,captures
     const committed=await ledger.submit(authority,{...trust,now:clock()},before.anchor,action,bundle);
     try{
       const after=await advance(authority,trust);
+      if(after.anchor.sequence<committed.event.sequence||after.saved.envelope.journal.events[committed.event.sequence-1]?.digest!==committed.event.digest)throw Error("cognitive_commit_not_anchored");
       return {status:"anchored" as const,committed,learning:after.learning,beliefAssessments:after.beliefAssessments};
     }catch{
       // The transaction may be committed but is NOT independently anchored.
@@ -129,15 +133,16 @@ export function anchoredCognitiveExecution(storage:InvestigationStorage,captures
   async function select(authority:unknown,trust:Trust,requestedTaskId?:string){
     const current=await state(authority,trust);
     if(current.checkpointPending)throw Error("cognitive_checkpoint_reconciliation_required");
-    const pending=current.tasks.filter(t=>t.status!=="review_recorded");
+    const reappraisal=new Set(current.learning.filter(l=>l.status==="reappraisal_required"||l.status==="artifact_unavailable").map(l=>l.reviewDigest));
+    const pending=current.tasks.filter(t=>t.status!=="review_recorded"||(t.reviewDigest!==null&&reappraisal.has(t.reviewDigest)));
     const task=requestedTaskId?pending.find(t=>t.id===requestedTaskId)??null:pending.find(t=>t.status==="queued")??pending[0]??null;
     if(requestedTaskId&&!task)throw Error("cognitive_requested_task_unavailable");
     return {task,learning:current.learning,beliefAssessments:current.beliefAssessments};
   }
-  async function run(authority:unknown,trust:Trust,acquire:(task:Readonly<Task>)=>Promise<{action:InvestigationAction;bundle:Bundle|null;artifacts:readonly Capture[]}>,requestedTaskId?:string){
+  async function run(authority:unknown,trust:Trust,acquire:(task:Readonly<Task>,context:Readonly<{learning:Awaited<ReturnType<typeof state>>["learning"];beliefAssessments:Awaited<ReturnType<typeof state>>["beliefAssessments"]}>)=>Promise<{action:InvestigationAction;bundle:Bundle|null;artifacts:readonly Capture[]}>,requestedTaskId?:string){
     const selected=await select(authority,trust,requestedTaskId);
     if(!selected.task)return {status:"idle" as const,learning:selected.learning,beliefAssessments:selected.beliefAssessments};
-    const input=await acquire(Object.freeze({...selected.task}));
+    const input=await acquire(Object.freeze({...selected.task}),structuredClone({learning:selected.learning,beliefAssessments:selected.beliefAssessments}));
     if(input.action.taskId!==selected.task.id)throw Error("cognitive_acquisition_task_mismatch");
     const now=clock();
     if(!iso(now)||!iso(input.action.at)||input.action.at>now||Date.parse(now)-Date.parse(input.action.at)>300000)throw Error("cognitive_acquisition_clock_invalid");
