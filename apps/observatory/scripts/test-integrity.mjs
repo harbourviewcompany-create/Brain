@@ -556,6 +556,56 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
     writer2.submit(authority,trust(t1),initialAnchor,{...open,requestDigest:historicalDigest("competing request")},null)]);
   assert(races.filter(x=>x.status==="fulfilled").length===1&&races.filter(x=>x.status==="rejected").length===1&&
     (await writer1.read(authority,trust(t1),initialAnchor)).head.sequence===1,"competing CAS writers publish exactly one action");
+  const {segmentedInvestigations}=await import(moduleUrl("segmented-investigations",["historical-memory","integrated-investigations","durable-investigations"]));
+  const segmented=segmentedInvestigations(storage,rootState,rootDigest,legacy);
+  const legacyBefore=(await segmented.read(authority,trust(t2),anchor2)).envelope;
+  assert((await segmented.read(authority,trust(t2),anchor2)).format==="legacy","segmented reader recognizes previous verified format");
+  refused=false;
+  try{await segmented.submit(authority,trust(t2),anchor2,reviewAction,bundle);}catch{refused=true;}
+  assert(refused,"segmented writer requires explicit legacy migration");
+  failPublish=true;refused=false;
+  try{await segmented.migrate(authority,trust(t2),anchor2);}catch{refused=true;}
+  assert(refused&&(await ledger.read(authority,trust(t2),anchor2)).head.sequence===2,"failed migration leaves authoritative old head intact");
+  failPublish=false;loseAck=true;
+  const migrated=await segmented.migrate(authority,trust(t2),anchor2);
+  const afterMigration=await segmented.read(authority,trust(t2),anchor2);
+  assert(migrated.status==="migrated"&&afterMigration.format==="segmented"&&historicalDigest(afterMigration.envelope)===historicalDigest(legacyBefore),"migration recovers lost acknowledgment and preserves complete envelope");
+  assert(objects.has(latestPath),"migration preserves old immutable version");
+  refused=false;
+  try{await ledger.read(authority,trust(t2),anchor2);}catch{refused=true;}
+  assert(refused,"legacy writer fails closed against segmented head");
+  assert((await segmented.submit(authority,trust(t2),anchor2,reviewAction,bundle)).status==="already_committed","migration preserves request idempotency");
+  const largeRoot={...rootState,beliefs:Array.from({length:33},(_,i)=>({id:"b"+i,statement:"fixture "+i,confidence:0.5,state:"hypothesis",evidence_ids:[]})),predictions:[]};
+  const largeDigest=historicalDigest(largeRoot),largeLegacy=emptyJournal(largeRoot,largeDigest);
+  const largeTrust={authority:{rootDigest:largeDigest,headDigest:largeDigest,governancePublicKeyPem:pem(gov)},witnessPublicKeyPem:pem(witness),now:t1};
+  const largeObjects=new Map();let largeVersion=0,creates=0;
+  const largeStorage={
+    async read(path){const x=largeObjects.get(path);return x?structuredClone(x):null;},
+    async create(path,value){if(largeObjects.has(path))throw Error("exists");creates++;largeObjects.set(path,{value:structuredClone(value),etag:String(++largeVersion)});},
+    async publish(path,value,etag){if((largeObjects.get(path)?.etag??null)!==etag)throw Error("CAS conflict");largeObjects.set(path,{value:structuredClone(value),etag:String(++largeVersion)});}
+  };
+  const large=segmentedInvestigations(largeStorage,largeRoot,largeDigest,largeLegacy);
+  let largeAnchor={sequence:0,digest:largeDigest};
+  const largeSeed=await large.read([],largeTrust,largeAnchor);
+  const tasks=replayIntegratedInvestigations(largeSeed.envelope,largeRoot,largeDigest,largeLegacy,[],largeTrust).tasks;
+  for(const task of tasks){
+    const a={taskId:task.id,kind:"open",at:t1,requestDigest:historicalDigest(task.id),receiptDigest:null};
+    const result=await large.submit([],largeTrust,largeAnchor,a,null);
+    largeAnchor={sequence:result.head.sequence,digest:result.event.digest};
+  }
+  const restored=await segmentedInvestigations(largeStorage,largeRoot,largeDigest,largeLegacy).read([],largeTrust,largeAnchor);
+  assert(restored.head.sequence===33&&restored.envelope.journal.events.length===33&&restored.tail.items.length===1,"segmented rollover reconstructs 33 events across three pages");
+  assert(creates===33&&[...largeObjects.values()].filter(x=>x.value.schema==="brain-investigation-segment-v1").every(x=>x.value.items.length<=16),"each append creates only one bounded segment version");
+  const predecessor=[...largeObjects.entries()].find(([p])=>p.endsWith("/"+restored.tail.previousDigest+".json"));
+  largeObjects.delete(predecessor[0]);refused=false;
+  try{await large.read([],largeTrust,largeAnchor);}catch{refused=true;}
+  assert(refused,"missing sealed predecessor prevents silent truncation");
+  largeObjects.set(predecessor[0],predecessor[1]);
+  const oldHeadPath=[...largeObjects.keys()].find(p=>p.endsWith("/head.json"));
+  const originalHead=structuredClone(largeObjects.get(oldHeadPath));largeObjects.delete(oldHeadPath);refused=false;
+  try{await large.read([],largeTrust,largeAnchor);}catch{refused=true;}
+  assert(refused,"anchored segmented history cannot bootstrap after head deletion");
+  largeObjects.set(oldHeadPath,originalHead);
   change({kind:"retire",keyId:"s1"},t3);
   assert(replay(t3).reappraisal.length===0,"integrated prospective retirement preserves historical replay");
   change({kind:"compromise",keyId:"s2",affectedFrom:t2},t3);
