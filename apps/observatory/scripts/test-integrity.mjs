@@ -422,6 +422,77 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
   assert(assessAuthorityReceipt(fresh,history(),expected(date(30))).status==="attributed","expiry does not delete historic attribution");
 }
 
+{
+  const {generateKeyPairSync,sign}=await import("node:crypto");
+  const urls={};
+  const moduleUrl=(name,dependencies=[])=>{
+    const src=fs.readFileSync(path.join(root,"src/lib",name+".ts"),"utf8");
+    let js=ts.transpileModule(src,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
+    for(const d of dependencies)js=js.replace('from "./'+d+'"','from '+JSON.stringify(urls[d]));
+    return urls[name]="data:text/javascript;base64,"+Buffer.from(js).toString("base64");
+  };
+  const {historicalDigest}=await import(moduleUrl("historical-memory"));
+  const {emptyJournal,nextCycle}=await import(moduleUrl("cognitive-continuation",["historical-memory"]));
+  moduleUrl("investigation-lifecycle",["historical-memory","cognitive-continuation"]);
+  const {authoritySigningMessage,receiptSigningMessage}=await import(moduleUrl("authority-history",["historical-memory"]));
+  const {emptyIntegratedInvestigations,replayIntegratedInvestigations,appendIntegratedInvestigation,evidenceSubject,reviewSubject,witnessMessage}=await import(moduleUrl("integrated-investigations",["historical-memory","authority-history","investigation-lifecycle"]));
+  const rootState={version:"fixture",ticks:48,processed:48,identityDigest:"original",phase:"wake",focus:null,goals:[],goalLock:null,lastDelta:"original",lastCycle:null,selfPhase:"observing",sleepPressure:0,stress:0,wm:[],beliefs:[{id:"b1",statement:"test hypothesis",confidence:0.5,state:"hypothesis",evidence_ids:[]}],evidence:[],predictions:[{id:"p1",belief_id:"b1",status:"open"}],outcomes:[],signals:[],contradictions:[],curiosity:[],learning:[],edges:[]};
+  const rootDigest=historicalDigest(rootState),before=JSON.stringify(rootState);
+  const legacy=emptyJournal(rootState,rootDigest);legacy.cycles.push(nextCycle(rootState,legacy,"2026-01-01T00:00:00.000Z"));
+  const gov=generateKeyPairSync("ed25519"),witness=generateKeyPairSync("ed25519"),s1=generateKeyPairSync("ed25519"),s2=generateKeyPairSync("ed25519"),rv=generateKeyPairSync("ed25519");
+  const pem=k=>k.publicKey.export({type:"spki",format:"pem"});
+  const sig=(msg,k)=>sign(null,msg,k.privateKey).toString("base64url");
+  const t0="2026-01-01T00:00:00.000Z",t1="2026-01-02T00:00:00.000Z",t2="2026-01-02T00:01:00.000Z",t3="2026-01-03T00:00:00.000Z";
+  const authority=[];
+  const head=()=>authority.length?historicalDigest(authority.at(-1)):rootDigest;
+  const change=(change,recordedAt=t0)=>{
+    const u={schema:"brain-authority-event-v1",rootDigest,sequence:authority.length+1,previousDigest:head(),recordedAt,change};
+    authority.push({...u,signature:sig(authoritySigningMessage(u),gov)});
+  };
+  for(const [principalId,k,role] of [["s1",s1,"source"],["s2",s2,"source"],["rv",rv,"reviewer"]])change({kind:"grant",principalId,role,keyId:principalId,publicKeyPem:pem(k),independenceGroup:principalId,validFrom:t0,validUntil:"2026-02-01T00:00:00.000Z"});
+  const trust=now=>({authority:{rootDigest,headDigest:head(),governancePublicKeyPem:pem(gov)},witnessPublicKeyPem:pem(witness),now});
+  let env=emptyIntegratedInvestigations(rootState,rootDigest,legacy);
+  const replay=(now=t2,value=env)=>replayIntegratedInvestigations(value,rootState,rootDigest,legacy,authority,trust(now));
+  const task=replay(t1).tasks.find(t=>t.kind==="evidence_review");
+  const open={taskId:task.id,kind:"open",at:t1,requestDigest:historicalDigest("open"),receiptDigest:null};
+  env=appendIntegratedInvestigation(env,rootState,rootDigest,legacy,authority,trust(t1),open,null);
+  const task2=replay(t1).tasks.find(t=>t.id===task.id);
+  const action={taskId:task.id,kind:"record_review",at:t2,requestDigest:historicalDigest("review")};
+  const receipt=(principalId,k,role,subjectDigest,issuedAt=t2)=>{
+    const u={schema:"brain-authority-receipt-v1",rootDigest,authorityHead:head(),keyId:principalId,role,principalId,subjectDigest,issuedAt};
+    return {...u,signature:sig(receiptSigningMessage(u),k)};
+  };
+  const capture=(id,k,artifactDigest,relation)=>({artifactDigest,relation,receipt:receipt(id,k,"source",evidenceSubject(rootDigest,task2,artifactDigest,relation))});
+  const e1=capture("s1",s1,historicalDigest("artifact1"),"supports"),e2=capture("s2",s2,historicalDigest("artifact2"),"supports");
+  const signedBundle=(body,reviewKey=rv,witnessKey=witness)=>{
+    const reviewer=receipt("rv",reviewKey,"reviewer",reviewSubject(rootDigest,body));
+    const b={...body,reviewer};
+    return {...b,witness:{observedAt:body.action.at,signature:sig(witnessMessage(rootDigest,b,body.action.at),witnessKey)}};
+  };
+  const body={schema:"brain-investigation-review-v1",action,investigationId:task2.investigationId,priorReviewDigest:null,evidence:[e1,e2],disposition:"supports",reasonDigest:historicalDigest("reason")};
+  const bundle=signedBundle(body);
+  const submit=(b,now=t2,a=action)=>appendIntegratedInvestigation(env,rootState,rootDigest,legacy,authority,trust(now),{...a,receiptDigest:historicalDigest(b)},b);
+  const refuses=fn=>{try{fn();return false;}catch{return true;}};
+  assert(refuses(()=>submit(signedBundle({...body,evidence:[e1,e1]}))),"integrated duplicate evidence refused");
+  assert(refuses(()=>submit(signedBundle({...body,evidence:[e1,capture("s2",s2,e1.artifactDigest,"supports")]}))),"integrated copied artifact refused");
+  assert(refuses(()=>submit(signedBundle({...body,evidence:[e1,capture("s2",s2,historicalDigest("different"),"contradicts")]}))),"integrated conflicting evidence cannot support definitive direction");
+  assert(refuses(()=>submit(signedBundle({...body,investigationId:historicalDigest("wrong task")}))),"integrated cross-round replay refused");
+  assert(refuses(()=>submit(signedBundle(body,rv,s1))),"integrated invalid independent witness refused");
+  assert(refuses(()=>submit(bundle,t3)),"integrated admission clock mismatch refused");
+  assert(refuses(()=>submit({...bundle,reasonDigest:historicalDigest("tampered")})),"integrated reviewer/witness tampering refused");
+  env=submit(bundle);
+  const verified=replay();
+  assert(verified.tasks.find(t=>t.id===task.id).status==="review_recorded"&&verified.truth==="not_established","integrated actual signed review records without claiming truth");
+  assert(verified.reappraisal.length===0&&env.bundles.length===1,"integrated review atomically represented by journal plus bundle");
+  assert(refuses(()=>replay(t2,{...env,bundles:[]})),"integrated missing receipt refused");
+  assert(refuses(()=>replay(t2,{...env,bundles:[bundle,bundle]})),"integrated duplicate bundle refused");
+  change({kind:"retire",keyId:"s1"},t3);
+  assert(replay(t3).reappraisal.length===0,"integrated prospective retirement preserves historical replay");
+  change({kind:"compromise",keyId:"s2",affectedFrom:t2},t3);
+  assert(replay(t3).reappraisal.length===1,"integrated historical compromise flags reappraisal without deleting event");
+  assert(JSON.stringify(rootState)===before&&legacy.cycles.length===1,"integrated original root and legacy retained");
+}
+
 const integritySrc = fs.readFileSync(path.join(root, "src/lib/integrity.ts"), "utf8");
 for (const token of [
   "normalizeIdArray",
