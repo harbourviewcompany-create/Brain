@@ -122,14 +122,16 @@ export function anchoredCognitiveExecution(storage:InvestigationStorage,captures
       return {status:"committed_checkpoint_pending" as const,committed,learning:[],beliefAssessments:[]};
     }
   }
-  async function select(authority:unknown,trust:Trust){
+  async function select(authority:unknown,trust:Trust,requestedTaskId?:string){
     const current=await state(authority,trust);
     if(current.checkpointPending)throw Error("cognitive_checkpoint_reconciliation_required");
-    const task=current.tasks.find(t=>t.status==="awaiting_evidence")??current.tasks.find(t=>t.status==="queued")??null;
+    const pending=current.tasks.filter(t=>t.status!=="review_recorded");
+    const task=requestedTaskId?pending.find(t=>t.id===requestedTaskId)??null:pending.find(t=>t.status==="queued")??pending[0]??null;
+    if(requestedTaskId&&!task)throw Error("cognitive_requested_task_unavailable");
     return {task,learning:current.learning,beliefAssessments:current.beliefAssessments};
   }
-  async function run(authority:unknown,trust:Trust,acquire:(task:Readonly<Task>)=>Promise<{action:InvestigationAction;bundle:Bundle|null;artifacts:readonly Capture[]}>){
-    const selected=await select(authority,trust);
+  async function run(authority:unknown,trust:Trust,acquire:(task:Readonly<Task>)=>Promise<{action:InvestigationAction;bundle:Bundle|null;artifacts:readonly Capture[]}>,requestedTaskId?:string){
+    const selected=await select(authority,trust,requestedTaskId);
     if(!selected.task)return {status:"idle" as const,learning:selected.learning,beliefAssessments:selected.beliefAssessments};
     const input=await acquire(Object.freeze({...selected.task}));
     if(input.action.taskId!==selected.task.id)throw Error("cognitive_acquisition_task_mismatch");
