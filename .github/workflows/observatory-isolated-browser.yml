@@ -71,6 +71,15 @@ jobs:
           done
           curl --silent --fail http://127.0.0.1:3000/login >/dev/null
           node scripts/ci-operator-storage-state.mjs http://127.0.0.1:3000 /tmp/isolated-operator-state.json
+          # Actual HTTP activation contract: no unauthenticated reads or isolated writes.
+          code=$(curl -s -o /dev/null -w '%{http_code}' 'http://127.0.0.1:3000/api/brain/executive?activation=1')
+          test "$code" = "401"
+          cookie=$(node -e "console.log(JSON.parse(require('fs').readFileSync('/tmp/isolated-operator-state.json','utf8')).cookies.find(c=>c.name==='brain_operator').value)")
+          curl -fsS -b "brain_operator=$cookie" 'http://127.0.0.1:3000/api/brain/executive?activation=1' >/tmp/brain-activation-status.json
+          node -e 'const s=require("/tmp/brain-activation-status.json");if(s.mode!=="legacy"||s.configured!==false||s.historical_root_verified!==false||s.independent_checkpoint_verified!==false||s.production_enabled!==false)process.exit(1)'
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -b "brain_operator=$cookie" -H 'Origin: http://127.0.0.1:3000' -H 'Content-Type: application/json' --data '{"next_cycle":true}' http://127.0.0.1:3000/api/brain/executive)
+          test "$code" = "503"
+          echo "Activation readiness is authenticated and read-only; isolated execution refused."
           DEBUG=pw:browser node scripts/test-browser-resilience.mjs >evidence/browser-native.log 2>&1 || { cat evidence/browser-native.log; exit 1; }
           cat evidence/browser-native.log
       - name: Upload exact-head isolated evidence
