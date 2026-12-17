@@ -37,7 +37,10 @@ export function CognitiveExecutivePanel() {
       {data.status==="already_attempted"&&<p>Operator investigation already attempted this hour.</p>}
       {data.latest&&<div className="space-y-1"><strong>{titles[data.latest.objective]}</strong><p>Decision: {data.latest.decision==="abstain"?"Insufficient evidence":data.latest.decision}</p>
         {data.latest.commandBatch&&<p>{data.latest.commandBatch.length} command records evaluated for supported investigation intent.</p>}
-        <p className="break-words">{data.latest.revision?.statement??"No knowledge revision was made."}</p><small>{data.latest.completedAt}</small></div>}
+        <p className="break-words">{data.latest.revision?.statement??"No knowledge revision was made."}</p>
+        {data.latest.learningResult&&<p>Learning outcome: {data.latest.learningResult.kind.replaceAll("_"," ")}</p>}
+        {data.latest.memoryContext&&<p>Verified read context: {data.latest.memoryContext.objectives[data.latest.objective].references.length} historical references · predecessor sequence {data.latest.memoryContext.headSequence} · {data.latest.memoryContext.historyComplete?"complete observed ancestry":"bounded ancestry"}</p>}
+        <small>{data.latest.completedAt}</small></div>}
       {Object.values(data.state.knowledge).map(k=><div key={k.objective} className="rounded border border-cockpit-border p-2 break-words"><strong>{titles[k.objective]} · revision {k.revision}</strong><p>{k.statement}</p><small>{k.observedAt}</small></div>)}</>}
     <p>In Inspect or Solve mode, submit “investigate deployment alignment” or “investigate dependency currency” to queue a supported investigation.</p>
     <button type="button" disabled={busy} onClick={()=>void investigate()} className="rounded border border-cockpit-border px-3 py-2 disabled:opacity-50">Run next executive cycle</button>

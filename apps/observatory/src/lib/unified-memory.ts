@@ -92,6 +92,14 @@ export function buildUnifiedMemory(root:SnapshotPayload,canonicalRootDigest:stri
   for(const e of events){
     const id=executiveId("attempt",e.digest);
     if(e.previousDigest)link(id,executiveId("attempt",e.previousDigest),"previous_attempt");
+    if(e.memoryContext){
+      for(const ref of e.memoryContext.objectives[e.objective].references){
+        const target=nodes.find(n=>n.authority==="historical"&&n.kind===ref.kind&&n.sourceDigest===ref.digest);
+        if(target)link(id,target.id,"retrieved_context");
+        else issue({nodeId:id,field:"memory_context",reason:"unresolved",reference:ref.digest});
+      }
+      if(e.learningResult?.priorDigest)link(id,executiveId("revision",e.learningResult.priorDigest),"compared_prior_knowledge");
+    }
     if(e.revision){const rid=executiveId("revision",e.revision.digest);
       for(const digest of e.revision.evidenceIds)link(rid,executiveId("observation",digest),"based_on_observation");
       if(e.revision.supersedes)link(rid,executiveId("revision",e.revision.supersedes),"supersedes");}

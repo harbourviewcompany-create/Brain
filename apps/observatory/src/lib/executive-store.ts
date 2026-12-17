@@ -3,7 +3,7 @@ import { readJournal, rootContext, readOperatorCommandBatch } from "./continuati
 import { MAX_JOURNAL_BYTES } from "./cognitive-continuation";
 import { executiveLedger, type ExecutiveStorage } from "./executive-ledger";
 import { acquireObservations } from "./executive-acquisition";
-import type { Objective, Trigger } from "./executive-model";
+import { prepareMemoryContext, type Objective, type Trigger } from "./executive-model";
 import { takeCommandBatch } from "./executive-command";
 import { historicalSelection } from "./historical-memory";
 import { buildUnifiedMemory } from "./unified-memory";
@@ -27,7 +27,13 @@ export async function readExecutive() {
   return {state,latest,verification_scope:"head_and_immediate_predecessor",continuous_daemon:false};
 }
 export async function executeExecutive(trigger:Trigger,objective?:Objective) {
-  const {status,state,latest}=await (await ledger()).run(trigger,acquireObservations,()=>new Date().toISOString(),objective,async after=>takeCommandBatch(after,await readOperatorCommandBatch(after)));
+  const {root,rootDigest}=await rootContext();
+  const selection=historicalSelection(process.env);
+  if(!selection||selection.rawSha256!==rootDigest)throw Error("memory_root_selection_changed");
+  const authority=executiveLedger(storage,rootDigest,`sovereign/continuations/v1/${rootDigest}/executive-v1`);
+  const {status,state,latest}=await authority.run(trigger,acquireObservations,()=>new Date().toISOString(),objective,
+    async after=>takeCommandBatch(after,await readOperatorCommandBatch(after)),
+    async (history,before)=>prepareMemoryContext(buildUnifiedMemory(root,selection.sha256,history),before,history.headDigest));
   return {status,state,latest,verification_scope:"head_and_immediate_predecessor",continuous_daemon:false};
 }
 

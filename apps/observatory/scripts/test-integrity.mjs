@@ -502,6 +502,38 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
   rejected=false;try{await ledger.history(8);}catch{rejected=true;}
   assert(rejected,"missing ancestor fails closed");objects.set(lastEventPath,oldEvent);
 
+  // Exercise the actual production execution path using the same isolated CAS
+  // adapter. A memory-aware event must replay alongside unchanged v1 events.
+  const cognitive=executiveLedger(storage,digest,"fixture/memory-guided");
+  const rooted={...memoryRoot,beliefs:[...memoryRoot.beliefs,{id:"dep",statement:"Next.js dependency version needs verification",confidence:0.3,state:"hypothesis",evidence_ids:["missing"],contradiction_ids:[]}]};
+  const rootHash=historicalDigest(rooted);
+  const prepare=async (h,state)=>m.prepareMemoryContext(buildUnifiedMemory(rooted,rootHash,h),state,h.headDigest);
+  now="2027-02-01T00:00:00.000Z";missing=false;different=false;
+  const legacy=await cognitive.run("operator",observe,clock,"dependency_currency");
+  now="2027-02-01T01:00:00.000Z";
+  const corroborated=await cognitive.run("operator",observe,clock,"dependency_currency",undefined,prepare);
+  assert(corroborated.latest.learningResult.kind==="confirmed_unchanged"&&!corroborated.latest.revision,"fresh corroboration does not inflate knowledge revisions");
+  assert(corroborated.state.knowledge.dependency_currency.digest===legacy.latest.revision.digest&&corroborated.state.completed===2,"corroboration preserves prior knowledge and counts evidence-complete attempts");
+  assert(corroborated.latest.memoryContext.headDigest===legacy.latest.digest&&corroborated.latest.memoryContext.objectives.dependency_currency.references.length===1,"pinned graph retrieves relevant historical context");
+  assert(corroborated.latest.memoryContext.objectives.dependency_currency.unresolvedReferences===1,"historical gaps remain explicit");
+  now="2027-02-01T02:00:00.000Z";
+  const changed=await cognitive.run("operator",async o=>(await observe(o)).map(v=>v.source==="npm_next_tags"?{...v,raw:JSON.stringify({latest:"15.5.24"})}:v),clock,"dependency_currency",undefined,prepare);
+  assert(changed.latest.learningResult.kind==="changed_knowledge"&&changed.latest.revision.supersedes===legacy.latest.revision.digest,"new evidence supersedes prior knowledge");
+  now="2027-02-01T03:00:00.000Z";missing=true;
+  const abstained=await cognitive.run("operator",observe,clock,"dependency_currency",undefined,prepare);
+  assert(abstained.latest.learningResult.kind==="insufficient_evidence"&&!abstained.latest.revision&&abstained.state.knowledge.dependency_currency.digest===changed.latest.revision.digest,"missing sources cannot revise memory");
+  now="2027-02-01T04:00:00.000Z";missing=false;
+  const oldContext=corroborated.latest.memoryContext;
+  rejected=false;try{await cognitive.run("operator",observe,clock,"dependency_currency",undefined,async()=>oldContext);}catch{rejected=true;}
+  assert(rejected&&(await cognitive.read()).state.sequence===4,"stale memory context cannot publish");
+  rejected=false;try{m.verifyExecutiveEvent({...changed.latest,learningResult:{...changed.latest.learningResult,kind:"confirmed_unchanged"}},digest);}catch{rejected=true;}
+  assert(rejected,"altered learning outcome rejected on replay");
+  const contenders=await Promise.allSettled([cognitive.run("operator",observe,clock,"deployment_alignment",undefined,prepare),cognitive.run("operator",observe,clock,"dependency_currency",undefined,prepare)]);
+  assert(contenders.some(x=>x.status==="fulfilled")&&(await cognitive.read()).state.sequence===5,"concurrent memory-aware writers publish one event");
+  const integrated=buildUnifiedMemory(rooted,rootHash,await cognitive.history(8));
+  assert(integrated.edges.some(e=>e.relation==="retrieved_context")&&integrated.edges.some(e=>e.relation==="compared_prior_knowledge"),"graph reflects actual context retrieval and comparison");
+  assert(JSON.stringify(memoryRoot)===beforeMemory,"memory-guided execution preserves historical source");
+
 }
 
 const integritySrc = fs.readFileSync(path.join(root, "src/lib/integrity.ts"), "utf8");
