@@ -67,7 +67,7 @@ function transition(tasks:Map<string,Task>,journal:Journal,action:InvestigationA
     if((action.kind==="record_review"&&task.status!=="awaiting_evidence")||
        (action.kind==="reopen"&&task.status!=="review_recorded"))throw Error("investigation_transition_invalid");
     if(!action.receiptDigest||journal.events.some(e=>e.receiptDigest===action.receiptDigest)||
-      !verifyReceipt(Object.freeze({...action}),Object.freeze({...task})))throw Error("investigation_receipt_unverified_or_reused");
+      verifyReceipt(Object.freeze({...action}),Object.freeze({...task}))!==true)throw Error("investigation_receipt_unverified_or_reused");
     next=action.kind==="record_review"?{...task,status:"review_recorded",reviewDigest:action.receiptDigest}:
       {...task,round:task.round+1,investigationId:roundId(task.id,task.round+1),status:"awaiting_evidence",reviewDigest:null};
   }
