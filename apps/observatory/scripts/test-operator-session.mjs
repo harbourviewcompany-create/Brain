@@ -42,6 +42,10 @@ const {
   OPERATOR_COOKIE,
   SESSION_TTL_SECONDS,
   TRUSTED_SESSION_TTL_SECONDS,
+  TRUSTED_RENEW_WINDOW_SECONDS,
+  TRUSTED_ABSOLUTE_TTL_SECONDS,
+  renewTrustedSession,
+  isTrustedRenewalNavigation,
   DEVICE_LINK_ORIGIN,
   deviceLinkMatches,
   accessKeyMatches,
@@ -108,6 +112,44 @@ const trusted = await issueSession(config, now, true);
 assert.equal(trusted.maxAge, TRUSTED_SESSION_TTL_SECONDS);
 assert.equal(await verifySession(config, trusted.value, now + SESSION_TTL_SECONDS + 1), true);
 assert.equal(await verifySession(config, trusted.value, now + TRUSTED_SESSION_TTL_SECONDS), false);
+
+// --- sliding trusted authorization, without extending legacy recovery grants ---
+const near = now + TRUSTED_SESSION_TTL_SECONDS - TRUSTED_RENEW_WINDOW_SECONDS;
+assert.equal(await renewTrustedSession(config, trusted.value, near - 1), null);
+assert.equal(await renewTrustedSession(config, session.value, now + 1), null);
+assert.equal(await renewTrustedSession(config, trusted.value, now + TRUSTED_SESSION_TTL_SECONDS), null);
+assert.equal(await renewTrustedSession(config, trusted.value + "x", near), null);
+assert.equal(await renewTrustedSession({...config, accessKey:"rotated"}, trusted.value, near), null);
+assert.equal(await renewTrustedSession({...config, sessionSecret:"rotated"}, trusted.value, near), null);
+const refreshed = await renewTrustedSession(config, trusted.value, near);
+assert(refreshed);
+assert.equal(refreshed.maxAge, TRUSTED_SESSION_TTL_SECONDS);
+assert.equal(await verifySession(config, refreshed.value, now + TRUSTED_SESSION_TTL_SECONDS), true);
+let grant = trusted;
+let clock = now;
+for (let i=0; i<20; i++) {
+  const expiryAt = Number(grant.value.split(".")[2]);
+  if (expiryAt === now + TRUSTED_ABSOLUTE_TTL_SECONDS) break;
+  clock = expiryAt - TRUSTED_RENEW_WINDOW_SECONDS;
+  const nextGrant = await renewTrustedSession(config, grant.value, clock);
+  assert(nextGrant);
+  assert.equal(Number(nextGrant.value.split(".")[1]), now);
+  grant = nextGrant;
+}
+assert.equal(Number(grant.value.split(".")[2]), now + TRUSTED_ABSOLUTE_TTL_SECONDS);
+assert.equal(await renewTrustedSession(config, grant.value, now + TRUSTED_ABSOLUTE_TTL_SECONDS - 1), null);
+assert.equal(await verifySession(config, grant.value, now + TRUSTED_ABSOLUTE_TTL_SECONDS), false);
+const nav = new Headers({"sec-fetch-site":"same-origin","sec-fetch-mode":"navigate","sec-fetch-dest":"document"});
+assert.equal(isTrustedRenewalNavigation("GET", nav), true);
+nav.set("sec-fetch-site", "none");
+assert.equal(isTrustedRenewalNavigation("GET", nav), true);
+assert.equal(isTrustedRenewalNavigation("POST", nav), false);
+nav.set("sec-fetch-site", "cross-site");
+assert.equal(isTrustedRenewalNavigation("GET", nav), false);
+nav.set("sec-fetch-site", "same-origin");
+nav.set("purpose", "prefetch");
+assert.equal(isTrustedRenewalNavigation("GET", nav), false);
+assert.equal(isTrustedRenewalNavigation("GET", new Headers()), false);
 
 // --- expiry ---
 assert.equal(

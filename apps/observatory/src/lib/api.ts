@@ -122,6 +122,7 @@ export async function learn(
 export async function submitBrainCommand(
   content: string,
   mode: BrainCommandMode,
+  requestId: string,
 ): Promise<BrainCommandReceipt> {
   const command = content.trim();
   if (!command) throw new Error("command_required");
@@ -135,6 +136,7 @@ export async function submitBrainCommand(
       content: command,
       claim: command,
       source_key: "operator",
+      request_id: requestId,
       metadata: {
         operator_command: true,
         command_mode: mode,

@@ -93,7 +93,7 @@ function LoginForm() {
         >
           {deviceLink ? (
             <p className="text-xs leading-relaxed text-cockpit-muted">
-              Open Brain and remember this browser for 30 days. No access key needed.
+              Open Brain to authorize this browser. Access renews automatically on eligible visits.
             </p>
           ) : (
           <label className="block space-y-1.5">
@@ -128,7 +128,7 @@ function LoginForm() {
         </form>
 
         <p className="text-[10px] leading-relaxed text-cockpit-muted">
-          Private device links remember this browser for 30 days. Recovery key sessions last 12 hours. The Brain API key stays on the server.
+          Trusted browser access renews on eligible visits, with a 30-day inactivity limit and annual re-enrollment. Recovery key sessions last 12 hours. The Brain API key stays on the server.
         </p>
       </div>
     </main>
