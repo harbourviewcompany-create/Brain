@@ -32,7 +32,7 @@ export function executiveLedger(storage:ExecutiveStorage,rootDigest:string,prefi
     if(historicalDigest(raw)!==historicalDigest({rootDigest,digest:latest.digest,sequence:latest.after.sequence}))throw Error("executive_head_invalid");
     return {state:latest.after,latest,etag:h.etag};
   }
-  async function run(trigger:Trigger,acquire:(objective:Objective)=>Promise<Observation[]>,clock:()=>string,requested?:Objective,loadCommands?:(after:number)=>Promise<CommandReference[]>,prepareMemory?:(history:HistoryWindow,state:ExecutiveState)=>Promise<MemoryContext>) {
+  async function run(trigger:Trigger,acquire:(objective:Objective)=>Promise<Observation[]>,clock:()=>string,requested?:Objective,loadCommands?:(after:number)=>Promise<CommandReference[]>,prepareMemory?:(history:HistoryWindow,state:ExecutiveState)=>Promise<MemoryContext>,workspaceProtocol?:1) {
     const current=await read();
     const startedAt=clock();
     if(!canRun(current.state,trigger,startedAt))return {status:"already_attempted" as const,...current};
@@ -41,7 +41,7 @@ export function executiveLedger(storage:ExecutiveStorage,rootDigest:string,prefi
     const memory=prepareMemory?validateMemoryContext(await prepareMemory(await historyFrom(current,8),current.state),current.state,current.latest?.digest??null):undefined;
     const objective=requested??plan.objective??(memory?selectMemoryInvestigation(current.state,memory):selectInvestigation(current.state));
     const observations=await acquire(objective);
-    const candidate=buildExecutiveEvent(current.state,current.latest?.digest??null,trigger,objective,startedAt,clock(),observations,batch.length?batch:undefined,memory);
+    const candidate=buildExecutiveEvent(current.state,current.latest?.digest??null,trigger,objective,startedAt,clock(),observations,batch.length?batch:undefined,memory,workspaceProtocol);
     // Immutable event first, conditional pointer second. An unreferenced event
     // is an orphan, not a committed cognitive update.
     try{await storage.create(path(candidate.digest),candidate);}catch{/* reconcile exact bytes */}

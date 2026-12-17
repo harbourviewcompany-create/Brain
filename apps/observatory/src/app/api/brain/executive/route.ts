@@ -4,6 +4,8 @@ import { continuationBlockers } from "@/lib/cognitive-recovery";
 import { auditExecutive, auditLatestExecutiveMemory, executeExecutive, readExecutive, readUnifiedMemory } from "@/lib/executive-store";
 import { queryUnifiedMemory } from "@/lib/unified-memory";
 import { isObjective } from "@/lib/executive-model";
+import { solvePropositions } from "@/lib/propositional-reasoning";
+import { factsAsPremises } from "@/lib/cognitive-workspace";
 export const dynamic="force-dynamic";
 export const runtime="nodejs";
 export const maxDuration=30;
@@ -63,6 +65,23 @@ export async function GET(request:Request) {
 export async function POST(request:Request) {
   const denied=await guard(request);if(denied)return denied;
   if(request.headers.get("origin")!==new URL(request.url).origin)return Response.json({detail:"origin_required"},{status:403,headers});
+  if(new URL(request.url).searchParams.get("reason")==="1"){
+    // Conditional logical analysis only; no acquisition, execution or memory write.
+    let value:{premises:unknown;query:unknown;includeLatestFacts?:boolean};
+    try{const body=await request.text();if(Buffer.byteLength(body)>8192)throw Error("size");value=JSON.parse(body);
+      if(!value||!Array.isArray(value.premises)||(value.includeLatestFacts!==undefined&&typeof value.includeLatestFacts!=="boolean"))throw Error("shape");
+      solvePropositions(value.premises,value.query);
+    }catch{return Response.json({detail:"invalid_or_over_budget_reasoning_problem"},{status:400,headers});}
+    let latest:Awaited<ReturnType<typeof readExecutive>>|null=null;
+    if(value.includeLatestFacts){try{latest=await readExecutive();if(!latest.latest?.reasoning)return Response.json({detail:"workspace_facts_unavailable"},{status:503,headers});}
+      catch{return Response.json({detail:"workspace_facts_unverified"},{status:503,headers});}}
+    try{
+      const facts=latest?.latest?.reasoning?.facts??[];
+      const result=solvePropositions([...factsAsPremises(facts),...(value.premises as unknown[])],value.query);
+      return Response.json({result,authority:"conditional_on_supplied_premises",workspaceFactHead:latest?.latest?.digest??null,
+        observedFacts:facts,userAssumptions:value.premises,knowledgeWrite:false,independentRollbackAnchor:false},{headers});
+    }catch{return Response.json({detail:"reasoning_budget_exceeded"},{status:400,headers});}
+  }
   let objective:unknown;
   let nextCycle=false;
   try{const body=await request.text();if(Buffer.byteLength(body)>512)throw Error("size");const value=JSON.parse(body);objective=value.objective;nextCycle=value.next_cycle===true;}catch{return Response.json({detail:"invalid_investigation"},{status:400,headers});}

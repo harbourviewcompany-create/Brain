@@ -388,7 +388,9 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
   const hist=await compile("src/lib/historical-memory.ts");
   const commandUrl=await compile("src/lib/executive-command.ts");
   const command=await import(commandUrl);
-  const modelUrl=await compile("src/lib/executive-model.ts",{"./historical-memory":hist,"./executive-command":commandUrl});
+  const reasoningUrl=await compile("src/lib/propositional-reasoning.ts");
+  const workspaceUrl=await compile("src/lib/cognitive-workspace.ts",{"./propositional-reasoning":reasoningUrl});
+  const modelUrl=await compile("src/lib/executive-model.ts",{"./historical-memory":hist,"./executive-command":commandUrl,"./cognitive-workspace":workspaceUrl});
   const m=await import(modelUrl);
   const {executiveLedger}=await import(await compile("src/lib/executive-ledger.ts",{"./historical-memory":hist,"./executive-model":modelUrl,"./executive-command":commandUrl}));
   const objects=new Map();let etag=0, loseAck=false;
@@ -542,6 +544,44 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
   let acquired=false;now="2027-02-01T05:00:00.000Z";
   rejected=false;try{await cognitive.run("operator",async o=>{acquired=true;return observe(o);},clock,"dependency_currency",undefined,async()=>oldContext);}catch{rejected=true;}
   assert(rejected&&!acquired,"stale memory context rejected before external acquisition");
+
+  const {solvePropositions}=await import(reasoningUrl);
+  const p={atom:"p"},qAtom={atom:"q"},rAtom={atom:"r"};
+  assert(solvePropositions([p,{implies:[p,qAtom]}],qAtom).verdict==="entailed","deductive modus ponens");
+  assert(solvePropositions([p,{implies:[p,qAtom]}],rAtom).verdict==="undetermined","unrelated claim remains unknown");
+  assert(solvePropositions([p,{not:p}],qAtom).verdict==="inconsistent","inconsistent premises do not explode into arbitrary knowledge");
+  assert(solvePropositions([{not:p}],p).verdict==="contradicted","negative entailment");
+  assert(solvePropositions([],p).counterexample?.p===false,"unknown returns counterexample");
+  rejected=false;try{solvePropositions(Array.from({length:9},(_,i)=>({atom:"a"+i})),p);}catch{rejected=true;}
+  assert(rejected,"finite reasoning atom budget enforced");
+  const work=executiveLedger(storage,digest,"fixture/workspace");
+  const denseRoot={...rooted,beliefs:[...rooted.beliefs,...Array.from({length:9},(_,i)=>({id:"runtime"+i,statement:"runtime deployment commit "+i,confidence:0.5,state:"hypothesis",evidence_ids:[],contradiction_ids:[]}))]};
+  const denseHash=historicalDigest(denseRoot),denseBytes=JSON.stringify(denseRoot);
+  const prepareDense=async(h,state)=>m.prepareMemoryContext(buildUnifiedMemory(denseRoot,denseHash,h),state,h.headDigest);
+  now="2027-03-01T00:00:00.000Z";missing=false;different=false;
+  const oldWork=await work.run("operator",observe,clock,"deployment_alignment",undefined,prepareDense);
+  now="2027-03-01T01:00:00.000Z";
+  const w1=await work.run("operator",observe,clock,"deployment_alignment",undefined,prepareDense,1);
+  assert(w1.state.workspace.slots.length===9&&w1.latest.evictedAttention.length>0,"attention capacity and eviction recorded atomically");
+  assert(w1.latest.reasoning.result.verdict==="entailed"&&w1.latest.decision==="match","proof drives executive decision");
+  assert(w1.latest.reasoning.facts.every(f=>f.evidenceIds.every(id=>w1.latest.observations.some(o=>historicalDigest(o)===id))),"proof facts attributed to observed bytes");
+  now="2027-03-01T02:00:00.000Z";missing=true;
+  const w2=await work.run("operator",observe,clock,"dependency_currency",undefined,prepareDense,1);
+  assert(w2.latest.reasoning.result.verdict==="undetermined"&&w2.latest.decision==="abstain"&&w2.state.workspace.tasks.dependency_currency.status==="needs_evidence","missing evidence creates pending work, not knowledge");
+  assert(w2.state.workspace.tasks.deployment_alignment.status==="evidence_complete","other objective survives transition");
+  const restarted=executiveLedger(storage,digest,"fixture/workspace");
+  assert(historicalDigest((await restarted.read()).state.workspace)===historicalDigest(w2.state.workspace),"workspace reconstructs after reader restart");
+  assert((await restarted.auditLatestMemory(prepareDense)).status==="reconstructed","workspace event retains memory context verification");
+  rejected=false;try{m.verifyExecutiveEvent({...w2.latest,evictedAttention:[]},digest);}catch{rejected=true;}
+  if(w2.latest.evictedAttention.length>0)assert(rejected,"altered eviction receipt rejected");
+  rejected=false;try{m.verifyExecutiveEvent({...w2.latest,reasoning:{...w2.latest.reasoning,result:{...w2.latest.reasoning.result,verdict:"entailed"}}},digest);}catch{rejected=true;}
+  assert(rejected,"tampered proof rejected");
+  now="2027-03-01T03:00:00.000Z";missing=false;
+  rejected=false;try{await work.run("operator",observe,clock,"deployment_alignment",undefined,prepareDense);}catch{rejected=true;}
+  assert(rejected&&(await work.read()).state.sequence===3,"workspace protocol downgrade blocked");
+  const races=await Promise.allSettled([work.run("operator",observe,clock,"deployment_alignment",undefined,prepareDense,1),work.run("operator",observe,clock,"dependency_currency",undefined,prepareDense,1)]);
+  assert(races.some(x=>x.status==="fulfilled")&&(await restarted.read()).state.sequence===4,"workspace shares existing CAS concurrency gate");
+  assert(JSON.stringify(denseRoot)===denseBytes,"workspace cannot overwrite historical memory");
 
 }
 
