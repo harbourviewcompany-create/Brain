@@ -1,10 +1,12 @@
 import { put } from "@vercel/blob";
-import { readJournal, rootContext, readOperatorCommandBatch } from "./continuation-store";
+import { readJournal, rootContext, readOperatorCommandBatch, readContinuation } from "./continuation-store";
 import { MAX_JOURNAL_BYTES } from "./cognitive-continuation";
 import { executiveLedger, type ExecutiveStorage } from "./executive-ledger";
 import { acquireObservations } from "./executive-acquisition";
 import type { Objective, Trigger } from "./executive-model";
 import { takeCommandBatch } from "./executive-command";
+import {anchoredCognitiveExecution,type CheckpointPort,type CapturePort} from "./anchored-cognitive-execution";
+import {privateInvestigationStorage} from "./investigation-blob-storage";
 function encoded(value:unknown) {
   const body=JSON.stringify(value);
   if(Buffer.byteLength(body)>MAX_JOURNAL_BYTES)throw Error("executive_object_size");
@@ -31,4 +33,20 @@ export async function executeExecutive(trigger:Trigger,objective?:Objective) {
 
 export async function auditExecutive(anchor?:{sequence:number;digest:string},limit=16) {
   return (await ledger()).audit(anchor,limit);
+}
+
+// The integrated path is available to a trusted server-side orchestrator only.
+// Existing executive-v1 endpoints and schedules remain unchanged until cutover.
+export async function anchoredExecutiveContext(config:{
+  frozenLegacyHead:string;checkpointPublicKeyPem:string;checkpoints:CheckpointPort;captures:CapturePort;
+}){
+  const {root,rootDigest}=await rootContext();
+  const liveLegacy=await readContinuation();
+  const count=config.frozenLegacyHead===rootDigest?0:liveLegacy.cycles.findIndex(c=>c.digest===config.frozenLegacyHead)+1;
+  if(count===0&&config.frozenLegacyHead!==rootDigest)throw Error("anchored_executive_frozen_legacy_missing");
+  const legacy={...liveLegacy,cycles:liveLegacy.cycles.slice(0,count)};
+  const token=process.env.BLOB_READ_WRITE_TOKEN?.trim();
+  if(!token)throw Error("anchored_executive_storage_unconfigured");
+  return anchoredCognitiveExecution(privateInvestigationStorage(token),config.captures,config.checkpoints,
+    config.checkpointPublicKeyPem,root,rootDigest,legacy,config.frozenLegacyHead);
 }
