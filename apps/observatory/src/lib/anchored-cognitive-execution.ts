@@ -16,6 +16,9 @@ type Trust=Parameters<typeof appendIntegratedInvestigation>[5];
 type Bundle=NonNullable<Parameters<typeof appendIntegratedInvestigation>[7]>;
 type Task=ReturnType<typeof replayIntegratedInvestigations>["tasks"][number];
 type Capture={digest:string;bytes:Uint8Array};
+export type CommittedLearningRecord={eventDigest:string;sequence:number;taskId:string;beliefId:string;predictionId:string|null;
+  investigationId:string;reviewDigest:string;disposition:Bundle["disposition"];artifactDigests:string[];
+  status:"awaiting_checkpoint"|"reappraisal_required"|"artifact_unavailable"|"reviewed_evidence";confidenceChange:null;truth:"not_established"};
 export type SignedCheckpoint={schema:"brain-cognitive-checkpoint-v1";rootDigest:string;legacyHead:string;
   sequence:number;digest:string;observedAt:string;signature:string};
 export type CheckpointPort={read:()=>Promise<unknown>;
@@ -63,7 +66,7 @@ export function anchoredCognitiveExecution(storage:InvestigationStorage,captures
     const saved=await ledger.read(authority,trust,anchor);
     if(saved.head.legacyHead!==legacyHead)throw Error("cognitive_legacy_head_mismatch");
     const verified=replayIntegratedInvestigations(saved.envelope,root,rootDigest,legacy,authority,trust);
-    const learning=[];
+    const learning:CommittedLearningRecord[]=[];
     const byDigest=new Map(saved.envelope.bundles.map(b=>[historicalDigest(b),b]));
     const compromised=new Set(verified.reappraisal);
     for(const event of saved.envelope.journal.events){
