@@ -12,7 +12,7 @@ type Compromise = { kind:"compromise"; keyId:string; affectedFrom:string };
 type Change = Grant|Retirement|Compromise;
 export type AuthorityEvent = { schema:"brain-authority-event-v1"; rootDigest:string;
   sequence:number; previousDigest:string; recordedAt:string; change:Change; signature:string };
-type Entry = Grant & { grantedAt:string; retiredAt:string|null; compromisedFrom:string|null; fingerprint:string };
+type Entry = Grant & { grantedAt:string; grantSequence:number; retiredAt:string|null; compromisedFrom:string|null; fingerprint:string };
 export type AuthorityTrust = { rootDigest:string; headDigest:string; governancePublicKeyPem:string };
 const hex=/^[a-f0-9]{64}$/;
 const ident=/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
@@ -58,7 +58,7 @@ export function verifyAuthorityHistory(value:unknown,trust:AuthorityTrust){
       const fp=fingerprint(c.publicKeyPem);
       if(fp===governor.export({type:"spki",format:"der"}).toString("base64")||
         [...entries.values()].some(e=>e.fingerprint===fp))throw Error("authority_key_reused");
-      entries.set(c.keyId,{...c,grantedAt:event.recordedAt,retiredAt:null,compromisedFrom:null,fingerprint:fp});
+      entries.set(c.keyId,{...c,grantedAt:event.recordedAt,grantSequence:event.sequence,retiredAt:null,compromisedFrom:null,fingerprint:fp});
     }else if(c.kind==="retire"){
       const old=entries.get(c.keyId);
       if(!fields(c,"kind|keyId")||!old||old.retiredAt!==null)throw Error("authority_retirement_invalid");
@@ -91,11 +91,11 @@ export function assessAuthorityReceipt(input:unknown,history:History,expected:{r
     input.schema!=="brain-authority-receipt-v1"||input.rootDigest!==history.rootDigest||
     input.role!==expected.role||input.principalId!==expected.principalId||input.subjectDigest!==expected.subjectDigest||
     !str(input.subjectDigest,hex)||!str(input.keyId,ident)||!str(input.authorityHead,hex)||!iso(input.issuedAt)||
-    !iso(expected.now)||input.issuedAt>expected.now||!["replay","admission"].includes(expected.mode))return reject("receipt_malformed_or_mismatched");
+    !iso(expected.now)||(history.recorded.at(-1)??"")>expected.now||input.issuedAt>expected.now||!["replay","admission"].includes(expected.mode))return reject("receipt_malformed_or_mismatched");
   const index=history.heads.indexOf(input.authorityHead);
   const entry=history.entries.find(e=>e.keyId===input.keyId);
   if(index<=0||!entry||entry.role!==input.role||entry.principalId!==input.principalId||
-    history.recorded[index-1]>input.issuedAt||entry.grantedAt>history.recorded[index-1]||
+    history.recorded[index-1]>input.issuedAt||entry.grantSequence>index||
     input.issuedAt<entry.validFrom||input.issuedAt>=entry.validUntil||
     (entry.retiredAt!==null&&input.issuedAt>=entry.retiredAt))return reject("receipt_authority_ineligible");
   const {signature,...unsigned}=input as unknown as AuthorityReceipt;
