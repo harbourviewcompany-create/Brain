@@ -81,7 +81,7 @@ export function independentCheckpointService(config:{
       const observed=await current();
       if(observed.sequence<candidate.sequence||(observed.sequence===candidate.sequence&&observed.digest!==candidate.digest))
         throw Error("independent_checkpoint_readback_failed");
-      await verified({sequence:candidate.sequence,digest:candidate.digest});
+      await verified(observed);
     }
   };
 }
