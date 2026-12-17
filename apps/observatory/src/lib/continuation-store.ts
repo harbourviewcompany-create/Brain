@@ -12,7 +12,7 @@ export function continuationEnabled(env: Record<string,string|undefined> = proce
     && !!env.BLOB_READ_WRITE_TOKEN?.trim();
 }
 
-async function readJournal(path: string): Promise<{value:unknown;etag:string}|null> {
+export async function readJournal(path: string): Promise<{value:unknown;etag:string}|null> {
   const result = await get(path,{access:"private",useCache:false});
   if (!result) return null;
   if (result.statusCode !== 200 || !result.stream || !result.blob.etag) throw Error("continuation_read_unavailable");
@@ -31,7 +31,7 @@ async function readJournal(path: string): Promise<{value:unknown;etag:string}|nu
   return {value:JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(Buffer.concat(chunks))),etag:result.blob.etag};
 }
 
-async function rootContext() {
+export async function rootContext() {
   if (!continuationEnabled()) throw Error("continuation_not_enabled");
   const selection = historicalSelection(process.env);
   if (!selection || !historicalCheckpointPath(selection) || !selection.rawSha256) throw Error("continuation_root_unselected");
@@ -167,4 +167,24 @@ export async function executeOperatorCommand(body:unknown) {
   const found=await findCommitted(observed,input);
   if(!found||found.digest!==event.digest) throw Error("command_readback_mismatch");
   return found;
+}
+
+/** Read the next contiguous page from the verified command authority.
+ * Never jump a missing archive or silently skip unexamined commands. */
+export async function readOperatorCommandBatch(after:number,limit=16):Promise<import("./operator-cognition").CommandEvent[]> {
+  if(!Number.isSafeInteger(after)||after<0||!Number.isSafeInteger(limit)||limit<1||limit>16)throw Error("command_cursor_invalid");
+  const c=await commandContext();
+  const total=lastSequence(c.segment);
+  if(after>total)throw Error("command_cursor_ahead");
+  if(after===total)return [];
+  if(after<c.legacy.events.length)return c.legacy.events.slice(after,after+limit);
+  const next=after+1;
+  let page=c.segment;
+  for(let i=0;i<32;i++){
+    const index=page.events.findIndex(e=>e.sequence===next);
+    if(index>=0)return page.events.slice(index,index+limit);
+    if(!page.previous||next>page.previous.lastSequence)throw Error("command_cursor_gap");
+    page=await readArchive(c,page.previous);
+  }
+  throw Error("command_cursor_archive_budget");
 }

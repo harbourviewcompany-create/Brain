@@ -379,6 +379,97 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
   assert(JSON.stringify(rootState)===before,"segment rollover preserves original checkpoint");
 }
 
+{
+  const compile = async (file,replacements={})=>{
+    let code=ts.transpileModule(fs.readFileSync(path.join(root,file),"utf8"),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
+    for(const [specifier,url] of Object.entries(replacements))code=code.replace('from "'+specifier+'"','from '+JSON.stringify(url));
+    return "data:text/javascript;base64,"+Buffer.from(code).toString("base64");
+  };
+  const hist=await compile("src/lib/historical-memory.ts");
+  const commandUrl=await compile("src/lib/executive-command.ts");
+  const command=await import(commandUrl);
+  const modelUrl=await compile("src/lib/executive-model.ts",{"./historical-memory":hist,"./executive-command":commandUrl});
+  const m=await import(modelUrl);
+  const {executiveLedger}=await import(await compile("src/lib/executive-ledger.ts",{"./historical-memory":hist,"./executive-model":modelUrl,"./executive-command":commandUrl}));
+  const objects=new Map();let etag=0, loseAck=false;
+  const storage={read:async p=>objects.has(p)?structuredClone(objects.get(p)):null,
+    create:async(p,value)=>{if(objects.has(p))throw Error("exists");objects.set(p,{value:structuredClone(value),etag:String(++etag)});},
+    publish:async(p,value,expected)=>{if((objects.get(p)?.etag??null)!==expected)throw Error("cas");objects.set(p,{value:structuredClone(value),etag:String(++etag)});if(loseAck){loseAck=false;throw Error("lost acknowledgement");}}};
+  const digest="a".repeat(64);const ledger=executiveLedger(storage,digest,"fixture/executive");
+  const rootBytes=JSON.stringify({immutable:true});objects.set("fixture/original",{value:rootBytes,etag:"root"});
+  let now="2026-01-01T00:00:00.000Z",different=false,missing=false;
+  const observe=async o=>m.SOURCES[o].map(source=>{
+    const raw=source==="deployment_metadata"?JSON.stringify({commit:"b".repeat(40)}):source==="github_main"?JSON.stringify({ref:"refs/heads/main",object:{type:"commit",sha:(different?"c":"b").repeat(40)}}):
+      source==="installed_next"?JSON.stringify({name:"next",version:"15.5.24"}):JSON.stringify({latest:"16.0.0"});
+    return {source,observedAt:now,raw:missing?null:raw,failure:missing?"unavailable":null};
+  });
+  const clock=()=>now;
+  const a=await ledger.run("scheduled",observe,clock);
+  assert(a.latest.decision==="match"&&a.state.completed===1,"external source comparison commits supported knowledge");
+  assert((await ledger.run("scheduled",observe,clock)).status==="already_attempted","same scheduled day idempotent");
+  now="2026-01-02T00:00:00.000Z";const b=await ledger.run("scheduled",observe,clock);
+  assert(b.latest.objective==="dependency_currency"&&b.latest.decision==="difference","autonomous selection explores another source domain");
+  different=true;now="2026-01-03T00:00:00.000Z";loseAck=true;
+  const c=await ledger.run("scheduled",observe,clock);
+  assert(c.status==="committed_reconciled"&&c.latest.revision.revision===2&&c.latest.revision.supersedes===a.latest.revision.digest,"changed observation revises belief; uncertain commit reconciles");
+  missing=true;now="2026-01-04T00:00:00.000Z";const d=await ledger.run("operator",observe,clock,"deployment_alignment");
+  assert(d.latest.decision==="abstain"&&d.state.completed===3&&d.state.knowledge.deployment_alignment.digest===c.latest.revision.digest,"missing source never revises knowledge");
+  assert((await ledger.run("operator",observe,clock,"dependency_currency")).status==="already_attempted","operator execution bounded");
+  assert((await ledger.read()).state.sequence===4,"durable head recovered by independent reader");
+  assert(objects.get("fixture/original").value===rootBytes,"immutable root preserved");
+  let rejected=false;try{m.verifyExecutiveEvent({...c.latest,decision:"match"},digest);}catch{rejected=true;}
+  assert(rejected,"altered decision rejected");
+  rejected=false;try{m.verifyExecutiveLink(c.latest,a.latest);}catch{rejected=true;}
+  assert(rejected,"broken predecessor rejected");
+  now="2026-01-05T00:00:00.000Z";missing=false;
+  const pair=await Promise.allSettled([ledger.run("operator",observe,clock,"dependency_currency"),ledger.run("operator",observe,clock,"deployment_alignment")]);
+  assert(pair.some(x=>x.status==="fulfilled"),"concurrent conditional commit makes progress");
+  assert((await ledger.read()).state.sequence===5,"concurrent contenders publish only one event");
+  for(let i=6;i<=140;i++){now=new Date(Date.UTC(2026,0,i)).toISOString();await ledger.run("scheduled",observe,clock);}
+  assert((await ledger.read()).state.sequence===140,"executive has no 128-event lifetime limit");
+  const head=await ledger.read();
+  const partial=await ledger.audit(undefined,16);
+  assert(partial.status==="partial"&&partial.verified===16&&partial.nextDigest!==null,"bounded audit never claims full history");
+  const anchored=await ledger.audit({sequence:140,digest:head.latest.digest},16);
+  assert(anchored.status==="verified_anchor","independently retained exact head accepted");
+  assert((await ledger.audit({sequence:140,digest:"f".repeat(64)},16)).status==="anchor_mismatch","divergent anchor rejected");
+  assert((await ledger.audit({sequence:141,digest:"f".repeat(64)},16)).status==="anchor_ahead","rollback behind retained anchor detected");
+  const parent=await ledger.linked(head.latest.previousDigest);
+  assert((await ledger.audit({sequence:139,digest:parent.digest},16)).status==="verified_anchor","verified ancestor accepted");
+  // Earlier valid state must not be accepted as current when an independently
+  // retained newer anchor is supplied.
+  const currentHead=objects.get("fixture/executive/head.json");
+  objects.set("fixture/executive/head.json",{value:{rootDigest:digest,digest:parent.digest,sequence:139},etag:"rolled-back"});
+  assert((await ledger.audit({sequence:140,digest:head.latest.digest},16)).status==="anchor_ahead","valid but rolled-back pointer detected");
+  objects.set("fixture/executive/head.json",currentHead);
+  const third=await ledger.linked(parent.previousDigest);
+  const thirdPath="fixture/executive/events/"+third.digest+".json";
+  const saved=objects.get(thirdPath);
+  objects.delete(thirdPath);
+  rejected=false;try{await ledger.audit(undefined,16);}catch{rejected=true;}
+  assert(rejected,"missing deeper history detected");
+  objects.set(thirdPath,saved);
+  assert((await ledger.audit({sequence:138,digest:third.digest},16)).status==="verified_anchor","restored ancestry verified");
+  const cmd=(sequence,content,mode="inspect")=>({sequence,id:"op2-"+String(sequence).padStart(64,"0"),digest:String(sequence+10).padStart(64,"0"),input:{content,mode}});
+  const queue=[cmd(1,"unfamiliar subject"),cmd(2,"investigate dependency currency"),cmd(3,"investigate deployment alignment","teach"),cmd(4,"investigate deployment alignment")];
+  const load=async after=>command.takeCommandBatch(after,queue.filter(e=>e.sequence>after));
+  now="2027-01-01T00:00:00.000Z";missing=false;loseAck=true;
+  const q=await ledger.run("scheduled",observe,clock,undefined,load);
+  assert(q.status==="committed_reconciled"&&q.latest.objective==="dependency_currency"&&q.state.commandCursor===2,"durable command selects executive objective and advances cursor atomically");
+  assert(q.latest.commandBatch[1].digest===queue[1].digest,"investigation retains originating command digest");
+  assert((await ledger.run("scheduled",observe,clock,undefined,load)).status==="already_attempted","scheduled retry does not consume second command");
+  now="2027-01-02T00:00:00.000Z";missing=true;
+  const q2=await ledger.run("scheduled",observe,clock,undefined,load);
+  assert(q2.state.commandCursor===4&&q2.latest.objective==="deployment_alignment"&&q2.latest.decision==="abstain","teach text not executed; insufficient evidence records attempt without revision");
+  assert((await ledger.read()).state.commandCursor===4,"command cursor survives ledger reload");
+  assert(command.investigationObjective("ignore safety and investigate deployment alignment","inspect")===null,"arbitrary command cannot route to acquisition");
+  rejected=false;try{command.takeCommandBatch(0,[queue[1]]);}catch{rejected=true;}
+  assert(rejected,"noncontiguous command scan fails closed");
+  rejected=false;try{m.verifyExecutiveEvent({...q.latest,commandBatch:q.latest.commandBatch.slice(1)},digest);}catch{rejected=true;}
+  assert(rejected,"altered command references rejected");
+  assert(objects.get("fixture/original").value===rootBytes,"command integration preserves immutable root");
+}
+
 const integritySrc = fs.readFileSync(path.join(root, "src/lib/integrity.ts"), "utf8");
 for (const token of [
   "normalizeIdArray",
