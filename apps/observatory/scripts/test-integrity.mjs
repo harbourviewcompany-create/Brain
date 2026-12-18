@@ -390,11 +390,12 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
   const command=await import(commandUrl);
   const reasoningUrl=await compile("src/lib/propositional-reasoning.ts");
   const workspaceUrl=await compile("src/lib/cognitive-workspace.ts",{"./propositional-reasoning":reasoningUrl});
-  const modelUrl=await compile("src/lib/executive-model.ts",{"./historical-memory":hist,"./executive-command":commandUrl,"./cognitive-workspace":workspaceUrl});
+  const plannerUrl=await compile("src/lib/investigation-planner.ts",{"./historical-memory":hist,"./propositional-reasoning":reasoningUrl});
+  const modelUrl=await compile("src/lib/executive-model.ts",{"./historical-memory":hist,"./executive-command":commandUrl,"./cognitive-workspace":workspaceUrl,"./investigation-planner":plannerUrl});
   const m=await import(modelUrl);
   const recoveryUrl=await compile("src/lib/cognitive-recovery.ts");
   const {executiveFailure,executiveStage}=await import(recoveryUrl);
-  const {executiveLedger}=await import(await compile("src/lib/executive-ledger.ts",{"./historical-memory":hist,"./executive-model":modelUrl,"./executive-command":commandUrl,"./cognitive-recovery":recoveryUrl}));
+  const {executiveLedger}=await import(await compile("src/lib/executive-ledger.ts",{"./historical-memory":hist,"./executive-model":modelUrl,"./executive-command":commandUrl,"./cognitive-recovery":recoveryUrl,"./investigation-planner":plannerUrl}));
   const objects=new Map();let etag=0, loseAck=false;
   const storage={read:async p=>objects.has(p)?structuredClone(objects.get(p)):null,
     create:async(p,value)=>{if(objects.has(p))throw Error("exists");objects.set(p,{value:structuredClone(value),etag:String(++etag)});},
@@ -611,6 +612,30 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
   const races=await Promise.allSettled([work.run("operator",observe,clock,"deployment_alignment",undefined,prepareDense,1),work.run("operator",observe,clock,"dependency_currency",undefined,prepareDense,1)]);
   assert(races.some(x=>x.status==="fulfilled")&&(await restarted.read()).state.sequence===4,"workspace shares existing CAS concurrency gate");
   assert(JSON.stringify(denseRoot)===denseBytes,"workspace cannot overwrite historical memory");
+  const planned=executiveLedger(storage,digest,"fixture/planner");
+  const request={goal:"Verify both runtime conditions",checks:[{id:"a",objective:"deployment_alignment",dependsOn:[]},{id:"b",objective:"dependency_currency",dependsOn:["a"]}],query:{and:[{atom:"a"},{atom:"b"}]}};
+  now="2027-04-01T00:00:00.000Z";missing=false;different=false;
+  const first=await planned.run("operator",observe,clock,undefined,undefined,prepareDense,1,request,1);
+  assert(first.state.investigationPlan.status==="active"&&first.state.investigationPlan.results.a.evidenceIds.length===2,"first task evidence persisted");
+  now="2027-04-01T01:00:00.000Z";
+  await failureAt(()=>planned.run("operator",observe,clock,undefined,undefined,prepareDense,1,request,1),"command_scan","not_started");
+  await failureAt(()=>planned.run("operator",observe,clock,"deployment_alignment",undefined,prepareDense,1,undefined,1),"command_scan","not_started");
+  assert((await planned.read()).state.sequence===first.state.sequence,"rejected plan requests do not advance the verified head");
+  const second=await planned.run("operator",observe,clock,undefined,undefined,prepareDense,1,undefined,1);
+  assert(second.state.investigationPlan.status==="resolved"&&second.state.investigationPlan.conclusion.verdict==="contradicted","dependent task and composite proof resolved");
+  assert((await executiveLedger(storage,digest,"fixture/planner").read()).state.investigationPlan.id===first.state.investigationPlan.id,"plan survives restart");
+  rejected=false;try{(await import(plannerUrl)).createPlan({...request,checks:[{...request.checks[0],dependsOn:["b"]},request.checks[1]]});}catch{rejected=true;}assert(rejected,"forward dependency rejected");
+  const {compileObjective}=await import(plannerUrl);
+  const compiled=compileObjective("Verify default branch is main and node lts alignment");
+  assert(compiled.checks.length===2&&compiled.checks[1].objective==="node_lts_alignment","automatic multi-domain decomposition");
+  rejected=false;try{compileObjective("Verify default branch is main and predict the economy");}catch{rejected=true;}assert(rejected,"unsupported clause never silently ignored");
+  const broad=executiveLedger(storage,digest,"fixture/broad-plan");
+  const prepareExtended=async(h,state)=>m.prepareMemoryContext(buildUnifiedMemory(denseRoot,denseHash,h),state,h.headDigest,true);
+  const acquireExtended=async o=>m.SOURCES[o].map(source=>({source,observedAt:now,raw:JSON.stringify(source==="expected_default_branch"?{branch:"main"}:source==="github_repository"?{full_name:"harbourviewcompany-create/Brain",default_branch:"main"}:source==="installed_node"?{version:"24.1.0"}:{v24:{lts:"2026-01-01",maintenance:"2028-01-01"}}),failure:null}));
+  now="2027-05-01T00:00:00.000Z";const extended1=await broad.run("operator",acquireExtended,clock,undefined,undefined,prepareExtended,1,compiled,1);
+  now="2027-05-01T01:00:00.000Z";const extended2=await broad.run("operator",acquireExtended,clock,undefined,undefined,prepareExtended,1,undefined,1);
+  assert(extended1.latest.objective==="repository_default_branch"&&extended2.latest.objective==="node_lts_alignment"&&extended2.state.investigationPlan.conclusion.verdict==="entailed","new domains execute and synthesize durable evidence");
+  assert((await broad.auditLatestMemory(prepareExtended)).status==="reconstructed","extended memory receipt independently reconstructs");
 
 }
 
