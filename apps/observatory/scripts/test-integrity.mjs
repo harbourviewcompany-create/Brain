@@ -335,6 +335,283 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
   assert(planInvestigation(rootState,journal.cycles).kind==="await_observation","idle operation cannot fabricate new work");
   assert(nextCycle(rootState,journal,"2026-01-02T00:00:00.000Z")===null,"idle day cannot inflate completed cycle count");
   assert(JSON.stringify(rootState)===before,"historical root is never mutated");
+  const { emptyCommands, parseOperatorCommand, nextCommand, verifyCommands, commandSignal }=await loadProduction("src/lib/operator-cognition.ts",c=>c.replace('from "./historical-memory"','from '+JSON.stringify(histUrl)));
+  const cj=emptyCommands(digest);
+  const input=parseOperatorCommand({content:"Inspect test hypothesis",source_key:"operator",metadata:{operator_command:true,command_mode:"inspect"}});
+  const event=nextCommand(rootState,cj,input,"2026-01-02T00:00:00.000Z");
+  assert(event.result.beliefIds[0]==="b1" && event.result.evidenceIds[0]==="e1" && event.result.missingEvidenceIds[0]==="missing","command retrieves real evidence and records missing links");
+  assert(event.result.externalVerification==="not_established","retrieval is not factual verification");
+  cj.events.push(event);
+  assert(verifyCommands(cj,rootState,digest).events[0].digest===event.digest,"command journal deterministic replay");
+  assert(commandSignal(event).metadata.operator_command===true,"durable history signal");
+  rejected=false;try{verifyCommands({...cj,events:[{...event,result:{...event.result,evidenceIds:["fabricated"]}}]},rootState,digest);}catch{rejected=true;}
+  assert(rejected,"altered command evidence rejected");
+  rejected=false;try{nextCommand(rootState,cj,input,"2026-01-03T00:00:00.000Z");}catch{rejected=true;}
+  assert(rejected,"duplicate command rejected by chain");
+  assert(JSON.stringify(rootState)===before,"command preserves original checkpoint");
+  const opSource=fs.readFileSync(path.join(root,"src/lib/operator-cognition.ts"),"utf8");
+  const opJs=ts.transpileModule(opSource,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText.replace('from "./historical-memory"','from '+JSON.stringify(histUrl));
+  const opUrl="data:text/javascript;base64,"+Buffer.from(opJs).toString("base64");
+  const seg=await loadProduction("src/lib/operator-segments.ts",c=>c.replace('from "./historical-memory"','from '+JSON.stringify(histUrl)).replace('from "./operator-cognition"','from '+JSON.stringify(opUrl)));
+  const makeId=i=>"2026-01-03T00:00:00.000Z:12345678-1234-4234-8234-"+String(i).padStart(12,"0");
+  let page=seg.initialSegment(digest,cj);
+  const archived=[];
+  for(let i=0;i<165;i++){
+    if(page.events.length===seg.COMMAND_PAGE_SIZE){const ref=seg.archiveRef(page);archived.push({ref,page});page=seg.rollSegment(page);}
+    const req={...input,requestId:makeId(i)};
+    page.events.push(seg.nextSegmentCommand(rootState,page,req,"2026-01-03T00:00:01.000Z"));
+  }
+  assert(seg.lastSequence(page)===166,"more than 128 commands with global sequence and preserved v1 history");
+  assert(archived.length===5,"bounded segment rollover");
+  for(const a of archived) assert(seg.verifySegment(a.page,rootState,cj,a.ref).events.length===32,"immutable archive replay");
+  assert(seg.verifySegment(page,rootState,cj).events.length===5,"head replay");
+  assert(archived[0].page.events[0].id!==archived[0].page.events[1].id,"identical text with distinct request IDs allowed");
+  assert(seg.findRequest(archived[0].page,{...input,requestId:makeId(0)}).sequence===2,"same request returns original event");
+  assert(seg.needsEarlierPage(page,{...input,requestId:makeId(0)}),"retry follows archive links");
+  rejected=false;try{seg.findRequest(archived[0].page,{...input,content:"changed",requestId:makeId(0)});}catch{rejected=true;}
+  assert(rejected,"request ID reuse with changed payload rejected");
+  rejected=false;try{seg.verifySegment({...page,events:[{...page.events[0],sequence:999},...page.events.slice(1)]},rootState,cj);}catch{rejected=true;}
+  assert(rejected,"head tamper rejected");
+  rejected=false;try{seg.verifySegment(archived[0].page,rootState,cj,archived[1].ref);}catch{rejected=true;}
+  assert(rejected,"wrong archive link rejected");
+  rejected=false;try{seg.parseRequest({content:input.content,source_key:"operator",metadata:{operator_command:true,command_mode:"inspect"},request_id:makeId(0)},Date.parse("2026-01-05T00:00:00.000Z"));}catch{rejected=true;}
+  assert(rejected,"expired request rejected rather than duplicated");
+  assert(JSON.stringify(rootState)===before,"segment rollover preserves original checkpoint");
+}
+
+{
+  const compile = async (file,replacements={})=>{
+    let code=ts.transpileModule(fs.readFileSync(path.join(root,file),"utf8"),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
+    for(const [specifier,url] of Object.entries(replacements))code=code.replace('from "'+specifier+'"','from '+JSON.stringify(url));
+    return "data:text/javascript;base64,"+Buffer.from(code).toString("base64");
+  };
+  const hist=await compile("src/lib/historical-memory.ts");
+  const commandUrl=await compile("src/lib/executive-command.ts");
+  const command=await import(commandUrl);
+  const reasoningUrl=await compile("src/lib/propositional-reasoning.ts");
+  const workspaceUrl=await compile("src/lib/cognitive-workspace.ts",{"./propositional-reasoning":reasoningUrl});
+  const modelUrl=await compile("src/lib/executive-model.ts",{"./historical-memory":hist,"./executive-command":commandUrl,"./cognitive-workspace":workspaceUrl});
+  const m=await import(modelUrl);
+  const recoveryUrl=await compile("src/lib/cognitive-recovery.ts");
+  const {executiveFailure,executiveStage}=await import(recoveryUrl);
+  const {executiveLedger}=await import(await compile("src/lib/executive-ledger.ts",{"./historical-memory":hist,"./executive-model":modelUrl,"./executive-command":commandUrl,"./cognitive-recovery":recoveryUrl}));
+  const objects=new Map();let etag=0, loseAck=false;
+  const storage={read:async p=>objects.has(p)?structuredClone(objects.get(p)):null,
+    create:async(p,value)=>{if(objects.has(p))throw Error("exists");objects.set(p,{value:structuredClone(value),etag:String(++etag)});},
+    publish:async(p,value,expected)=>{if((objects.get(p)?.etag??null)!==expected)throw Error("cas");objects.set(p,{value:structuredClone(value),etag:String(++etag)});if(loseAck){loseAck=false;throw Error("lost acknowledgement");}}};
+  const digest="a".repeat(64);const ledger=executiveLedger(storage,digest,"fixture/executive");
+  const rootBytes=JSON.stringify({immutable:true});objects.set("fixture/original",{value:rootBytes,etag:"root"});
+  let now="2026-01-01T00:00:00.000Z",different=false,missing=false;
+  const observe=async o=>m.SOURCES[o].map(source=>{
+    const raw=source==="deployment_metadata"?JSON.stringify({commit:"b".repeat(40)}):source==="github_main"?JSON.stringify({ref:"refs/heads/main",object:{type:"commit",sha:(different?"c":"b").repeat(40)}}):
+      source==="installed_next"?JSON.stringify({name:"next",version:"15.5.24"}):JSON.stringify({latest:"16.0.0"});
+    return {source,observedAt:now,raw:missing?null:raw,failure:missing?"unavailable":null};
+  });
+  const clock=()=>now;
+  // Inject failures into the production CAS implementation, never a live store.
+  async function failureAt(operation,stage,publication){
+    let failure=null;
+    try{await operation();}catch(error){failure=executiveFailure(error);}
+    assert(failure?.stage===stage&&failure?.publication===publication&&failure?.automatic_retry===false,"safe executive stage: "+stage);
+    assert(!JSON.stringify(failure).includes("private-provider-secret"),"provider diagnostics never disclose raw exception");
+  }
+  const broken=()=>{throw Error("private-provider-secret");};
+  const isolatedPrefix="fixture/failure-stages";
+  const isolated=executiveLedger(storage,digest,isolatedPrefix);
+  const isolatedHead=isolatedPrefix+"/head.json";
+  await failureAt(()=>executiveStage("checkpoint",broken),"checkpoint","not_started");
+  await failureAt(()=>executiveLedger({...storage,read:broken},digest,isolatedPrefix).run("operator",observe,clock),"executive_read","not_started");
+  await failureAt(()=>isolated.run("operator",observe,clock,undefined,broken),"command_scan","not_started");
+  await failureAt(()=>isolated.run("operator",observe,clock,undefined,undefined,broken),"memory_context","not_started");
+  await failureAt(()=>isolated.run("operator",broken,clock),"evidence_acquisition","not_started");
+  await failureAt(()=>executiveLedger({...storage,create:broken},digest,isolatedPrefix).run("operator",observe,clock),"immutable_event","not_started");
+  assert(!objects.has(isolatedHead),"pre-publication failure cannot advance the head");
+  await failureAt(()=>executiveLedger({...storage,publish:broken},digest,isolatedPrefix).run("operator",observe,clock),"head_publication","unconfirmed");
+  assert(!objects.has(isolatedHead),"failed publication does not promote orphan event");
+  let published=false;
+  const unconfirmed=executiveLedger({...storage,publish:async(...args)=>{await storage.publish(...args);published=true;},
+    read:async p=>{if(published&&p===isolatedHead)broken();return storage.read(p);}},digest,isolatedPrefix);
+  await failureAt(()=>unconfirmed.run("operator",observe,clock),"commit_readback","unconfirmed");
+  assert((await isolated.read()).state.sequence===1,"independent reader recovers committed event after lost readback");
+  assert((await isolated.run("operator",observe,clock)).status==="already_attempted","uncertain readback does not authorize duplicated attempt");
+  assert(executiveFailure(Error("private-provider-secret")).publication==="unconfirmed","unclassified exception conservatively ambiguous");
+  const a=await ledger.run("scheduled",observe,clock);
+  assert(a.latest.decision==="match"&&a.state.completed===1,"external source comparison commits supported knowledge");
+  assert((await ledger.run("scheduled",observe,clock)).status==="already_attempted","same scheduled day idempotent");
+  now="2026-01-02T00:00:00.000Z";const b=await ledger.run("scheduled",observe,clock);
+  assert(b.latest.objective==="dependency_currency"&&b.latest.decision==="difference","autonomous selection explores another source domain");
+  different=true;now="2026-01-03T00:00:00.000Z";loseAck=true;
+  const c=await ledger.run("scheduled",observe,clock);
+  assert(c.status==="committed_reconciled"&&c.latest.revision.revision===2&&c.latest.revision.supersedes===a.latest.revision.digest,"changed observation revises belief; uncertain commit reconciles");
+  missing=true;now="2026-01-04T00:00:00.000Z";const d=await ledger.run("operator",observe,clock,"deployment_alignment");
+  assert(d.latest.decision==="abstain"&&d.state.completed===3&&d.state.knowledge.deployment_alignment.digest===c.latest.revision.digest,"missing source never revises knowledge");
+  assert((await ledger.run("operator",observe,clock,"dependency_currency")).status==="already_attempted","operator execution bounded");
+  assert((await ledger.read()).state.sequence===4,"durable head recovered by independent reader");
+  assert(objects.get("fixture/original").value===rootBytes,"immutable root preserved");
+  let rejected=false;try{m.verifyExecutiveEvent({...c.latest,decision:"match"},digest);}catch{rejected=true;}
+  assert(rejected,"altered decision rejected");
+  rejected=false;try{m.verifyExecutiveLink(c.latest,a.latest);}catch{rejected=true;}
+  assert(rejected,"broken predecessor rejected");
+  now="2026-01-05T00:00:00.000Z";missing=false;
+  const pair=await Promise.allSettled([ledger.run("operator",observe,clock,"dependency_currency"),ledger.run("operator",observe,clock,"deployment_alignment")]);
+  assert(pair.some(x=>x.status==="fulfilled"),"concurrent conditional commit makes progress");
+  assert((await ledger.read()).state.sequence===5,"concurrent contenders publish only one event");
+  for(let i=6;i<=140;i++){now=new Date(Date.UTC(2026,0,i)).toISOString();await ledger.run("scheduled",observe,clock);}
+  assert((await ledger.read()).state.sequence===140,"executive has no 128-event lifetime limit");
+  const head=await ledger.read();
+  const partial=await ledger.audit(undefined,16);
+  assert(partial.status==="partial"&&partial.verified===16&&partial.nextDigest!==null,"bounded audit never claims full history");
+  const anchored=await ledger.audit({sequence:140,digest:head.latest.digest},16);
+  assert(anchored.status==="verified_anchor","independently retained exact head accepted");
+  assert((await ledger.audit({sequence:140,digest:"f".repeat(64)},16)).status==="anchor_mismatch","divergent anchor rejected");
+  assert((await ledger.audit({sequence:141,digest:"f".repeat(64)},16)).status==="anchor_ahead","rollback behind retained anchor detected");
+  const parent=await ledger.linked(head.latest.previousDigest);
+  assert((await ledger.audit({sequence:139,digest:parent.digest},16)).status==="verified_anchor","verified ancestor accepted");
+  // Earlier valid state must not be accepted as current when an independently
+  // retained newer anchor is supplied.
+  const currentHead=objects.get("fixture/executive/head.json");
+  objects.set("fixture/executive/head.json",{value:{rootDigest:digest,digest:parent.digest,sequence:139},etag:"rolled-back"});
+  assert((await ledger.audit({sequence:140,digest:head.latest.digest},16)).status==="anchor_ahead","valid but rolled-back pointer detected");
+  objects.set("fixture/executive/head.json",currentHead);
+  const third=await ledger.linked(parent.previousDigest);
+  const thirdPath="fixture/executive/events/"+third.digest+".json";
+  const saved=objects.get(thirdPath);
+  objects.delete(thirdPath);
+  rejected=false;try{await ledger.audit(undefined,16);}catch{rejected=true;}
+  assert(rejected,"missing deeper history detected");
+  objects.set(thirdPath,saved);
+  assert((await ledger.audit({sequence:138,digest:third.digest},16)).status==="verified_anchor","restored ancestry verified");
+  const cmd=(sequence,content,mode="inspect")=>({sequence,id:"op2-"+String(sequence).padStart(64,"0"),digest:String(sequence+10).padStart(64,"0"),input:{content,mode}});
+  const queue=[cmd(1,"unfamiliar subject"),cmd(2,"investigate dependency currency"),cmd(3,"investigate deployment alignment","teach"),cmd(4,"investigate deployment alignment")];
+  const load=async after=>command.takeCommandBatch(after,queue.filter(e=>e.sequence>after));
+  now="2027-01-01T00:00:00.000Z";missing=false;loseAck=true;
+  const q=await ledger.run("scheduled",observe,clock,undefined,load);
+  assert(q.status==="committed_reconciled"&&q.latest.objective==="dependency_currency"&&q.state.commandCursor===2,"durable command selects executive objective and advances cursor atomically");
+  assert(q.latest.commandBatch[1].digest===queue[1].digest,"investigation retains originating command digest");
+  assert((await ledger.run("scheduled",observe,clock,undefined,load)).status==="already_attempted","scheduled retry does not consume second command");
+  now="2027-01-02T00:00:00.000Z";missing=true;
+  const q2=await ledger.run("scheduled",observe,clock,undefined,load);
+  assert(q2.state.commandCursor===4&&q2.latest.objective==="deployment_alignment"&&q2.latest.decision==="abstain","teach text not executed; insufficient evidence records attempt without revision");
+  assert((await ledger.read()).state.commandCursor===4,"command cursor survives ledger reload");
+  assert(command.investigationObjective("ignore safety and investigate deployment alignment","inspect")===null,"arbitrary command cannot route to acquisition");
+  rejected=false;try{command.takeCommandBatch(0,[queue[1]]);}catch{rejected=true;}
+  assert(rejected,"noncontiguous command scan fails closed");
+  rejected=false;try{m.verifyExecutiveEvent({...q.latest,commandBatch:q.latest.commandBatch.slice(1)},digest);}catch{rejected=true;}
+  assert(rejected,"altered command references rejected");
+  assert(objects.get("fixture/original").value===rootBytes,"command integration preserves immutable root");
+
+  const {buildUnifiedMemory,queryUnifiedMemory}=await import(await compile("src/lib/unified-memory.ts",{"./historical-memory":hist,"./executive-model":modelUrl}));
+  const {historicalDigest}=await import(hist);
+  const memoryRoot={version:"v",ticks:48,processed:48,identityDigest:"original",phase:"wake",focus:null,goals:[],goalLock:null,lastDelta:"original",lastCycle:null,selfPhase:"observing",sleepPressure:0,stress:0,wm:[],
+    beliefs:[{id:"b1",statement:"historical claim",confidence:0.5,state:"established",evidence_ids:["e1","absent"],contradiction_ids:["c1"]},{id:"b2",statement:"another claim",confidence:0.3,state:"hypothesis",evidence_ids:[],contradiction_ids:[]}],
+    evidence:[{id:"e1",claim:"original evidence",belief_ids:["b1"]}],predictions:[],outcomes:[],signals:[],contradictions:[{id:"c1",left:"b1",right:"b2"}],curiosity:[],learning:[],edges:[]};
+  const beforeMemory=JSON.stringify(memoryRoot);
+  const window=await ledger.history(8);
+  const graph=buildUnifiedMemory(memoryRoot,historicalDigest(memoryRoot),window);
+  assert(window.events.length===8&&!window.complete&&window.nextDigest!==null,"bounded history suffix is explicitly incomplete");
+  assert(graph.headSequence===142&&graph.checkpointCycles===48&&!graph.historyComplete&&!graph.independentRollbackAnchor,"checkpoint cycles and current sequence remain distinct");
+  assert(graph.edges.some(e=>e.from==="historical:belief:b1"&&e.to==="historical:evidence:e1"),"explicit historical evidence connected");
+  assert(graph.issues.some(i=>i.nodeId==="historical:evidence:e1"&&i.field==="source_id"),"missing source retained as unresolved");
+  assert(graph.issues.some(i=>i.reference==="historical:evidence:absent"),"dangling evidence recorded rather than invented");
+  assert(graph.edges.some(e=>e.relation==="based_on_observation")&&graph.nodes.some(n=>n.kind==="revision"),"verified executive observations and revisions connected");
+  assert(graph.nodes.some(n=>n.kind==="command_reference")&&graph.nodes.some(n=>n.kind==="attempt"&&n.label.includes("abstain")),"command references and abstention retained");
+  assert(!graph.edges.some(e=>e.from.startsWith("executive:")&&e.to.startsWith("historical:belief:")),"no invented semantic connections");
+  assert(JSON.stringify(memoryRoot)===beforeMemory,"projection never mutates checkpoint");
+  assert(queryUnifiedMemory(graph,"original evidence").total===1,"deterministic unified query");
+  assert(queryUnifiedMemory(graph,"",1).truncated,"query results explicitly bounded");
+  rejected=false;try{buildUnifiedMemory(memoryRoot,"f".repeat(64),window);}catch{rejected=true;}
+  assert(rejected,"unverified historical root rejected");
+  rejected=false;try{buildUnifiedMemory(memoryRoot,historicalDigest(memoryRoot),{...window,headSequence:143});}catch{rejected=true;}
+  assert(rejected,"incorrect head sequence rejected");
+  rejected=false;try{buildUnifiedMemory(memoryRoot,historicalDigest(memoryRoot),{...window,events:window.events.slice(1)});}catch{rejected=true;}
+  assert(rejected,"missing leading event rejected");
+  const freshLedger=executiveLedger(storage,digest,"fixture/empty");
+  const genesis=buildUnifiedMemory(memoryRoot,historicalDigest(memoryRoot),await freshLedger.history(8));
+  assert(genesis.historyComplete&&genesis.headSequence===0&&!genesis.nodes.some(n=>n.authority==="executive"),"empty executive history remains empty");
+  const lastEventPath="fixture/executive/events/"+window.events[window.events.length-2].digest+".json";
+  const oldEvent=objects.get(lastEventPath);objects.delete(lastEventPath);
+  rejected=false;try{await ledger.history(8);}catch{rejected=true;}
+  assert(rejected,"missing ancestor fails closed");objects.set(lastEventPath,oldEvent);
+
+  // Exercise the actual production execution path using the same isolated CAS
+  // adapter. A memory-aware event must replay alongside unchanged v1 events.
+  const cognitive=executiveLedger(storage,digest,"fixture/memory-guided");
+  const rooted={...memoryRoot,beliefs:[...memoryRoot.beliefs,{id:"dep",statement:"Next.js dependency version needs verification",confidence:0.3,state:"hypothesis",evidence_ids:["missing"],contradiction_ids:[]}]};
+  const rootHash=historicalDigest(rooted);
+  const prepare=async (h,state)=>m.prepareMemoryContext(buildUnifiedMemory(rooted,rootHash,h),state,h.headDigest);
+  now="2027-02-01T00:00:00.000Z";missing=false;different=false;
+  const legacy=await cognitive.run("operator",observe,clock,"dependency_currency");
+  now="2027-02-01T01:00:00.000Z";
+  const corroborated=await cognitive.run("operator",observe,clock,"dependency_currency",undefined,prepare);
+  assert(corroborated.latest.learningResult.kind==="confirmed_unchanged"&&!corroborated.latest.revision,"fresh corroboration does not inflate knowledge revisions");
+  assert(corroborated.state.knowledge.dependency_currency.digest===legacy.latest.revision.digest&&corroborated.state.completed===2,"corroboration preserves prior knowledge and counts evidence-complete attempts");
+  assert(corroborated.latest.memoryContext.headDigest===legacy.latest.digest&&corroborated.latest.memoryContext.objectives.dependency_currency.references.length===1,"pinned graph retrieves relevant historical context");
+  assert(corroborated.latest.memoryContext.objectives.dependency_currency.unresolvedReferences===1,"historical gaps remain explicit");
+  now="2027-02-01T02:00:00.000Z";
+  const changed=await cognitive.run("operator",async o=>(await observe(o)).map(v=>v.source==="npm_next_tags"?{...v,raw:JSON.stringify({latest:"15.5.24"})}:v),clock,"dependency_currency",undefined,prepare);
+  assert(changed.latest.learningResult.kind==="changed_knowledge"&&changed.latest.revision.supersedes===legacy.latest.revision.digest,"new evidence supersedes prior knowledge");
+  now="2027-02-01T03:00:00.000Z";missing=true;
+  const abstained=await cognitive.run("operator",observe,clock,"dependency_currency",undefined,prepare);
+  assert(abstained.latest.learningResult.kind==="insufficient_evidence"&&!abstained.latest.revision&&abstained.state.knowledge.dependency_currency.digest===changed.latest.revision.digest,"missing sources cannot revise memory");
+  now="2027-02-01T04:00:00.000Z";missing=false;
+  const oldContext=corroborated.latest.memoryContext;
+  rejected=false;try{await cognitive.run("operator",observe,clock,"dependency_currency",undefined,async()=>oldContext);}catch{rejected=true;}
+  assert(rejected&&(await cognitive.read()).state.sequence===4,"stale memory context cannot publish");
+  rejected=false;try{m.verifyExecutiveEvent({...changed.latest,learningResult:{...changed.latest.learningResult,kind:"confirmed_unchanged"}},digest);}catch{rejected=true;}
+  assert(rejected,"altered learning outcome rejected on replay");
+  const contenders=await Promise.allSettled([cognitive.run("operator",observe,clock,"deployment_alignment",undefined,prepare),cognitive.run("operator",observe,clock,"dependency_currency",undefined,prepare)]);
+  assert(contenders.some(x=>x.status==="fulfilled")&&(await cognitive.read()).state.sequence===5,"concurrent memory-aware writers publish one event");
+  const integrated=buildUnifiedMemory(rooted,rootHash,await cognitive.history(8));
+  assert(integrated.edges.some(e=>e.relation==="retrieved_context")&&integrated.edges.some(e=>e.relation==="compared_prior_knowledge"),"graph reflects actual context retrieval and comparison");
+  assert(JSON.stringify(memoryRoot)===beforeMemory,"memory-guided execution preserves historical source");
+  const reconstruction=await cognitive.auditLatestMemory(prepare);
+  assert(reconstruction.status==="reconstructed"&&reconstruction.headSequence===5&&!reconstruction.independentRollbackAnchor,"latest context independently reconstructed from its original predecessor");
+  rejected=false;try{await cognitive.auditLatestMemory(async(h,state)=>({...await prepare(h,state),graphDigest:"f".repeat(64)}));}catch{rejected=true;}
+  assert(rejected,"context reconstruction mismatch rejected");
+  assert((await freshLedger.auditLatestMemory(prepare)).status==="no_memory_context","missing context never certified");
+  // A stale memory receipt must be rejected before acquisition.
+  let acquired=false;now="2027-02-01T05:00:00.000Z";
+  rejected=false;try{await cognitive.run("operator",async o=>{acquired=true;return observe(o);},clock,"dependency_currency",undefined,async()=>oldContext);}catch{rejected=true;}
+  assert(rejected&&!acquired,"stale memory context rejected before external acquisition");
+
+  const {solvePropositions}=await import(reasoningUrl);
+  const p={atom:"p"},qAtom={atom:"q"},rAtom={atom:"r"};
+  assert(solvePropositions([p,{implies:[p,qAtom]}],qAtom).verdict==="entailed","deductive modus ponens");
+  assert(solvePropositions([p,{implies:[p,qAtom]}],rAtom).verdict==="undetermined","unrelated claim remains unknown");
+  assert(solvePropositions([p,{not:p}],qAtom).verdict==="inconsistent","inconsistent premises do not explode into arbitrary knowledge");
+  assert(solvePropositions([{not:p}],p).verdict==="contradicted","negative entailment");
+  assert(solvePropositions([],p).counterexample?.p===false,"unknown returns counterexample");
+  rejected=false;try{solvePropositions(Array.from({length:9},(_,i)=>({atom:"a"+i})),p);}catch{rejected=true;}
+  assert(rejected,"finite reasoning atom budget enforced");
+  const work=executiveLedger(storage,digest,"fixture/workspace");
+  const denseRoot={...rooted,beliefs:[...rooted.beliefs,...Array.from({length:9},(_,i)=>({id:"runtime"+i,statement:"runtime deployment commit "+i,confidence:0.5,state:"hypothesis",evidence_ids:[],contradiction_ids:[]}))]};
+  const denseHash=historicalDigest(denseRoot),denseBytes=JSON.stringify(denseRoot);
+  const prepareDense=async(h,state)=>m.prepareMemoryContext(buildUnifiedMemory(denseRoot,denseHash,h),state,h.headDigest);
+  now="2027-03-01T00:00:00.000Z";missing=false;different=false;
+  const oldWork=await work.run("operator",observe,clock,"deployment_alignment",undefined,prepareDense);
+  now="2027-03-01T01:00:00.000Z";
+  const w1=await work.run("operator",observe,clock,"deployment_alignment",undefined,prepareDense,1);
+  assert(w1.state.workspace.slots.length===9&&w1.latest.evictedAttention.length>0,"attention capacity and eviction recorded atomically");
+  assert(w1.latest.reasoning.result.verdict==="entailed"&&w1.latest.decision==="match","proof drives executive decision");
+  assert(w1.latest.reasoning.facts.every(f=>f.evidenceIds.every(id=>w1.latest.observations.some(o=>historicalDigest(o)===id))),"proof facts attributed to observed bytes");
+  now="2027-03-01T02:00:00.000Z";missing=true;
+  const w2=await work.run("operator",observe,clock,"dependency_currency",undefined,prepareDense,1);
+  assert(w2.latest.reasoning.result.verdict==="undetermined"&&w2.latest.decision==="abstain"&&w2.state.workspace.tasks.dependency_currency.status==="needs_evidence","missing evidence creates pending work, not knowledge");
+  assert(w2.state.workspace.tasks.deployment_alignment.status==="evidence_complete","other objective survives transition");
+  const restarted=executiveLedger(storage,digest,"fixture/workspace");
+  assert(historicalDigest((await restarted.read()).state.workspace)===historicalDigest(w2.state.workspace),"workspace reconstructs after reader restart");
+  assert((await restarted.auditLatestMemory(prepareDense)).status==="reconstructed","workspace event retains memory context verification");
+  rejected=false;try{m.verifyExecutiveEvent({...w2.latest,evictedAttention:[]},digest);}catch{rejected=true;}
+  if(w2.latest.evictedAttention.length>0)assert(rejected,"altered eviction receipt rejected");
+  rejected=false;try{m.verifyExecutiveEvent({...w2.latest,reasoning:{...w2.latest.reasoning,result:{...w2.latest.reasoning.result,verdict:"entailed"}}},digest);}catch{rejected=true;}
+  assert(rejected,"tampered proof rejected");
+  now="2027-03-01T03:00:00.000Z";missing=false;
+  rejected=false;try{await work.run("operator",observe,clock,"deployment_alignment",undefined,prepareDense);}catch{rejected=true;}
+  assert(rejected&&(await work.read()).state.sequence===3,"workspace protocol downgrade blocked");
+  const races=await Promise.allSettled([work.run("operator",observe,clock,"deployment_alignment",undefined,prepareDense,1),work.run("operator",observe,clock,"dependency_currency",undefined,prepareDense,1)]);
+  assert(races.some(x=>x.status==="fulfilled")&&(await restarted.read()).state.sequence===4,"workspace shares existing CAS concurrency gate");
+  assert(JSON.stringify(denseRoot)===denseBytes,"workspace cannot overwrite historical memory");
+
 }
 
 {
@@ -486,6 +763,39 @@ for (const token of [
 }
 assert(!hookSrc.includes(" as any"), "hook must not use as any");
 
+
+{
+  const {continuationBlockers,projectLegacyContradiction,commandExecutionMessage}=await loadProduction("src/lib/cognitive-recovery.ts");
+  const valid={BRAIN_CONTINUATION_MODE:"enabled",BRAIN_RUNTIME_MODE:"sovereign",CRON_SECRET:"configured",BLOB_READ_WRITE_TOKEN:"configured"};
+  assert(continuationBlockers(valid).length===0,"valid continuation configuration");
+  assert(continuationBlockers({...valid,BRAIN_API_URL:"https://unexpected.invalid"}).includes("runtime_authority_conflict"),"conflicting authority fails closed");
+  assert(continuationBlockers({...valid,CRON_SECRET:""}).includes("scheduler_credential_missing"),"missing scheduler credential diagnosed");
+  const known=new Set(["b1","b2"]),row={id:"c",left:"b1",right:"b2"};
+  const projected=projectLegacyContradiction(row,known);
+  assert(JSON.stringify(projected.belief_ids)===JSON.stringify(["b1","b2"]),"explicit historical pair recovered");
+  assert(!("belief_ids" in row)&&!("supporting_evidence_ids" in projected)&&!("status" in projected),"checkpoint unmodified; missing evidence/status not invented");
+  assert(projectLegacyContradiction({...row,right:"missing"},known).belief_ids===undefined,"dangling historical pair not projected");
+  assert(projectLegacyContradiction({...row,belief_ids:null},known).belief_ids===null,"explicit malformed collection remains visible");
+  assert(commandExecutionMessage("c",{status:"committed",latest:{commandBatch:[{id:"c"},{id:"other"}],decision:"match"}}).includes("different investigation"),"different selected command not reported as completed");
+  assert(commandExecutionMessage("c",{status:"committed",latest:{commandBatch:[{id:"c"}],decision:"abstain"}}).includes("no knowledge revision"),"abstention remains explicit");
+  assert(commandExecutionMessage("c",{status:"committed",latest:{commandBatch:[{id:"c"}],decision:"match"}}).includes("revision verified"),"verified selected command revision reported");
+  assert(commandExecutionMessage("c",null).includes("unconfirmed"),"failed execution does not discard durable receipt");
+  assert(commandExecutionMessage("c",{status:"committed",latest:{commandBatch:[{id:"c"}],decision:"match",learningResult:{kind:"confirmed_unchanged"}}}).includes("no new revision"),"corroboration never reported as a new revision");
+}
+
+{
+  const compiledExperience=ts.transpileModule(fs.readFileSync(path.join(root,"src/lib/task-experience.ts"),"utf8"),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
+  const {preferredStrategy,summarizeExperience}=await import("data:text/javascript;base64,"+Buffer.from(compiledExperience).toString("base64"));
+  const rows=Array.from({length:10},(_,i)=>({taskId:"task-"+i,skill:"audit",strategy:i<5?"a":"b",benchmark:"v1",score:i<5?0.9:0.2,evidenceIds:["e-"+i],reviewer:"review",executor:"exec"}));
+  assert(preferredStrategy(rows,"audit","v1")==="a","experience prefers supported better strategy");
+  assert(preferredStrategy(rows.slice(0,4),"audit","v1")===null,"sparse evidence cannot promote");
+  assert(preferredStrategy(rows,"audit","v2")===null,"benchmark isolation");
+  assert(preferredStrategy(rows,"other","v1")===null,"skill isolation");
+  for(const bad of [[...rows,rows[0]],[{...rows[0],reviewer:"exec"}],[{...rows[0],score:NaN}],[{...rows[0],evidenceIds:[]}]]) {
+    let rejected=false;try{summarizeExperience(bad,"audit","v1")}catch{rejected=true}
+    assert(rejected,"invalid experience rejected");
+  }
+}
 if (failures.length) {
   console.error("integrity regressions failed:");
   for (const failure of failures) console.error(" -", failure);

@@ -2,6 +2,8 @@
 
 import { FormEvent, useEffect, useMemo, useState, type CSSProperties } from "react";
 import { submitBrainCommand } from "@/lib/api";
+import { commandExecutionMessage } from "@/lib/cognitive-recovery";
+import { CognitiveExecutivePanel } from "./CognitiveExecutivePanel";
 import { buildLivingBrainModel } from "@/lib/living-brain";
 import { readMotionPreference, writeMotionPreference, type MotionMode } from "@/lib/motion-preference";
 import type { BrainCommandMode } from "@/types/living-brain";
@@ -77,6 +79,7 @@ export function LivingCognitiveMachine({ snapshot, history, scene, loading, poll
   const [command, setCommand] = useState("");
   const [mode, setMode] = useState<BrainCommandMode>("solve");
   const [submitting, setSubmitting] = useState(false);
+  const [pendingRequest, setPendingRequest] = useState<{content:string;mode:BrainCommandMode;id:string}|null>(null);
   const [commandStatus, setCommandStatus] = useState<string | null>(null);
   const [commandError, setCommandError] = useState<string | null>(null);
   const [region, setRegion] = useState("attention");
@@ -102,9 +105,23 @@ export function LivingCognitiveMachine({ snapshot, history, scene, loading, poll
     setCommandError(null);
     setCommandStatus("Submitting to the canonical perception pipeline…");
     try {
-      const receipt = await submitBrainCommand(content, mode);
+      const request = pendingRequest?.content === content && pendingRequest.mode === mode
+        ? pendingRequest : {content,mode,id:new Date().toISOString()+":"+crypto.randomUUID()};
+      setPendingRequest(request);
+      const receipt = await submitBrainCommand(content, mode, request.id);
+      setPendingRequest(null);
       const id = String(receipt.inbox_id ?? receipt.id ?? "").trim();
-      setCommandStatus(id ? `Accepted into durable cognition · ${id}` : "Accepted into durable cognition");
+      const result = receipt.result;
+      const action = result && typeof result === "object" && "nextAction" in result && typeof result.nextAction === "string" ? result.nextAction : null;
+      if(receipt.status==="recorded_for_executive"&&id){
+        setCommandStatus("Command recorded durably; requesting the next verified executive cycle…");
+        // The command receipt is already durable. Failure of this second
+        // authenticated request must never cause re-submission of the command.
+        try{
+          const execution=await fetch("/api/brain/executive",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({next_cycle:true})});
+          setCommandStatus(commandExecutionMessage(id,execution.ok?await execution.json():null));
+        }catch{setCommandStatus(commandExecutionMessage(id,null));}
+      }else setCommandStatus(action ? `Recorded and investigated: ${action}` : id ? `Accepted into durable cognition · ${id}` : "Accepted into durable cognition");
     } catch (error) {
       setCommandStatus(null);
       setCommandError(error instanceof Error ? error.message : String(error));
@@ -144,7 +161,7 @@ export function LivingCognitiveMachine({ snapshot, history, scene, loading, poll
         </div>
         <div className={styles.liveMetrics} aria-label="Live Brain status">
           <span><small>STATE</small><b>{loading ? "SYNC" : !snapshot && pollError ? "UNAVAILABLE" : model.state.toUpperCase()}</b></span>
-          <span><small>CYCLES</small><b>{typeof snapshot?.runner?.ticks === "number" && Number.isFinite(snapshot.runner.ticks) ? snapshot.runner.ticks : typeof snapshot?.health?.heartbeat?.ticks === "number" && Number.isFinite(snapshot.health.heartbeat.ticks) ? snapshot.health.heartbeat.ticks : "—"}</b></span>
+          <span><small>{snapshot?.runner?.historical_read_only ? "CHECKPOINT CYCLES" : "CYCLES"}</small><b>{typeof snapshot?.runner?.ticks === "number" && Number.isFinite(snapshot.runner.ticks) ? snapshot.runner.ticks : typeof snapshot?.health?.heartbeat?.ticks === "number" && Number.isFinite(snapshot.health.heartbeat.ticks) ? snapshot.health.heartbeat.ticks : "—"}</b></span>
         </div>
         <button className={styles.graphButton} type="button" onClick={onOpenGraph}>Graph</button>
       </header>
@@ -193,6 +210,8 @@ export function LivingCognitiveMachine({ snapshot, history, scene, loading, poll
           )) : <p>No operator commands are present in the durable signal stream.</p>}
         </details>
       </section>
+
+      {snapshot?.health?.status === "historical_read_only" && <CognitiveExecutivePanel />}
 
       <main className={styles.brainStage}>
         <div className={styles.cortex} aria-hidden="true">
