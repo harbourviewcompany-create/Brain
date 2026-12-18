@@ -15,6 +15,12 @@ Agents must read these documents before planning, implementing, reviewing, commi
 - `traceability-rules.md` — source-to-test traceability requirements.
 - `acceptance-evidence-template.md` — standard completion and PR evidence template.
 
+- `BRAIN_16_ENGINEERING_STANDARD.md` — current architecture integration and certification execution standard (supplements all previous approved scope).
+- `BRAIN_15_ENGINEERING_STANDARD.md` — permanent engineering lifecycle, priority, evidence and certification standard.
+- `MASTER_ENGINEERING_REGISTER.md` — current integration evidence and blockers (verify exact heads before reliance).
+
+Root repository entry point: `AGENTS.md`.
+
 ## Root Principle
 
 Tyler defines The Brain. Agents preserve, structure, implement, test, and report.

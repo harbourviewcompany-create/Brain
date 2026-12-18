@@ -65,6 +65,15 @@ def default_projection_engine() -> ProjectionEngine:
     def belief_updated(event: BrainEvent, state: dict) -> None:
         belief = state["beliefs"].setdefault(event.aggregate_id, {})
         belief.update(event.payload)
+        # Only explicitly eligible core-cycle evidence is attached here.
+        # Historical events without this flag are not inferred as verified.
+        if event.payload.get("independent_evidence_eligible") is True and event.payload.get("evidence_id"):
+            key = "supporting_evidence" if event.payload.get("supports") is True else "contradicting_evidence"
+            links = belief.setdefault(key, [])
+            identity = str(event.payload["evidence_id"])
+            if identity not in {str(x) for x in links}:
+                # Legacy runtime-created events may contain a set.
+                belief[key] = [*links, identity]
 
     def working_stored(event: BrainEvent, state: dict) -> None:
         slots = state.setdefault("working_memory", [])
@@ -85,10 +94,52 @@ def default_projection_engine() -> ProjectionEngine:
 
     def edge_rewired(event: BrainEvent, state: dict) -> None:
         edges = state.setdefault("edges", {})
+        if str(event.aggregate_id) in state.get("graph_edge_versions", {}):
+            return
         edge = edges.setdefault(str(event.aggregate_id), {})
         edge.update(event.payload.get("current") or {})
         edge["operation"] = event.payload.get("operation")
         edge["reason"] = event.payload.get("reason")
+
+    def graph_revision_is_new(event: BrainEvent, state: dict) -> bool:
+        identity = str(event.aggregate_id)
+        versions = state.setdefault("graph_edge_versions", {})
+        number = event.payload.get("revision_number")
+        if number is None:
+            return identity not in versions
+        if number <= versions.get(identity, 0):
+            return False
+        versions[identity] = number
+        return True
+
+    def graph_edge_asserted(event: BrainEvent, state: dict) -> None:
+        # Full state for the versioned assertion contract. Older rewire
+        # formats remain partial projections; no inferred historical truth.
+        latest = graph_revision_is_new(event, state)
+        if latest:
+            state.setdefault("edges", {})[str(event.aggregate_id)] = dict(event.payload["current"])
+        for node in event.payload["nodes"]:
+            snapshot = {key: value for key, value in node.items() if key != "created"}
+            nodes = state.setdefault("graph_nodes", {})
+            if latest:
+                nodes[node["id"]] = snapshot
+            else:
+                nodes.setdefault(node["id"], snapshot)
+
+    def graph_node_asserted(event: BrainEvent, state: dict) -> None:
+        state.setdefault("graph_nodes", {})[str(event.aggregate_id)] = dict(event.payload["current"])
+
+    def graph_edge_learned(event: BrainEvent, state: dict) -> None:
+        if not graph_revision_is_new(event, state):
+            return
+        edges = state.setdefault("edges", {})
+        identity = str(event.aggregate_id)
+        current = event.payload["current"]
+        if current is None:
+            edges.pop(identity, None)
+            state.setdefault("pruned_graph_edges", {})[identity] = dict(event.payload)
+        else:
+            edges[identity] = dict(current)
 
     def prediction_created(event: BrainEvent, state: dict) -> None:
         state.setdefault("predictions", {})[str(event.aggregate_id)] = dict(event.payload)
@@ -101,10 +152,14 @@ def default_projection_engine() -> ProjectionEngine:
         state.setdefault("attributions", []).append(dict(event.payload))
 
     engine.register("belief.created", belief_created)
+    engine.register("belief.seeded", belief_created)
     engine.register("belief.updated", belief_updated)
     engine.register("memory.working_stored", working_stored)
     engine.register("memory.working_evicted", working_evicted)
     engine.register("graph.edge_rewired", edge_rewired)
+    engine.register("graph.edge_asserted.v1", graph_edge_asserted)
+    engine.register("graph.node_asserted.v1", graph_node_asserted)
+    engine.register("graph.edge_learned.v1", graph_edge_learned)
     engine.register("prediction.created", prediction_created)
     engine.register("prediction.resolved", prediction_resolved)
     engine.register("learning.attribution_recorded", attribution_recorded)

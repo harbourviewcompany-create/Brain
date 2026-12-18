@@ -129,3 +129,25 @@ def test_full_integrated_loop():
     assert st["belief_cache_size"] >= 4
     assert st["mind"]["reason_calls"] >= 0
 
+
+
+def test_text_overlap_is_not_curiosity_resolution():
+    from brain.curiosity import CuriosityState
+
+    mind = MindRuntime()
+    task = mind.curiosity.from_unknown("Is the source authoritative?")
+    mind.try_auto_resolve_from_claim(
+        task.question,
+        "This is a speculative reflection about the question, not an independent answer.",
+    )
+    assert task.state is CuriosityState.INVESTIGATING
+    assert mind.status()["curiosity_resolved"] == 0
+
+
+def test_empty_claim_does_not_mark_all_curiosity_as_investigated():
+    from brain.curiosity import CuriosityState
+
+    mind = MindRuntime()
+    task = mind.curiosity.from_unknown("Does an independent source exist?")
+    mind.try_auto_resolve_from_claim("", "A long unrelated content string that supplies no answer to this question.")
+    assert task.state is CuriosityState.PRIORITIZED

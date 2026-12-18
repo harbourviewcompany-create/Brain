@@ -2,6 +2,7 @@ name: Cognitive Atlas independent browser gate
 on:
   pull_request:
     paths:
+      - 'apps/api/cockpit_read_routes.py'
       - 'apps/observatory/**'
       - '.github/workflows/atlas-browser.yml'
   workflow_dispatch:

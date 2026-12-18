@@ -337,3 +337,30 @@ def test_second_cycle_uses_incremental_checkpoint():
     )
     assert checkpoint.saved["event_count"] > first_count
     assert checkpoint.saved["event_count"] == len(store.events)
+
+
+def test_internal_stimulus_retains_lineage_without_creating_factual_contradiction():
+    store = InMemoryBrainStore()
+    cycle = CognitiveCycle(store, attention_threshold=-100)
+    first = cycle.process(CognitiveStimulus(
+        content="A regulator published an observation",
+        source_id="regulator-fixture",
+        claim="Licence active",
+        source_reliability=0.9,
+    ))
+    before = cycle._belief_cache[first.belief_id].confidence
+    internal = cycle.process(CognitiveStimulus(
+        content="Imagine the licence was revoked",
+        source_id="model-fixture",
+        claim="Licence revoked",
+        supports=False,
+        source_reliability=1.0,
+        belief_id=first.belief_id,
+        metadata={"endogenous": True},
+    ))
+    assert cycle._belief_cache[first.belief_id].confidence == before
+    assert internal.contradiction_detected is False
+    event = next(e for e in store.events if e.aggregate_id == internal.evidence_id and e.event_type == "evidence.created")
+    assert event.payload["epistemic_kind"] == "internal_hypothesis"
+    assert event.payload["independent_evidence_eligible"] is False
+    assert default_projection_engine().replay(store.events)["beliefs"][first.belief_id]["confidence"] == before
