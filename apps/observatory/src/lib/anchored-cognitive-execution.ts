@@ -28,6 +28,15 @@ export type CapturePort={read:(digest:string)=>Promise<Uint8Array|null>;
 const hex=(x:unknown):x is string=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x);
 const iso=(x:unknown):x is string=>typeof x==="string"&&Number.isFinite(Date.parse(x))&&new Date(x).toISOString()===x;
 const obj=(x:unknown):x is Record<string,unknown>=>x!==null&&typeof x==="object"&&!Array.isArray(x);
+/** Resolve exactly one original claim at the untrusted snapshot boundary.
+ * Never coerce an invalid historical record or select an ambiguous identity. */
+export function resolveAnchoredClaim(beliefs:readonly unknown[],beliefId:string):string{
+  const matches=beliefs.filter(b=>obj(b)&&b.id===beliefId);
+  const belief=matches[0];
+  if(matches.length!==1||!obj(belief)||typeof belief.statement!=="string"||!belief.statement.trim())
+    throw Error("anchored_acquisition_claim_missing");
+  return belief.statement;
+}
 export function checkpointSigningMessage(checkpoint:Omit<SignedCheckpoint,"signature">){
   return Buffer.from("brain-cognitive-checkpoint-v1:"+historicalDigest(checkpoint),"utf8");
 }

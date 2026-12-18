@@ -7,7 +7,7 @@ import { acquireObservations } from "./executive-acquisition";
 import {anchoredKeys,executiveMode,executiveActivationReadiness,type Objective,type Trigger} from "./executive-model";
 export {executiveMode,executiveActivationReadiness} from "./executive-model";
 import { takeCommandBatch } from "./executive-command";
-import {anchoredCognitiveExecution,type CheckpointPort,type CapturePort} from "./anchored-cognitive-execution";
+import {anchoredCognitiveExecution,resolveAnchoredClaim,type CheckpointPort,type CapturePort} from "./anchored-cognitive-execution";
 import {privateInvestigationStorage,privateInvestigationCaptures} from "./investigation-blob-storage";
 import {remoteCheckpointPort} from "./checkpoint-transport";
 function encoded(value:unknown) {
@@ -92,10 +92,9 @@ function remoteAcquisition(c:AnchoredContext):Acquisition{
     // An opening is only planning, not evidence or a completed learning event.
     if(task.status==="queued")return {action:{taskId:task.id,kind:"open",at:new Date().toISOString(),
       requestDigest:historicalDigest({schema:"brain-open-investigation-v1",id:task.investigationId}),receiptDigest:null},bundle:null,artifacts:[]};
-    const belief=c.root.beliefs.find(b=>b.id===task.beliefId);
-    if(!belief||typeof belief.statement!=="string"||!belief.statement.trim())throw Error("anchored_acquisition_claim_missing");
+    const claim=resolveAnchoredClaim(c.root.beliefs,task.beliefId);
     // Send only the selected claim to the explicitly configured private acquisition service.
-    const request=JSON.stringify({task,claim:belief.statement,learning:learningContext.learning.slice(-8),beliefAssessments:learningContext.beliefAssessments.filter(b=>b.beliefId===task.beliefId)});
+    const request=JSON.stringify({task,claim,learning:learningContext.learning.slice(-8),beliefAssessments:learningContext.beliefAssessments.filter(b=>b.beliefId===task.beliefId)});
     if(Buffer.byteLength(request)>262144)throw Error("anchored_acquisition_request_limit");
     const response=await fetch(c.endpoint,{method:"POST",headers:{"content-type":"application/json","authorization":"Bearer "+c.credential},
       body:request,redirect:"error",cache:"no-store",signal:AbortSignal.timeout(10000)});

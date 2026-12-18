@@ -752,7 +752,19 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
   largeObjects.set(oldHeadPath,originalHead);
   // Actual integrated executive -> artifact -> segment -> independent checkpoint -> learning replay.
   const {createHash}=await import("node:crypto");
-  const {anchoredCognitiveExecution,checkpointSigningMessage}=await import(moduleUrl("anchored-cognitive-execution",["historical-memory","authority-history","segmented-investigations","integrated-investigations"]));
+  const {anchoredCognitiveExecution,checkpointSigningMessage,resolveAnchoredClaim}=await import(moduleUrl("anchored-cognitive-execution",["historical-memory","authority-history","segmented-investigations","integrated-investigations"]));
+  // The production acquisition seam must narrow unknown archived data without
+  // fabricating claims or sending a different belief's text to the provider.
+  const claim={id:"target",statement:"  Original claim text  "};
+  const archivedClaims=[null,17,[],{id:"other",statement:"Different claim"},claim];
+  const claimBefore=JSON.stringify(archivedClaims);
+  assert(resolveAnchoredClaim(archivedClaims,"target")===claim.statement,"anchored acquisition preserves exact historical claim text");
+  assert(JSON.stringify(archivedClaims)===claimBefore,"claim resolution never mutates historical records");
+  assert(refuses(()=>resolveAnchoredClaim(archivedClaims,"absent")),"missing historical claim cannot be acquired");
+  assert(refuses(()=>resolveAnchoredClaim([{id:"target",statement:"   "}],"target")),"empty claim cannot be acquired");
+  assert(refuses(()=>resolveAnchoredClaim([{id:"target",statement:{text:"forged"}}],"target")),"malformed claim cannot be acquired");
+  assert(refuses(()=>resolveAnchoredClaim([claim,{id:"target",statement:"different"}],"target")),"ambiguous historical identity cannot be acquired");
+  assert(refuses(()=>resolveAnchoredClaim([claim,{id:"target"}],"target")),"malformed duplicate historical ID cannot be bypassed");
   const checkpointKey=generateKeyPairSync("ed25519"),cpObjects=new Map(),artifactObjects=new Map();
   let cpVersion=0,cpClock=t1,denyAdvance=false;
   const cpStorage={
