@@ -1,5 +1,6 @@
 import { put } from "@vercel/blob";
 import { executiveStage } from "./cognitive-recovery";
+import type {PlanRequest} from "./investigation-planner";
 import { readJournal, rootContext, readOperatorCommandBatch } from "./continuation-store";
 import { MAX_JOURNAL_BYTES } from "./cognitive-continuation";
 import { executiveLedger, type ExecutiveStorage } from "./executive-ledger";
@@ -27,7 +28,7 @@ export async function readExecutive() {
   const {state,latest}=await (await ledger()).read();
   return {state,latest,verification_scope:"head_and_immediate_predecessor",continuous_daemon:false};
 }
-export async function executeExecutive(trigger:Trigger,objective?:Objective) {
+export async function executeExecutive(trigger:Trigger,objective?:Objective,planRequest?:PlanRequest) {
   const {root,rootDigest,selection}=await executiveStage("checkpoint",async()=>{
     const {root,rootDigest}=await rootContext();
     const selection=historicalSelection(process.env);
@@ -37,7 +38,7 @@ export async function executeExecutive(trigger:Trigger,objective?:Objective) {
   const authority=executiveLedger(storage,rootDigest,`sovereign/continuations/v1/${rootDigest}/executive-v1`);
   const {status,state,latest}=await authority.run(trigger,acquireObservations,()=>new Date().toISOString(),objective,
     async after=>takeCommandBatch(after,await readOperatorCommandBatch(after)),
-    async (history,before)=>prepareMemoryContext(buildUnifiedMemory(root,selection.sha256,history),before,history.headDigest),1);
+    async (history,before)=>prepareMemoryContext(buildUnifiedMemory(root,selection.sha256,history),before,history.headDigest,true),1,planRequest,1);
   return {status,state,latest,verification_scope:"head_and_immediate_predecessor",continuous_daemon:false};
 }
 
@@ -46,7 +47,7 @@ export async function auditLatestExecutiveMemory(){
   const selection=historicalSelection(process.env);
   if(!selection||selection.rawSha256!==rootDigest)throw Error("memory_root_selection_changed");
   const authority=executiveLedger(storage,rootDigest,`sovereign/continuations/v1/${rootDigest}/executive-v1`);
-  return authority.auditLatestMemory(async (history,before)=>prepareMemoryContext(buildUnifiedMemory(root,selection.sha256,history),before,history.headDigest));
+  return authority.auditLatestMemory(async (history,before,extended)=>prepareMemoryContext(buildUnifiedMemory(root,selection.sha256,history),before,history.headDigest,extended));
 }
 
 export async function auditExecutive(anchor?:{sequence:number;digest:string},limit=16) {

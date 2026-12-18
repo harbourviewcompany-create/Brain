@@ -1,6 +1,7 @@
 /** Generic CAS ledger, independently exercisable with an isolated storage adapter. */
 import { historicalDigest } from "./historical-memory";
 import { executiveStage } from "./cognitive-recovery";
+import {createPlan,nextCheck,type PlanRequest} from "./investigation-planner";
 import type { HistoryWindow } from "./unified-memory";
 import { planCommandBatch, type CommandReference } from "./executive-command";
 import { buildExecutiveEvent, canRun, initialExecutive, selectInvestigation, selectMemoryInvestigation, validateMemoryContext, verifyExecutiveEvent, verifyExecutiveLink, type ExecutiveEvent, type Objective, type Observation, type Trigger, type MemoryContext, type ExecutiveState } from "./executive-model";
@@ -33,20 +34,23 @@ export function executiveLedger(storage:ExecutiveStorage,rootDigest:string,prefi
     if(historicalDigest(raw)!==historicalDigest({rootDigest,digest:latest.digest,sequence:latest.after.sequence}))throw Error("executive_head_invalid");
     return {state:latest.after,latest,etag:h.etag};
   }
-  async function run(trigger:Trigger,acquire:(objective:Objective)=>Promise<Observation[]>,clock:()=>string,requested?:Objective,loadCommands?:(after:number)=>Promise<CommandReference[]>,prepareMemory?:(history:HistoryWindow,state:ExecutiveState)=>Promise<MemoryContext>,workspaceProtocol?:1) {
+  async function run(trigger:Trigger,acquire:(objective:Objective)=>Promise<Observation[]>,clock:()=>string,requested?:Objective,loadCommands?:(after:number)=>Promise<CommandReference[]>,prepareMemory?:(history:HistoryWindow,state:ExecutiveState)=>Promise<MemoryContext>,workspaceProtocol?:1,planRequest?:PlanRequest,planProtocol?:1) {
     const current=await executiveStage("executive_read",read);
     const startedAt=clock();
     if(!canRun(current.state,trigger,startedAt))return {status:"already_attempted" as const,...current};
-    const {batch,plan}=await executiveStage("command_scan",async()=>{
-      const batch=!requested&&loadCommands?await loadCommands(current.state.commandCursor??0):[];
-      return {batch,plan:planCommandBatch(current.state.commandCursor??0,batch)};
+    const {batch,plan,task}=await executiveStage("command_scan",async()=>{
+      if(planRequest&&current.state.investigationPlan?.status==="active")throw Error("plan_already_active");
+      const task=nextCheck(planRequest?createPlan(planRequest):current.state.investigationPlan);
+      if(task&&requested&&requested!==task.objective)throw Error("plan_task_mismatch");
+      const batch=!task&&!requested&&loadCommands?await loadCommands(current.state.commandCursor??0):[];
+      return {batch,plan:planCommandBatch(current.state.commandCursor??0,batch),task};
     });
     const {memory,objective}=await executiveStage("memory_context",async()=>{
       const memory=prepareMemory?validateMemoryContext(await prepareMemory(await historyFrom(current,8),current.state),current.state,current.latest?.digest??null):undefined;
-      return {memory,objective:requested??plan.objective??(memory?selectMemoryInvestigation(current.state,memory):selectInvestigation(current.state))};
+      return {memory,objective:task?.objective??requested??plan.objective??(memory?selectMemoryInvestigation(current.state,memory):selectInvestigation(current.state))};
     });
     const observations=await executiveStage("evidence_acquisition",()=>acquire(objective));
-    const candidate=await executiveStage("event_construction",()=>buildExecutiveEvent(current.state,current.latest?.digest??null,trigger,objective,startedAt,clock(),observations,batch.length?batch:undefined,memory,workspaceProtocol));
+    const candidate=await executiveStage("event_construction",()=>buildExecutiveEvent(current.state,current.latest?.digest??null,trigger,objective,startedAt,clock(),observations,batch.length?batch:undefined,memory,workspaceProtocol,planRequest,planProtocol));
     // Immutable event first, conditional pointer second. An unreferenced event
     // is an orphan, not a committed cognitive update.
     const verified=await executiveStage("immutable_event",async()=>{
@@ -129,13 +133,13 @@ export function executiveLedger(storage:ExecutiveStorage,rootDigest:string,prefi
   async function history(limit=16):Promise<HistoryWindow>{return historyFrom(await read(),limit);}
   /** Reconstruct the context actually used at the observed head from its
    * predecessor, not from the newer graph. No memory writes or acquisition. */
-  async function auditLatestMemory(prepare:(history:HistoryWindow,state:ExecutiveState)=>Promise<MemoryContext>){
+  async function auditLatestMemory(prepare:(history:HistoryWindow,state:ExecutiveState,extended?:boolean)=>Promise<MemoryContext>){
     const current=await read(),latest=current.latest;
     if(!latest?.memoryContext)return {status:"no_memory_context" as const,headDigest:latest?.digest??null,headSequence:current.state.sequence,independentRollbackAnchor:false as const};
     const prior=latest.previousDigest?await event(latest.previousDigest):null;
     verifyExecutiveLink(latest,prior);
     const previous={state:prior?.after??initialExecutive(rootDigest),latest:prior,etag:null};
-    const rebuilt=validateMemoryContext(await prepare(await historyFrom(previous,8),previous.state),previous.state,prior?.digest??null);
+    const rebuilt=validateMemoryContext(await prepare(await historyFrom(previous,8),previous.state,latest.memoryContext.format==="brain-memory-context-v2"),previous.state,prior?.digest??null);
     if(historicalDigest(rebuilt)!==historicalDigest(latest.memoryContext))throw Error("executive_memory_context_mismatch");
     return {status:"reconstructed" as const,headDigest:latest.digest,headSequence:current.state.sequence,contextDigest:historicalDigest(rebuilt),
       graphDigest:rebuilt.graphDigest,historyComplete:rebuilt.historyComplete,independentRollbackAnchor:false as const};
