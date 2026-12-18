@@ -16,6 +16,14 @@ from .turso import TursoDatabase, TursoEventStore, _dt, _iso, _json_dumps, _json
 from .turso_brain_store import TursoBrainStore
 
 
+class DeferredOwnershipBlocked(ValueError):
+    """Global cognitive ownership prevents execution; not a failed attempt."""
+
+
+class DeferredNotReady(ValueError):
+    """Persisted retry control prevents an automatic execution attempt."""
+
+
 class TursoPredictionStore:
     def __init__(self, db: TursoDatabase) -> None:
         self.db = db
@@ -174,19 +182,108 @@ class TursoPredictionStore:
             counts[row["state"]] = int(row["n"])
         return counts
 
-    def drain_deferred_outcome(self, service) -> LearningResult | None:
-        """One attempt; serialize effects through the existing learning receipt gate.
+    def deferred_retry_status(self) -> dict[str, int]:
+        counts = {"waiting": 0, "blocked": 0}
+        for row in self.db.fetchall(
+            """SELECT r.state,count(*) AS n FROM brain_deferred_retry_control r
+               JOIN brain_deferred_operations o ON o.operation_id=r.operation_id
+               WHERE o.state='pending' GROUP BY r.state"""
+        ):
+            counts[row["state"]] = int(row["n"])
+        return counts
 
-        No separate expiring lease is necessary for a wholly local atomic
-        operation. A concurrent selection is reconciled by its stable receipt.
+    def _retry_control(self, operation_id: str) -> dict | None:
+        return self.db.fetchone(
+            "SELECT * FROM brain_deferred_retry_control WHERE operation_id=?", (operation_id,))
+
+    def _record_deferred_failure(self, selected: dict, prior: dict | None, *,
+                                 integrity: bool, reason: str) -> None:
+        """Record a bounded failure only after reconciling the persisted state.
+
+        A concurrent successful attempt or changed retry generation wins.
+        Never count ownership contention or overwrite a committed receipt.
         """
+        with self.db._lock:
+            conn = self.db.connection
+            conn.execute("BEGIN")
+            try:
+                gate = conn.execute(
+                    """UPDATE brain_cognition_owner SET generation=generation
+                       WHERE singleton=1 AND owner IS NULL
+                       AND NOT EXISTS (SELECT 1 FROM brain_sensory_inbox
+                                       WHERE status IN ('processing','failed'))
+                       RETURNING generation"""
+                ).fetchall()
+                current = self.db.fetchone(
+                    "SELECT * FROM brain_deferred_operations WHERE operation_id=?",
+                    (selected["operation_id"],))
+                control = self._retry_control(selected["operation_id"])
+                if not gate or current != selected or control != prior or current["state"] != "pending":
+                    conn.rollback()
+                    return
+                receipt = self.db.fetchone("SELECT outcome_id FROM brain_learning_receipts WHERE outcome_id=?",
+                                           (current["outcome_id"],))
+                # A receipt with an uncompleted operation needs independent
+                # reconciliation, not another blind learning attempt.
+                if receipt is not None:
+                    integrity, reason = True, "receipt_reconciliation_required"
+                failures = min(3, (prior["failures"] if prior else 0) + 1)
+                blocked = integrity or failures >= 3
+                now = utcnow()
+                conn.execute(
+                    """INSERT INTO brain_deferred_retry_control
+                       (operation_id,failures,state,retry_after,reason,updated_at)
+                       VALUES (?,?,?,?,?,?) ON CONFLICT(operation_id) DO UPDATE SET
+                       failures=excluded.failures,state=excluded.state,
+                       retry_after=excluded.retry_after,reason=excluded.reason,
+                       updated_at=excluded.updated_at""",
+                    (current["operation_id"], failures, "blocked" if blocked else "waiting",
+                     None if blocked else _iso(now + timedelta(seconds=5 * 2 ** (failures - 1))),
+                     reason, _iso(now)),
+                )
+                conn.commit()
+            except BaseException:
+                conn.rollback()
+                raise
+
+    def execute_deferred_outcome(self, service, operation_id: str) -> LearningResult:
+        topology = self._learning_topology(service)
+        row = self.db.fetchone("SELECT * FROM brain_deferred_operations WHERE operation_id=?",
+                               (operation_id,))
+        if row is None:
+            raise ValueError("deferred operation not found")
+        # An incorrectly configured worker is a systemic fault, not poison work.
+        if row["topology"] != topology:
+            raise ValueError("deferred execution conflicts with accepted topology")
+        prior = self._retry_control(operation_id)
+        try:
+            outcome, options = self._decode_deferred(row)
+        except (ValueError, TypeError, KeyError, AttributeError):
+            self._record_deferred_failure(row, prior, integrity=True,
+                                          reason="request_integrity")
+            raise
+        try:
+            return self.record_outcome_atomic(service, outcome, **options)
+        except (DeferredOwnershipBlocked, DeferredNotReady):
+            raise
+        except Exception:
+            # Unknown execution failures are bounded, not presumed transient.
+            # Persist a fixed code, never exception text or stimulus content.
+            self._record_deferred_failure(row, prior, integrity=False,
+                                          reason="execution_failed")
+            raise
+
+    def drain_deferred_outcome(self, service) -> LearningResult | None:
+        """Select one eligible local operation; blocked work remains preserved."""
         row = self.db.fetchone(
-            """SELECT * FROM brain_deferred_operations WHERE state='pending'
-               ORDER BY accepted_at,operation_id LIMIT 1""")
+            """SELECT o.operation_id FROM brain_deferred_operations o
+               LEFT JOIN brain_deferred_retry_control r ON r.operation_id=o.operation_id
+               WHERE o.state='pending'
+               AND (r.operation_id IS NULL OR (r.state='waiting' AND r.retry_after<=?))
+               ORDER BY o.accepted_at,o.operation_id LIMIT 1""", (_iso(utcnow()),))
         if row is None:
             return None
-        outcome, options = self._decode_deferred(row)
-        return self.record_outcome_atomic(service, outcome, **options)
+        return self.execute_deferred_outcome(service, row["operation_id"])
 
     def _finish_deferred(self, conn, row: dict | None, outcome: Outcome) -> None:
         if row is None:
@@ -223,7 +320,7 @@ class TursoPredictionStore:
                        RETURNING generation"""
                 ).fetchall()
                 if not gate:
-                    raise ValueError("learning blocked by unresolved cognitive ownership")
+                    raise DeferredOwnershipBlocked("learning blocked by unresolved cognitive ownership")
                 deferred = self.db.fetchone(
                     "SELECT * FROM brain_deferred_operations WHERE outcome_id=?", (str(outcome.id),))
                 if deferred is not None:
@@ -246,6 +343,11 @@ class TursoPredictionStore:
                     self._finish_deferred(conn, deferred, outcome)
                     conn.commit()
                     return result
+                if deferred is not None:
+                    control = self._retry_control(deferred["operation_id"])
+                    if control is not None and (control["state"] == "blocked"
+                            or _dt(control["retry_after"]) > utcnow()):
+                        raise DeferredNotReady("deferred operation requires retry window or reconciliation")
                 # Legacy outcomes lack a receipt. Do not infer a safe retry.
                 history = service.event_store.read_all()
                 if (self.db.fetchone("SELECT id FROM attribution_records WHERE outcome_id=?", (str(outcome.id),))

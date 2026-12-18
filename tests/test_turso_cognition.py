@@ -1581,6 +1581,7 @@ def test_deferred_learning_accepts_while_owned_and_recovers_after_restart(tmp_pa
     with pytest.raises(ValueError, match="ownership"):
         svc.predictions.drain_deferred_outcome(svc)
     assert svc.predictions.deferred_status() == {"pending": 1, "completed": 0}
+    assert svc.predictions.deferred_retry_status() == {"waiting": 0, "blocked": 0}
     assert db.fetchone("SELECT count(*) AS n FROM brain_learning_receipts")["n"] == 0
     inbox.release_execution(owner)
     db.close()
@@ -1601,7 +1602,11 @@ def test_deferred_learning_accepts_while_owned_and_recovers_after_restart(tmp_pa
 
 
 @pytest.mark.parametrize("fault", ["brain_learning_receipts", "brain_learning_adaptation", "brain_deferred_operations"])
-def test_deferred_completion_fault_rolls_back_learning(tmp_path, fault):
+def test_deferred_completion_fault_rolls_back_learning(tmp_path, fault, monkeypatch):
+    from datetime import timedelta
+    from brain.adapters import turso_learning_store
+    now = turso_learning_store.utcnow()
+    monkeypatch.setattr(turso_learning_store, "utcnow", lambda: now)
     db = TursoDatabase(str(tmp_path / "deferred-fault.sqlite"))
     try:
         svc, edge, pred, outcome = _learning_fixture(db)
@@ -1620,6 +1625,8 @@ def test_deferred_completion_fault_rolls_back_learning(tmp_path, fault):
         assert db.fetchone("SELECT count(*) AS n FROM brain_learning_receipts")["n"] == 0
         db.execute("DROP TRIGGER deferred_fault")
         db.commit()
+        assert svc.predictions.drain_deferred_outcome(svc) is None
+        now += timedelta(seconds=6)
         assert svc.predictions.drain_deferred_outcome(svc).attribution.outcome_id == outcome.id
         assert svc.predictions.deferred_status() == {"pending": 0, "completed": 1}
     finally:
@@ -1671,3 +1678,82 @@ def test_deferred_concurrent_workers_share_one_learning_receipt(tmp_path):
     finally:
         a.close()
         b.close()
+
+
+def test_deferred_poison_request_does_not_block_independent_learning(tmp_path):
+    from dataclasses import replace
+
+    db = TursoDatabase(str(tmp_path / "deferred-poison.sqlite"))
+    try:
+        svc, edge, pred, outcome = _learning_fixture(db)
+        first = svc.predictions.enqueue_deferred_outcome(svc, outcome)
+        db.execute("UPDATE brain_deferred_operations SET request_sha256=? WHERE operation_id=?",
+                   ("0" * 64, first))
+        db.commit()
+        valid = replace(outcome, id=uuid4())
+        svc.predictions.enqueue_deferred_outcome(svc, valid)
+        with pytest.raises(ValueError, match="request integrity mismatch"):
+            svc.predictions.execute_deferred_outcome(svc, first)
+        assert svc.predictions.deferred_retry_status() == {"waiting": 0, "blocked": 1}
+        assert svc.predictions.drain_deferred_outcome(svc).attribution.outcome_id == valid.id
+        assert svc.predictions.deferred_status() == {"pending": 1, "completed": 1}
+        assert svc.predictions.drain_deferred_outcome(svc) is None
+    finally:
+        db.close()
+
+
+def test_deferred_retry_budget_and_backoff_survive_restart(tmp_path, monkeypatch):
+    from datetime import timedelta
+    from brain.adapters import turso_learning_store as adapter
+    from brain.learning import LearningService
+
+    path = str(tmp_path / "retry-budget.sqlite")
+    db = TursoDatabase(path)
+    svc, edge, pred, outcome = _learning_fixture(db)
+    operation = svc.predictions.enqueue_deferred_outcome(svc, outcome)
+    now = adapter.utcnow()
+    monkeypatch.setattr(adapter, "utcnow", lambda: now)
+    db.execute("CREATE TRIGGER fail_deferred_learning BEFORE INSERT ON brain_learning_receipts "
+               "BEGIN SELECT RAISE(ABORT,'learning failure'); END")
+    db.commit()
+    for attempt in range(1, 4):
+        with pytest.raises(Exception, match="learning failure"):
+            svc.predictions.drain_deferred_outcome(svc)
+        control = db.fetchone("SELECT * FROM brain_deferred_retry_control WHERE operation_id=?", (operation,))
+        assert control["failures"] == attempt
+        assert svc.predictions.drain_deferred_outcome(svc) is None
+        now += timedelta(seconds=20)
+    assert control["state"] == "blocked"
+    db.close()
+    db = TursoDatabase(path)
+    try:
+        svc = LearningService(TursoEventStore(db), predictions=adapter.TursoPredictionStore(db),
+                              edges=adapter.TursoEdgeStore(db),
+                              attributions=adapter.TursoAttributionStore(db),
+                              sources=adapter.TursoSourceStore(db))
+        db.execute("DROP TRIGGER fail_deferred_learning")
+        db.commit()
+        assert svc.predictions.deferred_retry_status() == {"waiting": 0, "blocked": 1}
+        assert svc.predictions.drain_deferred_outcome(svc) is None
+        with pytest.raises(adapter.DeferredNotReady, match="reconciliation"):
+            svc.record_outcome(outcome)
+        assert db.fetchone("SELECT count(*) AS n FROM brain_learning_receipts")["n"] == 0
+        assert svc.predictions.deferred_status() == {"pending": 1, "completed": 0}
+    finally:
+        db.close()
+
+
+def test_stale_failure_report_cannot_reclassify_completed_deferred_operation(tmp_path):
+    db = TursoDatabase(str(tmp_path / "stale-failure.sqlite"))
+    try:
+        svc, edge, pred, outcome = _learning_fixture(db)
+        operation = svc.predictions.enqueue_deferred_outcome(svc, outcome)
+        selected = db.fetchone("SELECT * FROM brain_deferred_operations WHERE operation_id=?", (operation,))
+        svc.predictions.drain_deferred_outcome(svc)
+        svc.predictions._record_deferred_failure(selected, None, integrity=False,
+                                                  reason="execution_failed")
+        assert svc.predictions.deferred_status() == {"pending": 0, "completed": 1}
+        assert svc.predictions.deferred_retry_status() == {"waiting": 0, "blocked": 0}
+        assert db.fetchone("SELECT count(*) AS n FROM brain_deferred_retry_control")["n"] == 0
+    finally:
+        db.close()
