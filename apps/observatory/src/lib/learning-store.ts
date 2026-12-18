@@ -3,8 +3,8 @@ import {get,put} from "@vercel/blob";
 import {historicalSelection,historicalCheckpointPath,historicalDigest} from "./historical-memory";
 import {loadHistoricalSnapshot} from "./sovereign-persist";
 import {readContinuation,continuationEnabled} from "./continuation-store";
-import {emptyLearningJournal,appendLearning,replayLearning,type LearningInput,type LearningReview,type LearningJournal,type ReviewAuthority} from "./transactional-learning";
-import type {SourceAuthority} from "./epistemic-integrity";
+import {emptyLearningJournal,appendLearning,replayLearning,isReviewAuthority,type LearningInput,type LearningReview,type LearningJournal} from "./transactional-learning";
+import {isSourceAuthority} from "./epistemic-integrity";
 const MAX_BYTES=1048576;
 type EncodedInput={review:LearningReview;captures:{observation:unknown;artifactBase64:string}[]};
 type Envelope={schema:"brain-learning-envelope-v1";journal:LearningJournal;inputs:EncodedInput[]};
@@ -27,7 +27,8 @@ function authorities(){
   const sources:unknown=JSON.parse(process.env.BRAIN_LEARNING_SOURCE_AUTHORITIES??"[]");
   const reviewers:unknown=JSON.parse(process.env.BRAIN_LEARNING_REVIEW_AUTHORITIES??"[]");
   if(!Array.isArray(sources)||!Array.isArray(reviewers)||!sources.length||!reviewers.length||sources.length>32||reviewers.length>8)throw Error("learning_authority_unconfigured");
-  return {sources:sources as SourceAuthority[],reviewers:reviewers as ReviewAuthority[]};
+  if(!sources.every(isSourceAuthority)||!reviewers.every(isReviewAuthority))throw Error("learning_authority_invalid");
+  return {sources,reviewers};
 }
 async function read(path:string):Promise<{value:unknown;etag:string}|null>{
   const response=await get(path,{access:"private",useCache:false});

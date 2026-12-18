@@ -8,7 +8,7 @@ import { lookup } from "node:dns/promises";
 import { request } from "node:https";
 import { checkServerIdentity } from "node:tls";
 import { verifyJournal } from "./cognitive-continuation";
-import { qualifyObservation, type Qualification, type SourceAuthority } from "./epistemic-integrity";
+import { qualifyObservation, isSourceAuthority, type Qualification, type SourceAuthority } from "./epistemic-integrity";
 import type { SnapshotPayload } from "./sovereign-persist";
 
 const MAX_BYTES = 262144;
@@ -99,15 +99,15 @@ export async function captureHttps(endpoint:URL):Promise<ResponseBytes> {
 
 export function validateRegistry(registry:AcquisitionRegistry):AcquisitionRegistry {
   if(!registry || !Array.isArray(registry.sources)||!Array.isArray(registry.authorities)||registry.sources.length>MAX_SOURCES||registry.authorities.length>32) throw Error("invalid_acquisition_registry");
+  if(!registry.authorities.every(isSourceAuthority))throw Error("invalid_acquisition_authority");
   const seen=new Set<string>(), endpoints=new Set<string>();
   for(const source of registry.sources){
     if(!source||typeof source.sourceId!=="string"||!safeId.test(source.sourceId)||seen.has(source.sourceId)||!["public_document","signed_observation"].includes(source.mode))throw Error("invalid_acquisition_source");
     const endpoint=validateEndpoint(source.endpoint).href;
     if(endpoints.has(endpoint))throw Error("duplicate_acquisition_endpoint");
-    if(source.mode==="signed_observation"&&!registry.authorities.some(a=>a&&a.sourceId===source.sourceId&&!a.revoked))throw Error("missing_acquisition_authority");
+    if(source.mode==="signed_observation"&&!registry.authorities.some(a=>a&&a.sourceId===source.sourceId&&a.revoked===false))throw Error("missing_acquisition_authority");
     seen.add(source.sourceId);endpoints.add(endpoint);
   }
-  if(registry.authorities.some(a=>!a||typeof a.sourceId!=="string"||typeof a.keyId!=="string"||typeof a.publicKeyPem!=="string"||typeof a.revoked!=="boolean"))throw Error("invalid_acquisition_authority");
   return {sources:registry.sources.map(s=>({...s})),authorities:registry.authorities.map(a=>({...a}))};
 }
 

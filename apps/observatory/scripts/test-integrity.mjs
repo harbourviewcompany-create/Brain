@@ -638,6 +638,10 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
   assert(q(make(0,bytes,"supports",{observedAt:"2026-01-04T00:00:00.000Z"}),bytes).status==="quarantined","future observation quarantined");
   assert(q(one,bytes,[]).status==="quarantined","unregistered source rejected");
   assert(q(one,bytes,[{...authority[0],revoked:true}]).status==="quarantined","revoked source rejected");
+  assert(q(one,bytes,[{...authority[0],revoked:undefined}]).status==="quarantined","missing revocation status fails closed");
+  assert(q(one,bytes,[{...authority[0],independenceGroup:7}]).status==="quarantined","numeric independence group rejected");
+  assert(assessEvidence([{...first},{...second}],target).status==="no_attributed_evidence","caller-constructed qualification cannot manufacture corroboration");
+  assert(Object.isFrozen(first)&&Object.isFrozen(first.observation),"authenticated results and observations are immutable");
   assert(assessEvidence([first,first],target).status==="insufficient_independence","duplicate evidence cannot establish corroboration");
   assert(assessEvidence([first,q(make(1,bytes),bytes)],target).status==="insufficient_independence","copies of an artifact cannot create independence");
   assert(assessEvidence([first,second],target).status==="qualified_for_review","two distinct source groups qualify for review only");
@@ -728,6 +732,8 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
   assert(replayLearning(journal,fixture,rootDigest,continuation,[input],sources,reviewers,now).events[0].digest===event.digest,"replay recomputes reviewed transaction");
   const reject=(fn,message)=>{let rejected=false;try{fn()}catch{rejected=true}assert(rejected,message);};
   reject(()=>appendLearning(fixture,rootDigest,continuation,journal,input,sources,reviewers,now),"duplicate/stale learning review rejected");
+  reject(()=>appendLearning(fixture,rootDigest,continuation,emptyLearningJournal(rootDigest),input,sources,[{...reviewers[0],revoked:undefined}],now),"missing reviewer revocation status rejected");
+  reject(()=>appendLearning(fixture,rootDigest,continuation,emptyLearningJournal(rootDigest),input,sources,[reviewers[0],{...reviewers[0],revoked:true}],now),"ambiguous reviewer authority rejected");
   reject(()=>appendLearning(fixture,rootDigest,continuation,emptyLearningJournal(rootDigest),{review:{...review,direction:"contradicts"},captures},sources,reviewers,now),"tampered direction rejected");
   reject(()=>appendLearning(fixture,rootDigest,continuation,emptyLearningJournal(rootDigest),{review,captures:captures.slice(0,1)},sources,reviewers,now),"insufficient independent evidence rejected");
   reject(()=>replayLearning({...journal,events:[{...event,confidenceAfter:0.99}]},fixture,rootDigest,continuation,[input],sources,reviewers,now),"tampered derived confidence rejected");

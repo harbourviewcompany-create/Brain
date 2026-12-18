@@ -16,6 +16,12 @@ const object=(v:unknown):v is Record<string,unknown>=>v!==null&&typeof v==="obje
 export type LearningReview={schema:"brain-learning-review-v1";rootDigest:string;investigationDigest:string;beliefId:string;
   evidenceDigest:string;previousDigest:string;direction:"supports"|"contradicts";reviewedAt:string;reviewerKeyId:string;signature:string};
 export type ReviewAuthority={keyId:string;publicKeyPem:string;validFrom:string;validUntil:string;revoked:boolean};
+export function isReviewAuthority(value:unknown):value is ReviewAuthority{
+  if(!object(value)||typeof value.keyId!=="string"||!/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(value.keyId)||
+    typeof value.revoked!=="boolean"||!iso(value.validFrom)||!iso(value.validUntil)||value.validFrom>value.validUntil||
+    typeof value.publicKeyPem!=="string"||value.publicKeyPem.length>4096)return false;
+  try{return createPublicKey(value.publicKeyPem).asymmetricKeyType==="ed25519";}catch{return false;}
+}
 export type LearningEvent={schema:"brain-learning-event-v1";sequence:number;rootDigest:string;investigationDigest:string;
   beliefId:string;previousDigest:string;evidenceDigest:string;observationDigests:string[];artifactDigests:string[];review:LearningReview;
   confidenceBefore:number;confidenceAfter:number;digest:string};
@@ -33,7 +39,9 @@ function verifyReview(review:LearningReview,authorities:readonly ReviewAuthority
   if(!object(review)||Object.keys(review).sort().join("|")!==["schema","rootDigest","investigationDigest","beliefId","evidenceDigest","previousDigest","direction","reviewedAt","reviewerKeyId","signature"].sort().join("|")||
     review.schema!=="brain-learning-review-v1"||!iso(now)||!iso(review.reviewedAt)||review.reviewedAt>now||
     !["supports","contradicts"].includes(review.direction)||typeof review.signature!=="string"||!/^[A-Za-z0-9_-]{86}$/.test(review.signature))throw Error("invalid_learning_review");
-  const matches=authorities.filter(a=>a.keyId===review.reviewerKeyId&&!a.revoked);
+  if(!authorities.every(isReviewAuthority))throw Error("learning_reviewer_untrusted");
+  const matches=authorities.filter(a=>a.keyId===review.reviewerKeyId);
+  if(matches.length!==1||matches[0].revoked!==false)throw Error("learning_reviewer_untrusted");
   if(matches.length!==1||!iso(matches[0].validFrom)||!iso(matches[0].validUntil)||review.reviewedAt<matches[0].validFrom||review.reviewedAt>matches[0].validUntil)throw Error("learning_reviewer_untrusted");
   const {signature,...unsigned}=review;
   const key=createPublicKey(matches[0].publicKeyPem);

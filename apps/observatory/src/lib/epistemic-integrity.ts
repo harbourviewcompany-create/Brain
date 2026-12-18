@@ -19,6 +19,14 @@ export type SourceAuthority = {
   validUntil:string;
   revoked:boolean;
 };
+export function isSourceAuthority(value:unknown):value is SourceAuthority {
+  if(!record(value)||typeof value.sourceId!=="string"||!key.test(value.sourceId)||
+    typeof value.keyId!=="string"||!key.test(value.keyId)||typeof value.independenceGroup!=="string"||
+    !key.test(value.independenceGroup)||typeof value.revoked!=="boolean"||!timestamp(value.validFrom)||
+    !timestamp(value.validUntil)||value.validFrom>value.validUntil||typeof value.publicKeyPem!=="string"||
+    value.publicKeyPem.length>4096)return false;
+  try{return createPublicKey(value.publicKeyPem).asymmetricKeyType==="ed25519";}catch{return false;}
+}
 export type Observation = {
   schema:"brain-observation-v1";
   rootDigest:string;
@@ -36,6 +44,8 @@ export type Observation = {
 export type Qualification =
   | { status:"attributed"; observation:Observation; digest:string; independenceGroup:string; truth:"not_established"; signerFingerprint:string }
   | { status:"quarantined"; reason:string };
+// Only immutable results issued by this module can establish attribution.
+const attributed=new WeakSet<object>();
 const quarantine = (reason:string):Qualification => ({status:"quarantined",reason});
 const fields = ["schema","rootDigest","investigationDigest","sourceId","keyId","observedAt","artifactSha256","claim","relation","beliefId","predictionId","signature"].sort().join("|");
 
@@ -63,11 +73,11 @@ export function qualifyObservation(input:unknown, artifact:Uint8Array, authority
     return quarantine("observation_time_outside_investigation");
   if (artifact.byteLength < 1 || artifact.byteLength > 1048576 ||
       createHash("sha256").update(artifact).digest("hex") !== input.artifactSha256) return quarantine("artifact_integrity_mismatch");
+  if(!authority.every(isSourceAuthority))return quarantine("source_authority_invalid");
   const matches = authority.filter(a => a.sourceId === input.sourceId && a.keyId === input.keyId);
   if (matches.length !== 1) return quarantine("source_authority_missing_or_ambiguous");
   const source = matches[0];
-  if (source.revoked || !key.test(source.independenceGroup) || !timestamp(source.validFrom) ||
-      !timestamp(source.validUntil) || input.observedAt < source.validFrom || input.observedAt > source.validUntil)
+  if (source.revoked !== false || input.observedAt < source.validFrom || input.observedAt > source.validUntil)
     return quarantine("source_authority_invalid");
   const observation = input as unknown as Observation;
   const {signature,...unsigned} = observation;
@@ -78,8 +88,10 @@ export function qualifyObservation(input:unknown, artifact:Uint8Array, authority
         !verify(null,signingMessage(unsigned),publicKey,Buffer.from(signature,"base64url"))) return quarantine("signature_invalid");
     signerFingerprint = createHash("sha256").update(publicKey.export({type:"spki",format:"der"})).digest("hex");
   } catch { return quarantine("signature_invalid"); }
-  return {status:"attributed",observation:{...observation},digest:historicalDigest(unsigned),
-    independenceGroup:source.independenceGroup,truth:"not_established",signerFingerprint};
+  const qualified:Qualification=Object.freeze({status:"attributed",observation:Object.freeze({...observation}),digest:historicalDigest(unsigned),
+    independenceGroup:source.independenceGroup,truth:"not_established",signerFingerprint});
+  attributed.add(qualified);
+  return qualified;
 }
 
 export type EvidenceAssessment = {
@@ -93,7 +105,7 @@ export type EvidenceAssessment = {
 /** Multiple reports from a common group or copies of the same artifact cannot
  * manufacture independent corroboration. Even corroboration requires review. */
 export function assessEvidence(results:readonly Qualification[], target:{rootDigest:string;investigationDigest:string;beliefId:string;predictionId:string|null}):EvidenceAssessment {
-  const accepted = results.filter((r):r is Extract<Qualification,{status:"attributed"}>=>r.status==="attributed" &&
+  const accepted = results.filter((r):r is Extract<Qualification,{status:"attributed"}>=>!!r && attributed.has(r) && r.status==="attributed" &&
     r.observation.rootDigest===target.rootDigest && r.observation.investigationDigest===target.investigationDigest &&
     r.observation.beliefId===target.beliefId && r.observation.predictionId===target.predictionId);
   const supports = new Set<string>(), contradicts = new Set<string>();
