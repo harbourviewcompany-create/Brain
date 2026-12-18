@@ -3,7 +3,7 @@ import {get,put} from "@vercel/blob";
 import {historicalSelection,historicalCheckpointPath,historicalDigest} from "./historical-memory";
 import {loadHistoricalSnapshot} from "./sovereign-persist";
 import {readContinuation,continuationEnabled} from "./continuation-store";
-import {emptyLearningJournal,appendLearning,replayLearning,isReviewAuthority,type LearningInput,type LearningReview,type LearningJournal} from "./transactional-learning";
+import {emptyLearningJournal,appendLearning,replayLearning,isReviewAuthority,isHistoricalAuthorityEpoch,type LearningInput,type LearningReview,type LearningJournal} from "./transactional-learning";
 import {isSourceAuthority} from "./epistemic-integrity";
 const MAX_BYTES=1048576;
 type EncodedInput={review:LearningReview;captures:{observation:unknown;artifactBase64:string}[]};
@@ -28,7 +28,13 @@ function authorities(){
   const reviewers:unknown=JSON.parse(process.env.BRAIN_LEARNING_REVIEW_AUTHORITIES??"[]");
   if(!Array.isArray(sources)||!Array.isArray(reviewers)||!sources.length||!reviewers.length||sources.length>32||reviewers.length>8)throw Error("learning_authority_unconfigured");
   if(!sources.every(isSourceAuthority)||!reviewers.every(isReviewAuthority))throw Error("learning_authority_invalid");
-  return {sources,reviewers};
+  const raw=process.env.BRAIN_LEARNING_HISTORICAL_AUTHORITY_EPOCHS??"[]";
+  if(raw.length>131072)throw Error("learning_historical_authority_invalid");
+  let historicalEpochs:unknown;
+  try{historicalEpochs=JSON.parse(raw);}catch{throw Error("learning_historical_authority_invalid");}
+  if(!Array.isArray(historicalEpochs)||historicalEpochs.length>16||!historicalEpochs.every(isHistoricalAuthorityEpoch))
+    throw Error("learning_historical_authority_invalid");
+  return {sources,reviewers,historicalEpochs};
 }
 async function read(path:string):Promise<{value:unknown;etag:string}|null>{
   const response=await get(path,{access:"private",useCache:false});
@@ -39,7 +45,7 @@ async function read(path:string):Promise<{value:unknown;etag:string}|null>{
   return {value:JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(Buffer.concat(chunks))),etag:response.blob.etag};
 }
 async function context(now:string){
-  const {sources,reviewers}=authorities(),selection=historicalSelection(process.env);
+  const {sources,reviewers,historicalEpochs}=authorities(),selection=historicalSelection(process.env);
   if(!selection||!historicalCheckpointPath(selection)||!selection.rawSha256)throw Error("learning_root_unselected");
   const root=await loadHistoricalSnapshot(selection);
   if(!root)throw Error("learning_root_unverified");
@@ -49,7 +55,7 @@ async function context(now:string){
   const envelope:Envelope=existing?existing.value as Envelope:{schema:"brain-learning-envelope-v1",journal:emptyLearningJournal(rootDigest),inputs:[]};
   function verifyEnvelope(candidate:Envelope):Envelope{
     if(!candidate||candidate.schema!=="brain-learning-envelope-v1"||!Array.isArray(candidate.inputs)||candidate.inputs.length>128)throw Error("learning_envelope_invalid");
-    const journal=replayLearning(candidate.journal,root!,rootDigest,continuation,candidate.inputs.map(decode),sources,reviewers,now);
+    const journal=replayLearning(candidate.journal,root!,rootDigest,continuation,candidate.inputs.map(decode),sources,reviewers,now,historicalEpochs);
     const reconstructed:Envelope={schema:"brain-learning-envelope-v1",journal,inputs:candidate.inputs};
     if(historicalDigest(reconstructed)!==historicalDigest(candidate))throw Error("learning_envelope_mismatch");
     return reconstructed;

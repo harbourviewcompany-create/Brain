@@ -7,9 +7,9 @@ export const maxDuration=30;
 const headers={"cache-control":"no-store"};
 function failure(error:unknown,operation:"read"|"publish"){
   const code=error instanceof Error?error.message:"";
-  const category=code==="learning_not_enabled"||code==="learning_authority_unconfigured"||code==="learning_authority_invalid"?"configuration":
+  const category=code==="learning_not_enabled"||code==="learning_authority_unconfigured"||code==="learning_authority_invalid"||code==="learning_historical_authority_invalid"?"configuration":
     code==="learning_root_unselected"||code==="learning_root_unverified"?"checkpoint":
-    code==="learning_envelope_invalid"||code==="learning_envelope_mismatch"||code==="learning_replay_mismatch"||code==="learning_journal_invalid"?"journal_verification":
+    code==="learning_envelope_invalid"||code==="learning_envelope_mismatch"||code==="learning_replay_mismatch"||code==="learning_journal_invalid"||code==="learning_historical_anchor_ahead"||code==="learning_historical_anchor_mismatch"?"journal_verification":
     code==="learning_read_failed"||code==="learning_readback_unavailable"||code==="learning_commit_unconfirmed"||code==="learning_commit_conflict_or_unconfirmed"||code==="learning_readback_mismatch"?"storage_or_publication":"unclassified";
   const requestId=randomUUID();
   console.warn("brain_learning_failure",{operation,category,requestId});

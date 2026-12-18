@@ -8,7 +8,7 @@ import {createPublicKey,verify} from "node:crypto";
 import {historicalDigest} from "./historical-memory";
 import {verifyJournal} from "./cognitive-continuation";
 import {evaluateInvestigationEvidence,type ObservationCapture} from "./investigation-evidence";
-import type {SourceAuthority} from "./epistemic-integrity";
+import {isSourceAuthority,type SourceAuthority} from "./epistemic-integrity";
 import type {SnapshotPayload} from "./sovereign-persist";
 const hex=/^[a-f0-9]{64}$/;
 const iso=(v:unknown):v is string=>typeof v==="string"&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString()===v;
@@ -21,6 +21,16 @@ export function isReviewAuthority(value:unknown):value is ReviewAuthority{
     typeof value.revoked!=="boolean"||!iso(value.validFrom)||!iso(value.validUntil)||value.validFrom>value.validUntil||
     typeof value.publicKeyPem!=="string"||value.publicKeyPem.length>4096)return false;
   try{return createPublicKey(value.publicKeyPem).asymmetricKeyType==="ed25519";}catch{return false;}
+}
+/** Trusted out-of-band authority snapshot for an independently retained head.
+ * Never obtain these records from the journal, captures, or request payload. */
+export type HistoricalAuthorityEpoch={rootDigest:string;throughSequence:number;headDigest:string;sources:SourceAuthority[];reviewers:ReviewAuthority[]};
+export function isHistoricalAuthorityEpoch(value:unknown):value is HistoricalAuthorityEpoch{
+  return object(value)&&typeof value.rootDigest==="string"&&hex.test(value.rootDigest)&&
+    typeof value.throughSequence==="number"&&Number.isSafeInteger(value.throughSequence)&&value.throughSequence>0&&value.throughSequence<=MAX_LEARNING_EVENTS&&
+    typeof value.headDigest==="string"&&hex.test(value.headDigest)&&
+    Array.isArray(value.sources)&&value.sources.length>0&&value.sources.length<=32&&value.sources.every(isSourceAuthority)&&
+    Array.isArray(value.reviewers)&&value.reviewers.length>0&&value.reviewers.length<=8&&value.reviewers.every(isReviewAuthority);
 }
 export type LearningEvent={schema:"brain-learning-event-v1";sequence:number;rootDigest:string;investigationDigest:string;
   beliefId:string;previousDigest:string;evidenceDigest:string;observationDigests:string[];artifactDigests:string[];review:LearningReview;
@@ -87,12 +97,27 @@ export function appendLearning(root:SnapshotPayload,rootDigest:string,continuati
  * trusting a stored confidence or journal digest. Artifact bytes stay external
  * to the event and are supplied from verified immutable captures. */
 export function replayLearning(value:unknown,root:SnapshotPayload,rootDigest:string,continuation:unknown,
-  inputs:readonly LearningInput[],sources:readonly SourceAuthority[],reviewers:readonly ReviewAuthority[],now:string):LearningJournal{
+  inputs:readonly LearningInput[],sources:readonly SourceAuthority[],reviewers:readonly ReviewAuthority[],now:string,
+  trustedHistoricalEpochs:readonly HistoricalAuthorityEpoch[]=[]):LearningJournal{
   const journal=emptyLearningJournal(rootDigest);
   if(!object(value)||value.schema!==journal.schema||value.rootDigest!==rootDigest||!Array.isArray(value.events)||
     value.events.length!==inputs.length||inputs.length>MAX_LEARNING_EVENTS)throw Error("learning_journal_invalid");
+  // Historical keys may verify only a prefix bounded by an independently
+  // retained exact event digest. They never authorize a new suffix event.
+  if(!Array.isArray(trustedHistoricalEpochs)||trustedHistoricalEpochs.length>16||!trustedHistoricalEpochs.every(isHistoricalAuthorityEpoch))
+    throw Error("learning_historical_authority_invalid");
+  let previousSequence=0;
+  for(const epoch of trustedHistoricalEpochs){
+    if(epoch.rootDigest!==rootDigest||epoch.throughSequence<=previousSequence)
+      throw Error("learning_historical_authority_invalid");
+    if(epoch.throughSequence>value.events.length)throw Error("learning_historical_anchor_ahead");
+    const anchored=value.events[epoch.throughSequence-1];
+    if(!object(anchored)||anchored.digest!==epoch.headDigest)throw Error("learning_historical_anchor_mismatch");
+    previousSequence=epoch.throughSequence;
+  }
   for(const [i,input] of inputs.entries()){
-    const event=appendLearning(root,rootDigest,continuation,journal,input,sources,reviewers,now);
+    const historical=trustedHistoricalEpochs.find(epoch=>i+1<=epoch.throughSequence);
+    const event=appendLearning(root,rootDigest,continuation,journal,input,historical?.sources??sources,historical?.reviewers??reviewers,now);
     if(historicalDigest(value.events[i])!==historicalDigest(event))throw Error("learning_replay_mismatch");
     journal.events.push(event);
   }

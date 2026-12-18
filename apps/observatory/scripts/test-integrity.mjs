@@ -714,7 +714,7 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
   const {emptyJournal,nextCycle}=await import(cognitiveUrl);
   const {signingMessage}=await import(epistemicUrl);
   const {evaluateInvestigationEvidence}=await import(investigationUrl);
-  const {emptyLearningJournal,appendLearning,replayLearning,reviewSigningMessage}=await loadProduction("src/lib/transactional-learning.ts",c=>c.replace('from "./historical-memory"','from '+JSON.stringify(histUrl)).replace('from "./cognitive-continuation"','from '+JSON.stringify(cognitiveUrl)).replace('from "./investigation-evidence"','from '+JSON.stringify(investigationUrl)));
+  const {emptyLearningJournal,appendLearning,replayLearning,reviewSigningMessage}=await loadProduction("src/lib/transactional-learning.ts",c=>c.replace('from "./historical-memory"','from '+JSON.stringify(histUrl)).replace('from "./cognitive-continuation"','from '+JSON.stringify(cognitiveUrl)).replace('from "./investigation-evidence"','from '+JSON.stringify(investigationUrl)).replace('from "./epistemic-integrity"','from '+JSON.stringify(epistemicUrl)));
   const fixture={version:"fixture",ticks:48,processed:48,identityDigest:"original",phase:"wake",focus:null,goals:[],goalLock:null,lastDelta:"original",lastCycle:null,selfPhase:"observing",sleepPressure:0,stress:0,wm:[],beliefs:[{id:"b1",statement:"testable claim",confidence:0.4,state:"hypothesis",evidence_ids:[]}],evidence:[],predictions:[],outcomes:[],signals:[],contradictions:[],curiosity:[],learning:[],edges:[]};
   const rootDigest="a".repeat(64),openedAt="2026-01-01T00:00:00.000Z",observedAt="2026-01-02T00:00:00.000Z",now="2026-01-03T00:00:00.000Z";
   const continuation=emptyJournal(fixture,rootDigest);const cycle=nextCycle(fixture,continuation,openedAt);continuation.cycles.push(cycle);
@@ -737,6 +737,14 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
   reject(()=>appendLearning(fixture,rootDigest,continuation,emptyLearningJournal(rootDigest),{review:{...review,direction:"contradicts"},captures},sources,reviewers,now),"tampered direction rejected");
   reject(()=>appendLearning(fixture,rootDigest,continuation,emptyLearningJournal(rootDigest),{review,captures:captures.slice(0,1)},sources,reviewers,now),"insufficient independent evidence rejected");
   reject(()=>replayLearning({...journal,events:[{...event,confidenceAfter:0.99}]},fixture,rootDigest,continuation,[input],sources,reviewers,now),"tampered derived confidence rejected");
+  const revokedSources=sources.map(s=>({...s,revoked:true})), revokedReviewers=reviewers.map(r=>({...r,revoked:true}));
+  const historicalEpoch={rootDigest,throughSequence:1,headDigest:event.digest,sources,reviewers};
+  assert(replayLearning(journal,fixture,rootDigest,continuation,[input],revokedSources,revokedReviewers,now,[historicalEpoch]).events[0].digest===event.digest,"independently pinned authority epoch verifies pre-rotation journal");
+  reject(()=>replayLearning(journal,fixture,rootDigest,continuation,[input],revokedSources,revokedReviewers,now),"unanchored revoked keys cannot verify a journal");
+  reject(()=>replayLearning(journal,fixture,rootDigest,continuation,[input],revokedSources,revokedReviewers,now,[{...historicalEpoch,headDigest:"f".repeat(64)}]),"historical key authorization requires exact independent head");
+  reject(()=>replayLearning(emptyLearningJournal(rootDigest),fixture,rootDigest,continuation,[],revokedSources,revokedReviewers,now,[historicalEpoch]),"historical anchor rejects truncated journal");
+  reject(()=>replayLearning(journal,fixture,rootDigest,continuation,[input],revokedSources,revokedReviewers,now,[historicalEpoch,historicalEpoch]),"duplicate epoch boundary rejected");
+  reject(()=>appendLearning(fixture,rootDigest,continuation,emptyLearningJournal(rootDigest),input,revokedSources,revokedReviewers,now),"historical authority cannot authorize a new append");
   assert(JSON.stringify(fixture)===original,"original cognitive checkpoint remains unchanged during learning");
 }
 
