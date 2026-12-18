@@ -1,4 +1,5 @@
 import { put } from "@vercel/blob";
+import { executiveStage } from "./cognitive-recovery";
 import { readJournal, rootContext, readOperatorCommandBatch } from "./continuation-store";
 import { MAX_JOURNAL_BYTES } from "./cognitive-continuation";
 import { executiveLedger, type ExecutiveStorage } from "./executive-ledger";
@@ -27,9 +28,12 @@ export async function readExecutive() {
   return {state,latest,verification_scope:"head_and_immediate_predecessor",continuous_daemon:false};
 }
 export async function executeExecutive(trigger:Trigger,objective?:Objective) {
-  const {root,rootDigest}=await rootContext();
-  const selection=historicalSelection(process.env);
-  if(!selection||selection.rawSha256!==rootDigest)throw Error("memory_root_selection_changed");
+  const {root,rootDigest,selection}=await executiveStage("checkpoint",async()=>{
+    const {root,rootDigest}=await rootContext();
+    const selection=historicalSelection(process.env);
+    if(!selection||selection.rawSha256!==rootDigest)throw Error("memory_root_selection_changed");
+    return {root,rootDigest,selection};
+  });
   const authority=executiveLedger(storage,rootDigest,`sovereign/continuations/v1/${rootDigest}/executive-v1`);
   const {status,state,latest}=await authority.run(trigger,acquireObservations,()=>new Date().toISOString(),objective,
     async after=>takeCommandBatch(after,await readOperatorCommandBatch(after)),
