@@ -260,7 +260,8 @@ def test_storage_pressure_thresholds_are_machine_deterministic():
 def test_turso_cognition_counters_accept_shared_api_refresh_budget(db):
     store = TursoBrainStore(db=db)
     store.event_store.append(event(1, event_type="cycle.completed"))
-    store.event_store.append(event(2, event_type="signal.enqueued"))
+    from brain.adapters.turso_cognition import TursoSensoryInbox
+    TursoSensoryInbox(db).enqueue(source_key="fixture", content="report", claim="claim")
     assert store.cognition_counters(5.0)["cycle.completed"] == 1
     assert store.cognition_counters(5.0)["signal.enqueued"] == 1
     store.event_store.append(event(3, event_type="cycle.completed"))
@@ -453,3 +454,337 @@ def test_orphan_identity_is_not_acknowledged_as_success(db):
         store.append(original)
     assert store.read_all() == []
     assert db.fetchone("SELECT count(*) AS n FROM brain_event_ids")["n"] == 1
+
+
+@pytest.mark.parametrize("table", ["brain_events", "brain_event_type_counts"])
+def test_direct_belief_creation_rolls_back_projection_and_cache(db, table):
+    from brain.runtime import BrainRuntime
+
+    store = TursoBrainStore(db=db)
+    runtime = BrainRuntime(store)
+    db.execute(f"CREATE TRIGGER belief_fault BEFORE INSERT ON {table} "
+               "BEGIN SELECT RAISE(ABORT,'belief fault'); END")
+    db.commit()
+    with pytest.raises(Exception, match="belief fault"):
+        runtime.create_belief("direct claim")
+    assert not store.beliefs
+    assert db.fetchone("SELECT count(*) AS n FROM beliefs")["n"] == 0
+    assert db.fetchone("SELECT count(*) AS n FROM brain_event_ids")["n"] == 0
+    assert store.read_all() == []
+
+
+@pytest.mark.parametrize("table", ["belief_evidence", "brain_events", "brain_event_type_counts"])
+def test_direct_learning_rolls_back_evidence_belief_and_ledger(db, table):
+    from brain.domain import Evidence
+    from brain.runtime import BrainRuntime
+
+    store = TursoBrainStore(db=db)
+    runtime = BrainRuntime(store)
+    belief = runtime.create_belief("direct claim")
+    evidence = Evidence("observation", "operator", .8)
+    before = store.read_all()
+    db.execute(f"CREATE TRIGGER learn_fault BEFORE INSERT ON {table} "
+               "BEGIN SELECT RAISE(ABORT,'learning fault'); END")
+    db.commit()
+    with pytest.raises(Exception, match="learning fault"):
+        runtime.learn(belief, evidence, True)
+    assert store.beliefs[belief.id] == belief
+    assert not store.evidence
+    assert store.read_all() == before
+    assert db.fetchone("SELECT count(*) AS n FROM evidence")["n"] == 0
+    assert db.fetchone("SELECT count(*) AS n FROM belief_evidence")["n"] == 0
+    assert db.fetchone("SELECT version FROM beliefs")["version"] == belief.version
+
+
+def test_direct_learning_rejects_stale_worker_snapshot_and_replays(db, tmp_path):
+    from brain.domain import Evidence
+    from brain.projections import default_projection_engine
+    from brain.runtime import BrainRuntime
+
+    store = TursoBrainStore(db=db)
+    runtime = BrainRuntime(store)
+    belief = runtime.create_belief("direct claim")
+    other_db = TursoDatabase(str(tmp_path / "brain.sqlite"))
+    try:
+        other_store = TursoBrainStore(db=other_db)
+        other_runtime = BrainRuntime(other_store)
+        stale = other_store.beliefs[belief.id]
+        first = runtime.learn(belief, Evidence("first report", "source-a", .8), True)
+        before = store.read_all()
+        with pytest.raises(ValueError, match="stale belief version"):
+            other_runtime.learn(stale, Evidence("stale report", "source-b", .8), True)
+        assert store.read_all() == before
+        other_store.hydrate()
+        second = other_runtime.learn(other_store.beliefs[belief.id],
+                                     Evidence("second report", "source-b", .8), True)
+        assert second.version == first.version + 1
+        projection = default_projection_engine().replay(store.read_all())["beliefs"][belief.id]
+        assert projection["confidence"] == second.confidence
+        assert projection["version"] == second.version
+        assert set(projection["supporting_evidence"]) == {str(x) for x in second.supporting_evidence}
+    finally:
+        other_db.close()
+
+
+def test_direct_belief_and_evidence_writes_reject_active_owner(db):
+    from brain.adapters.turso_cognition import TursoSensoryInbox
+    from brain.domain import Evidence
+    from brain.runtime import BrainRuntime
+
+    store = TursoBrainStore(db=db)
+    runtime = BrainRuntime(store)
+    belief = runtime.create_belief("direct claim")
+    inbox = TursoSensoryInbox(db)
+    owner = inbox.acquire_execution()
+    before = store.read_all()
+    with pytest.raises(ValueError, match="ownership"):
+        runtime.create_belief("blocked")
+    with pytest.raises(ValueError, match="ownership"):
+        runtime.learn(belief, Evidence("blocked", "operator", .8), True)
+    with pytest.raises(ValueError, match="ownership"):
+        store.save(Evidence("blocked direct", "operator", .8))
+    assert store.read_all() == before
+    assert not store.evidence
+    inbox.release_execution(owner)
+    assert runtime.learn(belief, Evidence("allowed", "operator", .8), True).version == 2
+
+
+def test_direct_learning_rejects_divergent_projection(db):
+    from brain.domain import Evidence
+    from brain.runtime import BrainRuntime
+
+    store = TursoBrainStore(db=db)
+    runtime = BrainRuntime(store)
+    belief = runtime.create_belief("direct claim")
+    db.execute("UPDATE beliefs SET confidence=.99")
+    db.commit()
+    before = store.read_all()
+    with pytest.raises(ValueError, match="diverges"):
+        runtime.learn(belief, Evidence("report", "operator", .8), True)
+    assert store.read_all() == before
+    assert db.fetchone("SELECT confidence FROM beliefs")["confidence"] == .99
+    assert db.fetchone("SELECT count(*) AS n FROM evidence")["n"] == 0
+
+
+@pytest.mark.parametrize("table", ["graph_nodes", "graph_edges", "brain_events", "brain_event_type_counts", "brain_graph_operations"])
+def test_graph_assertion_rolls_back_all_effects(db, table):
+    from brain.domain import Edge
+    store = TursoBrainStore(db=db)
+    edge = Edge(uid(10), uid(20), "supports")
+    db.execute(f"CREATE TRIGGER graph_fault BEFORE INSERT ON {table} "
+               "BEGIN SELECT RAISE(ABORT,'graph fault'); END")
+    db.commit()
+    with pytest.raises(Exception, match="graph fault"):
+        store.assert_graph_edge(edge, operation_id=uid(50))
+    for name in ("graph_nodes", "graph_edges", "brain_event_ids", "brain_graph_operations"):
+        assert db.fetchone(f"SELECT count(*) AS n FROM {name}")["n"] == 0
+    assert store.read_all() == []
+    assert not store.nodes and not store.edges
+
+
+def test_graph_assertion_preserves_existing_node_and_evidence(db):
+    from brain.domain import Edge, Evidence, Node
+    from brain.projections import default_projection_engine
+    store = TursoBrainStore(db=db)
+    node = Node("institution", "established", {"country": "CA"}, id=uid(10))
+    store.upsert_node(node)
+    evidence = Evidence("report", "source", .7)
+    store.save(evidence)
+    edge = Edge(node.id, uid(20), "supports", evidence_ids={evidence.id})
+    result = store.assert_graph_edge(edge, operation_id=uid(50))
+    assert result["knowledge_status"] == "operator_assertion_unverified"
+    assert result["current"]["evidence_ids"] == [str(evidence.id)]
+    store.hydrate()
+    assert store.nodes[node.id] == node
+    replay = default_projection_engine().replay(store.read_all())
+    assert replay["edges"][str(edge.id)] == result["current"]
+    assert replay["graph_nodes"][str(node.id)]["properties"] == node.properties
+
+
+def test_graph_receipt_archive_retry_and_stale_revision(db, tmp_path):
+    from dataclasses import replace
+    from brain.domain import Edge, utcnow
+    store = TursoBrainStore(db=db)
+    edge = Edge(uid(10), uid(20), "supports")
+    first = store.assert_graph_edge(edge, operation_id=uid(50))
+    other_db = TursoDatabase(str(tmp_path / "brain.sqlite"))
+    try:
+        other = TursoBrainStore(db=other_db)
+        revised = replace(edge, weight=.8, updated_at=utcnow())
+        second = other.assert_graph_edge(revised, operation_id=uid(51), expected_revision=first["revision"])
+        assert second["previous"] == first["current"]
+        assert second["revision"] != first["revision"]
+        with pytest.raises(ValueError, match="stale graph revision"):
+            store.assert_graph_edge(replace(edge, weight=.3), operation_id=uid(52),
+                                    expected_revision=first["revision"])
+        store.event_store.compact_before(utcnow() + timedelta(seconds=1))
+        assert store.assert_graph_edge(edge, operation_id=uid(50)) == first
+        assert store.graph_edge_revision(edge.id)["current"] == second["current"]
+        with pytest.raises(ValueError, match="identity conflicts"):
+            store.assert_graph_edge(replace(edge, weight=.1), operation_id=uid(50))
+        assert db.fetchone("SELECT count(*) AS n FROM brain_graph_operations")["n"] == 2
+    finally:
+        other_db.close()
+
+
+def test_graph_assertion_rejects_owner_missing_evidence_and_reassigned_identity(db):
+    from dataclasses import replace
+    from brain.adapters.turso_cognition import TursoSensoryInbox
+    from brain.domain import Edge
+    store = TursoBrainStore(db=db)
+    edge = Edge(uid(10), uid(20), "supports")
+    inbox = TursoSensoryInbox(db)
+    owner = inbox.acquire_execution()
+    with pytest.raises(ValueError, match="ownership"):
+        store.assert_graph_edge(edge, operation_id=uid(50))
+    inbox.release_execution(owner)
+    with pytest.raises(ValueError, match="evidence reference"):
+        store.assert_graph_edge(replace(edge, evidence_ids={uid(999)}), operation_id=uid(50))
+    first = store.assert_graph_edge(edge, operation_id=uid(50))
+    with pytest.raises(ValueError, match="cannot be reassigned"):
+        store.assert_graph_edge(replace(edge, target=uid(30)), operation_id=uid(51),
+                                expected_revision=first["revision"])
+    assert len(store.read_all()) == 1
+
+
+def test_graph_revision_tokens_never_repeat_when_state_repeats(db):
+    from dataclasses import replace
+    from brain.domain import Edge
+    store = TursoBrainStore(db=db)
+    edge = Edge(uid(10), uid(20), "supports")
+    first = store.assert_graph_edge(edge, operation_id=uid(50))
+    second = store.assert_graph_edge(replace(edge, weight=.8), operation_id=uid(51),
+                                    expected_revision=first["revision"])
+    third = store.assert_graph_edge(edge, operation_id=uid(52), expected_revision=second["revision"])
+    assert third["current"] == first["current"]
+    assert [x["revision_number"] for x in (first, second, third)] == [1, 2, 3]
+    assert len({x["revision"] for x in (first, second, third)}) == 3
+    assert third["previous_event_id"] == second["event_id"]
+    with pytest.raises(ValueError, match="stale graph revision"):
+        store.assert_graph_edge(edge, operation_id=uid(53), expected_revision=first["revision"])
+
+
+@pytest.mark.parametrize("damage", ["missing_head", "sequence", "state"])
+def test_graph_identity_rejects_missing_or_inconsistent_head(db, damage):
+    from brain.domain import Edge
+    store = TursoBrainStore(db=db)
+    edge = Edge(uid(10), uid(20), "supports")
+    first = store.assert_graph_edge(edge, operation_id=uid(50))
+    if damage == "missing_head":
+        db.execute("DELETE FROM brain_graph_edge_identity")
+    elif damage == "sequence":
+        db.execute("UPDATE brain_graph_edge_identity SET revision_number=2")
+    else:
+        db.execute("UPDATE brain_graph_edge_identity SET state='null'")
+    db.commit()
+    before = store.read_all()
+    with pytest.raises(ValueError, match="graph identity|canonical identity"):
+        store.assert_graph_edge(edge, operation_id=uid(51), expected_revision=first["revision"])
+    assert store.read_all() == before
+
+
+def test_historical_unindexed_deleted_graph_identity_is_not_unused(db):
+    from brain.domain import Edge
+    store = TursoBrainStore(db=db)
+    edge = Edge(uid(10), uid(20), "supports")
+    # Simulate an already-existing historical record before the write guard.
+    # This is test-only SQL, not a production import or a generic append bypass.
+    historical = BrainEvent("graph.edge_rewired", "edge", edge.id,
+                            {"operation": "prune_edge", "current": {"weight": 0}})
+    values = TursoEventStore._event_values(historical)
+    db.execute("INSERT INTO brain_event_ids(id,occurred_at) VALUES (?,?)", (values[0], values[7]))
+    db.execute("INSERT INTO brain_events(id,event_type,aggregate_type,aggregate_id,causation_id,correlation_id,payload,occurred_at) VALUES (?,?,?,?,?,?,?,?)", values)
+    db.execute("INSERT INTO brain_event_type_counts(event_type,event_count) VALUES (?,1)", (historical.event_type,))
+    db.commit()
+    with pytest.raises(ValueError, match="historical graph identity"):
+        store.assert_graph_edge(edge, operation_id=uid(50))
+    assert db.fetchone("SELECT count(*) AS n FROM graph_edges")["n"] == 0
+
+
+def test_legacy_detached_rewire_blocks_graph_identity_reuse(db):
+    from brain.domain import Edge
+    store = TursoBrainStore(db=db)
+    edge = Edge(uid(10), uid(20), "supports")
+    db.execute(
+        """INSERT INTO rewire_events(id,operation,target_id,reason,created_at)
+           VALUES (?,'prune_edge',?,'legacy prune',?)""",
+        (str(uid(51)), str(edge.id), BASE.isoformat()),
+    )
+    db.commit()
+    with pytest.raises(ValueError, match="historical graph identity"):
+        store.assert_graph_edge(edge, operation_id=uid(50))
+    assert db.fetchone("SELECT count(*) AS n FROM graph_edges")["n"] == 0
+    assert store.read_all() == []
+
+
+@pytest.mark.parametrize("kind", [
+    "graph.node_asserted.v1", "graph.edge_asserted.v1", "graph.edge_learned.v1",
+    "graph.edge_rewired",
+])
+def test_generic_event_append_cannot_fabricate_transactional_graph_evidence(db, kind):
+    store = TursoEventStore(db)
+    original = event(1)
+    store.append(original)
+    before = store.read_all()
+    forged = event(2, event_type=kind)
+    with pytest.raises(ValueError, match="authorized graph transaction"):
+        store.append(forged)
+    with pytest.raises(ValueError, match="authorized graph transaction"):
+        store.append_many([event(3), forged])
+    assert store.read_all() == before
+    assert db.fetchone("SELECT count(*) AS n FROM brain_event_ids")["n"] == 1
+    # The counter API omits absent types. Require that no counter row exists.
+    assert store.count_by_type([kind]) == {}
+    assert db.fetchone("SELECT event_count FROM brain_event_type_counts WHERE event_type=?", (kind,)) is None
+
+
+def test_authorized_graph_assertion_remains_available_and_generic_retry_is_denied(db):
+    from brain.domain import Edge
+    store = TursoBrainStore(db=db)
+    edge = Edge(uid(10), uid(20), "supports")
+    receipt = store.assert_graph_edge(edge, operation_id=uid(50))
+    canonical = store.read_all()
+    assert len(canonical) == 1
+    with pytest.raises(ValueError, match="authorized graph transaction"):
+        store.event_store.append(canonical[0])
+    assert store.assert_graph_edge(edge, operation_id=uid(50)) == receipt
+    assert store.read_all() == canonical
+
+
+@pytest.mark.parametrize("kind,authority", [
+    ("prediction.created", "learning"), ("prediction.resolved", "learning"),
+    ("prediction.expired", "learning"), ("outcome.recorded", "learning"),
+    ("learning.attribution_recorded", "learning"), ("signal.enqueued", "queue"),
+])
+def test_generic_writer_rejects_transactional_learning_and_ingress(db, kind, authority):
+    store = TursoEventStore(db)
+    baseline = event(1)
+    store.append(baseline)
+    forged = event(2, event_type=kind)
+    with pytest.raises(ValueError, match=f"authorized {authority} transaction"):
+        store.append(forged)
+    with pytest.raises(ValueError, match=f"authorized {authority} transaction"):
+        store.append_many([event(3), forged])
+    assert store.read_all() == [baseline]
+    assert db.fetchone("SELECT count(*) AS n FROM brain_event_ids")["n"] == 1
+    assert store.count_by_type([kind]) == {}
+    for table in ("predictions", "brain_learning_receipts", "attribution_records", "brain_sensory_inbox"):
+        assert db.fetchone(f"SELECT count(*) AS n FROM {table}")["n"] == 0
+
+
+def test_protected_ingress_retry_requires_durable_queue_contract(db):
+    from brain.adapters.turso_cognition import TursoSensoryInbox
+
+    inbox = TursoSensoryInbox(db)
+    receipt = inbox.enqueue_idempotent(idempotency_key=uid(50), source_key="fixture",
+                                       content="report", claim="claim", payload={})
+    ledger = TursoEventStore(db)
+    before = ledger.read_all()
+    assert len(before) == 1 and before[0].event_type == "signal.enqueued"
+    with pytest.raises(ValueError, match="authorized queue transaction"):
+        ledger.append(before[0])
+    retry = inbox.enqueue_idempotent(idempotency_key=uid(50), source_key="fixture",
+                                     content="report", claim="claim", payload={})
+    assert retry.id == receipt.id
+    assert ledger.read_all() == before
+    assert inbox.stats()["total"] == 1

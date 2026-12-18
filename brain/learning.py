@@ -161,11 +161,18 @@ class LearningService:
         self.attribution_engine = attribution_engine or OutcomeAttribution()
         self.prediction_engine = prediction_engine or PredictionEngine()
 
-    def create_prediction(self, prediction: Prediction) -> Prediction:
+    def create_prediction(self, prediction: Prediction,
+                          *, reservation: tuple[str, int] | None = None) -> Prediction:
         atomic_create = getattr(self.predictions, "create_with_event", None)
         if callable(atomic_create):
-            atomic_create(prediction, self.event_store, _prediction_payload(prediction))
+            if reservation is None:
+                atomic_create(prediction, self.event_store, _prediction_payload(prediction))
+            else:
+                atomic_create(prediction, self.event_store, _prediction_payload(prediction),
+                              reservation=reservation)
             return prediction
+        if reservation is not None:
+            raise ValueError("prediction store does not support fenced creation")
         if self.predictions is not None:
             self.predictions.save(prediction)
         self.event_store.append(

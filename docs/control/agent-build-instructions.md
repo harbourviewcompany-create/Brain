@@ -16,7 +16,7 @@ The agent is not authorized to decide what The Brain is or is not.
 
 ### 0. Initialize current engineering session
 
-Follow `docs/control/BRAIN_15_ENGINEERING_STANDARD.md` and record the exact current repository heads, PRs, CI job evidence, concurrent activity, scope, dependencies and acceptance criteria. Use `docs/control/MASTER_ENGINEERING_REGISTER.md` for integration continuity. The standard supplements, not replaces, the existing steps and source-preservation rules.
+Follow `docs/control/BRAIN_15_ENGINEERING_STANDARD.md` and `docs/control/BRAIN_16_ENGINEERING_STANDARD.md` and record the exact current repository heads, PRs, CI job evidence, concurrent activity, scope, dependencies and acceptance criteria. Use `docs/control/MASTER_ENGINEERING_REGISTER.md` for integration continuity. The standard supplements, not replaces, the existing steps and source-preservation rules.
 
 ### 1. Read Control Layer
 
