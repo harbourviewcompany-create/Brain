@@ -1,0 +1,9 @@
+# Historical learning authority and key rotation
+
+Learning publication uses the current independently configured source and reviewer keys only. Every key must explicitly declare its revocation status. A source signature establishes attribution, not truth.
+
+If a key is retired or revoked, **do not rewrite the learning journal or reactivate the key**. Before changing active authority, an independently trusted operator must retain the verified journal head digest, root digest and sequence, and preserve the authority records that were valid for the affected prefix. The journal itself is not a trusted source for these authority records.
+
+The optional server-only environment variable `BRAIN_LEARNING_HISTORICAL_AUTHORITY_EPOCHS` accepts a JSON array of records with `rootDigest`, `throughSequence`, `headDigest`, `sources` and `reviewers`. Each record describes the authority for the contiguous journal segment after the previous boundary (or genesis) through `throughSequence`. Boundaries must be strictly increasing, match the root, and match an independently retained exact head digest at that sequence. Existing source/reviewer authority shapes are unchanged. A trusted old registry can only verify its pinned segment; new appends and the unpinned suffix use current keys. An ahead or mismatched anchor fails closed, as does missing historical authority needed for replay.
+
+No historical authority is inferred from captures, reviews, or journal content. Configuration must be independently controlled and original authority evidence retained; this mechanism does not establish an external custodian or prove custody of deployed values. This change makes no production configuration changes, initiates no key rotation, and performs no live memory writes. If an independent checkpoint cannot be established, preserve the original journal and suspend publication rather than reconstruct an untrusted authority history.

@@ -639,6 +639,140 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
 
 }
 
+{
+  const {createHash,generateKeyPairSync,sign} = await import("node:crypto");
+  const histSrc = fs.readFileSync(path.join(root,"src/lib/historical-memory.ts"),"utf8");
+  const histJs = ts.transpileModule(histSrc,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
+  const histUrl = "data:text/javascript;base64,"+Buffer.from(histJs).toString("base64");
+  const {signingMessage,qualifyObservation,assessEvidence} = await loadProduction("src/lib/epistemic-integrity.ts",c=>c.replace('from "./historical-memory"','from '+JSON.stringify(histUrl)));
+  const target={rootDigest:"a".repeat(64),investigationDigest:"b".repeat(64),beliefId:"b1",predictionId:"p1",openedAt:"2026-01-01T00:00:00.000Z",now:"2026-01-03T00:00:00.000Z"};
+  const keys=[generateKeyPairSync("ed25519"),generateKeyPairSync("ed25519")];
+  const authority=keys.map((kp,i)=>({sourceId:"source"+i,keyId:"key"+i,independenceGroup:"group"+i,publicKeyPem:kp.publicKey.export({type:"spki",format:"pem"}),validFrom:target.openedAt,validUntil:target.now,revoked:false}));
+  const make=(i,artifact,relation="supports",override={})=>{
+    const u={schema:"brain-observation-v1",rootDigest:target.rootDigest,investigationDigest:target.investigationDigest,beliefId:target.beliefId,predictionId:target.predictionId,sourceId:authority[i].sourceId,keyId:authority[i].keyId,observedAt:"2026-01-02T00:00:00.000Z",artifactSha256:createHash("sha256").update(artifact).digest("hex"),claim:"attributed test observation",relation,...override};
+    return {...u,signature:sign(null,signingMessage(u),keys[i].privateKey).toString("base64url")};
+  };
+  const bytes=Buffer.from("first source record"), other=Buffer.from("second source record");
+  const one=make(0,bytes),two=make(1,other);
+  const q=(o,b,registry=authority)=>qualifyObservation(o,b,registry,target);
+  const first=q(one,bytes),second=q(two,other);
+  assert(first.status==="attributed" && first.truth==="not_established","signature establishes attribution, never truth");
+  assert(q({...one,claim:"changed"},bytes).status==="quarantined","tampered signed claim quarantined");
+  assert(q(one,other).status==="quarantined","artifact substitution quarantined");
+  assert(q(make(0,bytes,"supports",{investigationDigest:"c".repeat(64)}),bytes).status==="quarantined","cross-investigation replay blocked");
+  assert(q(make(0,bytes,"supports",{observedAt:"2026-01-04T00:00:00.000Z"}),bytes).status==="quarantined","future observation quarantined");
+  assert(q(one,bytes,[]).status==="quarantined","unregistered source rejected");
+  assert(q(one,bytes,[{...authority[0],revoked:true}]).status==="quarantined","revoked source rejected");
+  assert(q(one,bytes,[{...authority[0],revoked:undefined}]).status==="quarantined","missing revocation status fails closed");
+  assert(q(one,bytes,[{...authority[0],independenceGroup:7}]).status==="quarantined","numeric independence group rejected");
+  assert(assessEvidence([{...first},{...second}],target).status==="no_attributed_evidence","caller-constructed qualification cannot manufacture corroboration");
+  assert(Object.isFrozen(first)&&Object.isFrozen(first.observation),"authenticated results and observations are immutable");
+  assert(assessEvidence([first,first],target).status==="insufficient_independence","duplicate evidence cannot establish corroboration");
+  assert(assessEvidence([first,q(make(1,bytes),bytes)],target).status==="insufficient_independence","copies of an artifact cannot create independence");
+  assert(assessEvidence([first,second],target).status==="qualified_for_review","two distinct source groups qualify for review only");
+  assert(assessEvidence([first,q(make(1,other,"contradicts"),other)],target).status==="conflicting_evidence","conflicting reports remain unresolved");
+  assert(!assessEvidence([first,second],target).automaticBeliefRevision && !assessEvidence([first,second],target).automaticPredictionResolution,"no automatic unsupported knowledge mutation");
+  assert(assessEvidence([first,second],{...target,beliefId:"different"}).status==="no_attributed_evidence","cross-target evidence excluded");
+  const moduleUrl=(relative,rewrite)=>"data:text/javascript;base64,"+Buffer.from(rewrite(ts.transpileModule(fs.readFileSync(path.join(root,relative),"utf8"),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText)).toString("base64");
+  const cognitiveUrl=moduleUrl("src/lib/cognitive-continuation.ts",c=>c.replace('from "./historical-memory"','from '+JSON.stringify(histUrl)));
+  const evidenceUrl=moduleUrl("src/lib/epistemic-integrity.ts",c=>c.replace('from "./historical-memory"','from '+JSON.stringify(histUrl)));
+  const {emptyJournal,nextCycle}=await import(cognitiveUrl);
+  const {evaluateInvestigationEvidence}=await loadProduction("src/lib/investigation-evidence.ts",c=>c.replace('from "./cognitive-continuation"','from '+JSON.stringify(cognitiveUrl)).replace('from "./epistemic-integrity"','from '+JSON.stringify(evidenceUrl)));
+  const historicalRoot={version:"fixture",ticks:48,processed:48,identityDigest:"original",phase:"wake",focus:null,goals:[],goalLock:null,lastDelta:"original",lastCycle:null,selfPhase:"observing",sleepPressure:0,stress:0,wm:[],beliefs:[{id:"b1",statement:"test hypothesis",confidence:0.5,state:"hypothesis",evidence_ids:[]}],evidence:[],predictions:[{id:"p1",belief_id:"b1",status:"open"}],outcomes:[],signals:[],contradictions:[],curiosity:[],learning:[],edges:[]};
+  const journal=emptyJournal(historicalRoot,target.rootDigest);
+  const cycle=nextCycle(historicalRoot,journal,target.openedAt);
+  journal.cycles.push(cycle);
+  const bound=make(0,bytes,"supports",{investigationDigest:cycle.digest});
+  const before=JSON.stringify(historicalRoot);
+  const evaluated=evaluateInvestigationEvidence(historicalRoot,target.rootDigest,journal,cycle.digest,[{observation:bound,artifact:bytes}],authority,target.now);
+  assert(evaluated.results[0].status==="attributed","actual verified investigation accepts correctly bound evidence");
+  let invalidJournal=false;
+  try{evaluateInvestigationEvidence(historicalRoot,target.rootDigest,{...journal,cycles:[{...cycle,tick:999}]},cycle.digest,[],authority,target.now)}catch{invalidJournal=true}
+  assert(invalidJournal,"tampered investigation cannot receive evidence");
+  assert(JSON.stringify(historicalRoot)===before,"evidence qualification leaves original cognitive state untouched");
+
+}
+
+{
+  const moduleUrl=(relative,rewrite)=>"data:text/javascript;base64,"+Buffer.from(rewrite(ts.transpileModule(fs.readFileSync(path.join(root,relative),"utf8"),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText)).toString("base64");
+  const histUrl=moduleUrl("src/lib/historical-memory.ts",c=>c);
+  const cognitiveUrl=moduleUrl("src/lib/cognitive-continuation.ts",c=>c.replace('from "./historical-memory"','from '+JSON.stringify(histUrl)));
+  const evidenceUrl=moduleUrl("src/lib/epistemic-integrity.ts",c=>c.replace('from "./historical-memory"','from '+JSON.stringify(histUrl)));
+  const {emptyJournal,nextCycle}=await import(cognitiveUrl);
+  const {validateEndpoint,publicIpv4,validateRegistry,acquireForInvestigation}=await loadProduction("src/lib/autonomous-acquisition.ts",c=>c.replace('from "./cognitive-continuation"','from '+JSON.stringify(cognitiveUrl)).replace('from "./epistemic-integrity"','from '+JSON.stringify(evidenceUrl)));
+  for(const raw of ["http://www.example.org","https://127.0.0.1","https://[::1]","https://user@www.example.org","https://www.example.org:444","https://www.example.org/?secret=1","https://intranet.local","https://www.example.org/#fragment"]){
+    let rejected=false;try{validateEndpoint(raw)}catch{rejected=true}
+    assert(rejected,"reject unsafe acquisition endpoint "+raw);
+  }
+  for(const ip of ["127.0.0.1","10.0.0.1","169.254.169.254","192.168.1.1","172.16.0.1","100.64.0.1","198.18.0.1","203.0.113.1","224.0.0.1"])assert(!publicIpv4(ip),"reject non-public address "+ip);
+  assert(publicIpv4("8.8.8.8"),"public IPv4 accepted");
+  const rootState={version:"fixture",ticks:48,processed:48,identityDigest:"original",phase:"wake",focus:null,goals:[],goalLock:null,lastDelta:"original",lastCycle:null,selfPhase:"observing",sleepPressure:0,stress:0,wm:[],beliefs:[{id:"b1",statement:"investigation",confidence:0.4,state:"hypothesis",evidence_ids:[]}],evidence:[],predictions:[],outcomes:[],signals:[],contradictions:[],curiosity:[],learning:[],edges:[]};
+  const rootDigest="a".repeat(64),openedAt="2026-01-01T00:00:00.000Z",now="2026-01-02T00:00:00.000Z";
+  const journal=emptyJournal(rootState,rootDigest);const cycle=nextCycle(rootState,journal,openedAt);journal.cycles.push(cycle);
+  const registry={sources:[{sourceId:"source1",endpoint:"https://www.example.org/report",mode:"public_document"},{sourceId:"source2",endpoint:"https://www.example.net/report",mode:"public_document"}],authorities:[]};
+  const requests=[];
+  const original=JSON.stringify(rootState);
+  const outcomes=await acquireForInvestigation(rootState,rootDigest,journal,cycle.digest,registry,now,async endpoint=>{
+    requests.push(endpoint.href);if(endpoint.hostname==="www.example.net")throw Error("offline");
+    return {bytes:Buffer.from("captured document"),contentType:"text/plain"};
+  });
+  assert(requests.length===2&&requests.every(u=>!u.includes(rootDigest)&&!u.includes(cycle.digest)),"no private cognitive identifiers sent to sources");
+  assert(outcomes[0].status==="captured_unverified"&&outcomes[0].truth==="not_established","public capture never automatically establishes truth");
+  assert(outcomes[1].status==="unavailable","source outage does not discard successful capture");
+  assert(JSON.stringify(rootState)===original,"acquisition never mutates historical root");
+  let rejected=false;try{validateRegistry({...registry,sources:[registry.sources[0],{...registry.sources[0],sourceId:"other"}]})}catch{rejected=true}
+  assert(rejected,"duplicate registered endpoint rejected");
+  let networkCalls=0;rejected=false;try{await acquireForInvestigation(rootState,rootDigest,journal,"b".repeat(64),registry,now,async()=>{networkCalls++;throw Error("unexpected")})}catch{rejected=true}
+  assert(rejected&&networkCalls===0,"unknown investigation cannot trigger acquisition");
+  const huge=await acquireForInvestigation(rootState,rootDigest,journal,cycle.digest,{sources:[registry.sources[0]],authorities:[]},now,async()=>({bytes:new Uint8Array(262145),contentType:"text/plain"}));
+  assert(huge[0].status==="unavailable","oversized response rejected");
+}
+
+{
+  const {createHash,generateKeyPairSync,sign}=await import("node:crypto");
+  const moduleUrl=(relative,rewrite)=>"data:text/javascript;base64,"+Buffer.from(rewrite(ts.transpileModule(fs.readFileSync(path.join(root,relative),"utf8"),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText)).toString("base64");
+  const histUrl=moduleUrl("src/lib/historical-memory.ts",c=>c);
+  const cognitiveUrl=moduleUrl("src/lib/cognitive-continuation.ts",c=>c.replace('from "./historical-memory"','from '+JSON.stringify(histUrl)));
+  const epistemicUrl=moduleUrl("src/lib/epistemic-integrity.ts",c=>c.replace('from "./historical-memory"','from '+JSON.stringify(histUrl)));
+  const investigationUrl=moduleUrl("src/lib/investigation-evidence.ts",c=>c.replace('from "./cognitive-continuation"','from '+JSON.stringify(cognitiveUrl)).replace('from "./epistemic-integrity"','from '+JSON.stringify(epistemicUrl)));
+  const {historicalDigest}=await import(histUrl);
+  const {emptyJournal,nextCycle}=await import(cognitiveUrl);
+  const {signingMessage}=await import(epistemicUrl);
+  const {evaluateInvestigationEvidence}=await import(investigationUrl);
+  const {emptyLearningJournal,appendLearning,replayLearning,reviewSigningMessage}=await loadProduction("src/lib/transactional-learning.ts",c=>c.replace('from "./historical-memory"','from '+JSON.stringify(histUrl)).replace('from "./cognitive-continuation"','from '+JSON.stringify(cognitiveUrl)).replace('from "./investigation-evidence"','from '+JSON.stringify(investigationUrl)).replace('from "./epistemic-integrity"','from '+JSON.stringify(epistemicUrl)));
+  const fixture={version:"fixture",ticks:48,processed:48,identityDigest:"original",phase:"wake",focus:null,goals:[],goalLock:null,lastDelta:"original",lastCycle:null,selfPhase:"observing",sleepPressure:0,stress:0,wm:[],beliefs:[{id:"b1",statement:"testable claim",confidence:0.4,state:"hypothesis",evidence_ids:[]}],evidence:[],predictions:[],outcomes:[],signals:[],contradictions:[],curiosity:[],learning:[],edges:[]};
+  const rootDigest="a".repeat(64),openedAt="2026-01-01T00:00:00.000Z",observedAt="2026-01-02T00:00:00.000Z",now="2026-01-03T00:00:00.000Z";
+  const continuation=emptyJournal(fixture,rootDigest);const cycle=nextCycle(fixture,continuation,openedAt);continuation.cycles.push(cycle);
+  const keys=[generateKeyPairSync("ed25519"),generateKeyPairSync("ed25519"),generateKeyPairSync("ed25519")];
+  const sources=keys.slice(0,2).map((kp,i)=>({sourceId:"source"+i,keyId:"key"+i,independenceGroup:"group"+i,publicKeyPem:kp.publicKey.export({type:"spki",format:"pem"}),validFrom:openedAt,validUntil:now,revoked:false}));
+  const reviewers=[{keyId:"reviewer",publicKeyPem:keys[2].publicKey.export({type:"spki",format:"pem"}),validFrom:openedAt,validUntil:now,revoked:false}];
+  const captures=sources.map((s,i)=>{const artifact=Buffer.from("independent test artifact "+i);const unsigned={schema:"brain-observation-v1",rootDigest,investigationDigest:cycle.digest,sourceId:s.sourceId,keyId:s.keyId,observedAt,artifactSha256:createHash("sha256").update(artifact).digest("hex"),claim:"test observation",relation:"supports",beliefId:"b1",predictionId:null};return {artifact,observation:{...unsigned,signature:sign(null,signingMessage(unsigned),keys[i].privateKey).toString("base64url")}}});
+  const evaluation=evaluateInvestigationEvidence(fixture,rootDigest,continuation,cycle.digest,captures,sources,now);
+  const unsigned={schema:"brain-learning-review-v1",rootDigest,investigationDigest:cycle.digest,beliefId:"b1",evidenceDigest:historicalDigest(evaluation.assessment),previousDigest:rootDigest,direction:"supports",reviewedAt:now,reviewerKeyId:"reviewer"};
+  const review={...unsigned,signature:sign(null,reviewSigningMessage(unsigned),keys[2].privateKey).toString("base64url")};
+  const input={review,captures};const original=JSON.stringify(fixture);const journal=emptyLearningJournal(rootDigest);
+  const event=appendLearning(fixture,rootDigest,continuation,journal,input,sources,reviewers,now);
+  assert(event.confidenceBefore===0.4&&event.confidenceAfter===0.42,"reviewed independent evidence causes bounded directional update");
+  journal.events.push(event);
+  assert(replayLearning(journal,fixture,rootDigest,continuation,[input],sources,reviewers,now).events[0].digest===event.digest,"replay recomputes reviewed transaction");
+  const reject=(fn,message)=>{let rejected=false;try{fn()}catch{rejected=true}assert(rejected,message);};
+  reject(()=>appendLearning(fixture,rootDigest,continuation,journal,input,sources,reviewers,now),"duplicate/stale learning review rejected");
+  reject(()=>appendLearning(fixture,rootDigest,continuation,emptyLearningJournal(rootDigest),input,sources,[{...reviewers[0],revoked:undefined}],now),"missing reviewer revocation status rejected");
+  reject(()=>appendLearning(fixture,rootDigest,continuation,emptyLearningJournal(rootDigest),input,sources,[reviewers[0],{...reviewers[0],revoked:true}],now),"ambiguous reviewer authority rejected");
+  reject(()=>appendLearning(fixture,rootDigest,continuation,emptyLearningJournal(rootDigest),{review:{...review,direction:"contradicts"},captures},sources,reviewers,now),"tampered direction rejected");
+  reject(()=>appendLearning(fixture,rootDigest,continuation,emptyLearningJournal(rootDigest),{review,captures:captures.slice(0,1)},sources,reviewers,now),"insufficient independent evidence rejected");
+  reject(()=>replayLearning({...journal,events:[{...event,confidenceAfter:0.99}]},fixture,rootDigest,continuation,[input],sources,reviewers,now),"tampered derived confidence rejected");
+  const revokedSources=sources.map(s=>({...s,revoked:true})), revokedReviewers=reviewers.map(r=>({...r,revoked:true}));
+  const historicalEpoch={rootDigest,throughSequence:1,headDigest:event.digest,sources,reviewers};
+  assert(replayLearning(journal,fixture,rootDigest,continuation,[input],revokedSources,revokedReviewers,now,[historicalEpoch]).events[0].digest===event.digest,"independently pinned authority epoch verifies pre-rotation journal");
+  reject(()=>replayLearning(journal,fixture,rootDigest,continuation,[input],revokedSources,revokedReviewers,now),"unanchored revoked keys cannot verify a journal");
+  reject(()=>replayLearning(journal,fixture,rootDigest,continuation,[input],revokedSources,revokedReviewers,now,[{...historicalEpoch,headDigest:"f".repeat(64)}]),"historical key authorization requires exact independent head");
+  reject(()=>replayLearning(emptyLearningJournal(rootDigest),fixture,rootDigest,continuation,[],revokedSources,revokedReviewers,now,[historicalEpoch]),"historical anchor rejects truncated journal");
+  reject(()=>replayLearning(journal,fixture,rootDigest,continuation,[input],revokedSources,revokedReviewers,now,[historicalEpoch,historicalEpoch]),"duplicate epoch boundary rejected");
+  reject(()=>appendLearning(fixture,rootDigest,continuation,emptyLearningJournal(rootDigest),input,revokedSources,revokedReviewers,now),"historical authority cannot authorize a new append");
+  assert(JSON.stringify(fixture)===original,"original cognitive checkpoint remains unchanged during learning");
+}
+
 const integritySrc = fs.readFileSync(path.join(root, "src/lib/integrity.ts"), "utf8");
 for (const token of [
   "normalizeIdArray",
