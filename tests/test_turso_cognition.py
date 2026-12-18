@@ -290,21 +290,28 @@ def test_reconciliation_report_preserves_ambiguous_completed_cycle(tmp_path):
     reservation = inbox.acquire_execution()
     item = inbox.enqueue(source_key="fixture", content="private content", claim="claim")
     claim = inbox.claim_next(reservation)
-    # Reproduce the pre-transaction historical failure, not a supported writer.
-    # Generate the genuine cycle in memory and explicitly seed its old ledger
-    # effects without a journal in this isolated corruption fixture.
-    from brain.cycle import CognitiveStimulus
+    # Reconstruct a pre-transaction legacy crash fixture, not an authorized
+    # runtime write. The modern public append API must reject these events.
     staged = inbox.stage_cycle(reservation)
+    from brain.cycle import CognitiveStimulus
     result = CognitiveCycle(staged).process(CognitiveStimulus(
         content="report", claim="claim", source_id="fixture",
         metadata={"inbox_id": str(item), "claim_attempt": int(claim["attempts"])}))
+    store = TursoEventStore(db)
+    with pytest.raises(ValueError, match="protected core event"):
+        store.append_many(staged.events)
     for event in staged.events:
-        values = TursoEventStore._event_values(event)
-        db.execute("INSERT INTO brain_event_ids(id,occurred_at) VALUES (?,?)", (values[0], values[7]))
-        db.execute("INSERT INTO brain_events(id,event_type,aggregate_type,aggregate_id,causation_id,correlation_id,payload,occurred_at) VALUES (?,?,?,?,?,?,?,?)", values)
-        db.execute("INSERT INTO brain_event_type_counts(event_type,event_count) VALUES (?,1) ON CONFLICT(event_type) DO UPDATE SET event_count=event_count+1", (event.event_type,))
+        values = store._event_values(event)
+        db.execute("INSERT INTO brain_event_ids(id, occurred_at) VALUES (?, ?)",
+                   (values[0], values[-1]))
+        db.execute("""INSERT INTO brain_events(
+            id,event_type,aggregate_type,aggregate_id,causation_id,
+            correlation_id,payload,occurred_at) VALUES (?,?,?,?,?,?,?,?)""", values)
+        db.execute("""INSERT INTO brain_event_type_counts(event_type,event_count)
+            VALUES (?,1) ON CONFLICT(event_type) DO UPDATE SET event_count=event_count+1""",
+                   (event.event_type,))
     db.commit()
-    before = list(TursoEventStore(db).read_all())
+    before = list(store.read_all())
     report = inbox.reconciliation_report()
     row = report["items"][0]
     assert row["id"] == str(item)
