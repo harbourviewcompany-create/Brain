@@ -1110,6 +1110,49 @@
         "BRAIN_REVENUE_EXTRACTION_ENABLED requires an explicit operator opt-in in apps/worker/main.py; the live ingest loop does not extract anything until that flag and a reasoner are both configured",
         "extraction quality against real RSS/HTTP JSON feed text is unverified beyond unit tests with a fake reasoner; no evaluation against a labeled sample of real ingested items has been run"
       ]
+    },
+    {
+      "record_id": "TRACE-B16-07B3-RUNTIME-ATTESTATION",
+      "paths": [
+        "brain/runtime_attestation.py"
+      ],
+      "classification": "APPROVED",
+      "go_hold_status": "HOLD",
+      "source_ids": [
+        "SRC-CONTROL",
+        "SRC-ARCHITECTURE"
+      ],
+      "requirement_ids": [
+        "REQ-CONTROL-ENFORCEMENT",
+        "REQ-BRAIN-RUNTIME-MODULES"
+      ],
+      "owner_object": "Fenced cognitive execution owner and independently controlled verifier",
+      "schema": "brain_execution_challenges and brain_execution_progress in brain/adapters/turso_schema.py; brain-execution-attestation-v1 canonical signed receipt",
+      "runtime_service": "TursoSensoryInbox and tools/verify_runtime_progress.py",
+      "state_machine": "challenge issued -> fenced checkpoint -> signed receipt -> independent verification or rejection/expiry",
+      "fixtures": [
+        "tests/test_runtime_attestation.py",
+        "tests/test_turso_cognition.py"
+      ],
+      "tests": [
+        "python -m pytest -q tests/test_runtime_attestation.py tests/test_turso_cognition.py"
+      ],
+      "acceptance_criteria": [
+        "unique nonce and externally retained generation/sequence baseline",
+        "valid pinned-key signature and independently bounded time window",
+        "reject replay, substitution, expired challenge and stale writer",
+        "isolated separate process signs; verifier does not receive private key"
+      ],
+      "audit_events": [
+        "brain_execution_progress operational checkpoint",
+        "brain_execution_challenges signed receipt"
+      ],
+      "source_preservation": "preserved",
+      "unresolved_gaps": [
+        "remote independent key custody and process identity unverified",
+        "one challenge per execution generation; repeated in-flight verification remains outstanding",
+        "production release HOLD; no continuous liveness guarantee"
+      ]
     }
   ]
 }

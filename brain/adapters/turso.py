@@ -170,6 +170,27 @@ class TursoDatabase:
             return None
 
 
+# These event contracts require durable graph projections, receipts and/or
+# revision transitions. A generic event append has no authority to create them.
+TRANSACTIONAL_GRAPH_EVENTS = frozenset({
+    "graph.node_asserted.v1", "graph.edge_asserted.v1", "graph.edge_learned.v1",
+    "graph.edge_rewired",
+})
+TRANSACTIONAL_LEARNING_EVENTS = frozenset({
+    "prediction.created", "prediction.resolved", "prediction.expired",
+    "outcome.recorded", "learning.attribution_recorded",
+})
+TRANSACTIONAL_INGRESS_EVENTS = frozenset({"signal.enqueued"})
+TRANSACTIONAL_BOOTSTRAP_EVENTS = frozenset({"belief.seeded"})
+# These records change authoritative belief/evidence state or assert durable
+# observation/cycle execution. Their real producers already commit through
+# direct runtime operations or the owned staged cognitive transaction.
+TRANSACTIONAL_CORE_EVENTS = frozenset({
+    "belief.created", "belief.updated", "evidence.created",
+    "contradiction.detected", "observation.received", "cycle.completed",
+})
+
+
 class TursoEventStore:
     """Canonical event ledger with idempotency across hot and archived history."""
 
@@ -199,6 +220,17 @@ class TursoEventStore:
         materialized = list(events)
         if not materialized:
             return 0
+        for event in materialized:
+            if event.event_type in TRANSACTIONAL_GRAPH_EVENTS:
+                raise ValueError("protected graph event requires an authorized graph transaction")
+            if event.event_type in TRANSACTIONAL_LEARNING_EVENTS:
+                raise ValueError("protected learning event requires an authorized learning transaction")
+            if event.event_type in TRANSACTIONAL_INGRESS_EVENTS:
+                raise ValueError("protected ingress event requires an authorized queue transaction")
+            if event.event_type in TRANSACTIONAL_BOOTSTRAP_EVENTS:
+                raise ValueError("protected foundational event requires an authorized bootstrap transaction")
+            if event.event_type in TRANSACTIONAL_CORE_EVENTS:
+                raise ValueError("protected core event requires an authorized cognitive transaction")
         with self.db._lock:
             self.db.connection.execute("BEGIN")
             try:

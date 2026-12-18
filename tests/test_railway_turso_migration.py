@@ -249,3 +249,100 @@ def test_partial_legacy_indexes_require_reconciliation(tmp_path):
     with sqlite3.connect(database) as connection:
         with pytest.raises(RuntimeError, match="explicit reconciliation"):
             initialize_legacy_ledger(connection, {"brain_events", "brain_event_ids"})
+
+
+def test_signed_cognitive_checkpoint_rejects_mutation_and_preserves_snapshot(tmp_path):
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from tools.verify_cognitive_checkpoint import sign_checkpoint, verify_checkpoint
+
+    path = tmp_path / "signed.sqlite"
+    make_runtime_sqlite(path)
+    key = Ed25519PrivateKey.generate()
+    before = path.read_bytes()
+    signed = sign_checkpoint(path, key, sequence=1)
+    anchor = signed["checkpoint_sha256"]
+    assert verify_checkpoint(path, signed, key.public_key(), expected_checkpoint_sha256=anchor) == signed["manifest"]
+    assert path.read_bytes() == before
+    with sqlite3.connect(path) as conn:
+        conn.execute("UPDATE brain_events SET payload='{}'")
+    altered = path.read_bytes()
+    with pytest.raises(ValueError, match="signed snapshot content mismatch"):
+        verify_checkpoint(path, signed, key.public_key(), expected_checkpoint_sha256=anchor)
+    assert path.read_bytes() == altered
+
+
+def test_checkpoint_rejects_wrong_key_and_old_signed_state(tmp_path):
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from tools.verify_cognitive_checkpoint import sign_checkpoint, verify_checkpoint
+
+    path = tmp_path / "rollback.sqlite"
+    make_runtime_sqlite(path)
+    key = Ed25519PrivateKey.generate()
+    old = sign_checkpoint(path, key, sequence=1)
+    new = sign_checkpoint(path, key, sequence=2, previous=old["checkpoint_sha256"])
+    with pytest.raises(ValueError, match="anchor mismatch"):
+        verify_checkpoint(path, old, key.public_key(), expected_checkpoint_sha256=new["checkpoint_sha256"])
+    with pytest.raises(InvalidSignature):
+        verify_checkpoint(path, new, Ed25519PrivateKey.generate().public_key(),
+                          expected_checkpoint_sha256=new["checkpoint_sha256"])
+
+
+def test_independent_cognitive_comparison_detects_projection_change(tmp_path):
+    import shutil
+    from tools.verify_cognitive_checkpoint import compare_snapshots
+
+    first, second = tmp_path / "first.sqlite", tmp_path / "second.sqlite"
+    make_runtime_sqlite(first)
+    shutil.copyfile(first, second)
+    assert compare_snapshots(first, second)["logical_state_equal"]
+    with sqlite3.connect(second) as conn:
+        conn.execute("INSERT INTO sources(id,key,authority_score) VALUES ('x','source',.8)")
+    result = compare_snapshots(first, second)
+    assert result["canonical_replay_equal"]
+    assert not result["logical_state_equal"]
+    assert result["different_tables"] == ["sources"]
+    assert not result["behavioral_equivalence_certified"]
+
+
+def test_independent_replay_equivalence_survives_archive_compaction(tmp_path):
+    import shutil
+    from datetime import datetime, timezone
+    from brain.adapters.turso import TursoDatabase, TursoEventStore
+    from tools.verify_cognitive_checkpoint import compare_snapshots
+
+    first, second = tmp_path / "hot.sqlite", tmp_path / "archived.sqlite"
+    make_runtime_sqlite(first)
+    shutil.copyfile(first, second)
+    db = TursoDatabase(str(second))
+    try:
+        assert TursoEventStore(db).compact_before(datetime(2027, 1, 1, tzinfo=timezone.utc))["compacted"] == 1
+    finally:
+        db.close()
+    result = compare_snapshots(first, second)
+    assert result["logical_state_equal"] and result["canonical_replay_equal"]
+    assert not result["physical_snapshot_equal"]
+
+
+def test_independent_replay_rejects_wrong_permanent_timestamp(tmp_path):
+    from tools.verify_cognitive_checkpoint import snapshot_manifest
+
+    path = tmp_path / "bad-index.sqlite"
+    make_runtime_sqlite(path)
+    with sqlite3.connect(path) as conn:
+        conn.execute("UPDATE brain_event_ids SET occurred_at='2025-01-01T00:00:00+00:00'")
+    with pytest.raises(ValueError, match="timestamp or counter mismatch"):
+        snapshot_manifest(path)
+
+
+def test_checkpoint_requires_learning_schema_without_repair(tmp_path):
+    from tools.verify_cognitive_checkpoint import snapshot_manifest
+
+    path = tmp_path / "missing-learning.sqlite"
+    make_runtime_sqlite(path)
+    with sqlite3.connect(path) as conn:
+        conn.execute("DROP TABLE brain_learning_adaptation")
+    before = path.read_bytes()
+    with pytest.raises(ValueError, match="missing required cognitive tables"):
+        snapshot_manifest(path)
+    assert path.read_bytes() == before
