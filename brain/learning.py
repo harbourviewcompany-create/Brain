@@ -161,11 +161,18 @@ class LearningService:
         self.attribution_engine = attribution_engine or OutcomeAttribution()
         self.prediction_engine = prediction_engine or PredictionEngine()
 
-    def create_prediction(self, prediction: Prediction) -> Prediction:
+    def create_prediction(self, prediction: Prediction,
+                          *, reservation: tuple[str, int] | None = None) -> Prediction:
         atomic_create = getattr(self.predictions, "create_with_event", None)
         if callable(atomic_create):
-            atomic_create(prediction, self.event_store, _prediction_payload(prediction))
+            if reservation is None:
+                atomic_create(prediction, self.event_store, _prediction_payload(prediction))
+            else:
+                atomic_create(prediction, self.event_store, _prediction_payload(prediction),
+                              reservation=reservation)
             return prediction
+        if reservation is not None:
+            raise ValueError("prediction store does not support fenced creation")
         if self.predictions is not None:
             self.predictions.save(prediction)
         self.event_store.append(
@@ -181,6 +188,37 @@ class LearningService:
         prediction_id: UUID | None = None,
         source_keys: list[str] | None = None,
         evidence_id: UUID | None = None,
+    ) -> LearningResult:
+        atomic = getattr(self.predictions, "record_outcome_atomic", None)
+        options = dict(edge_ids=edge_ids, prediction_id=prediction_id,
+                       source_keys=source_keys, evidence_id=evidence_id)
+        if callable(atomic):
+            return atomic(self, outcome, **options)
+        result = self._compute_outcome(outcome, engine=self.attribution_engine, **options)
+
+        if result.resolution is not None and self.predictions is not None:
+            self.predictions.save(result.resolution.prediction)
+
+        if self.edges is not None:
+            for edge in result.updated_edges:
+                self.edges.upsert_edge(edge)
+            for pruned_id in result.pruned_edge_ids:
+                self.edges.delete_edge(pruned_id)
+
+        if self.attributions is not None:
+            self.attributions.save_attribution(result)
+
+        if self.sources is not None:
+            for key, delta in result.attribution.source_deltas.items():
+                self.sources.apply_utility_delta(key, delta)
+
+        self._emit_learning_events(outcome, result)
+        return result
+
+    def _compute_outcome(
+        self, outcome: Outcome, *, engine: OutcomeAttribution,
+        edge_ids: list[UUID] | None = None, prediction_id: UUID | None = None,
+        source_keys: list[str] | None = None, evidence_id: UUID | None = None,
     ) -> LearningResult:
         resolved_prediction: Prediction | None = None
         pid = prediction_id or outcome.prediction_id
@@ -204,32 +242,13 @@ class LearningService:
                 if edge is not None:
                     edge_objs.append(edge)
 
-        result = self.attribution_engine.attribute(
+        return engine.attribute(
             outcome,
             edges=edge_objs,
             prediction=resolved_prediction,
             source_keys=source_keys or outcome.source_keys or None,
             evidence_id=evidence_id,
         )
-
-        if result.resolution is not None and self.predictions is not None:
-            self.predictions.save(result.resolution.prediction)
-
-        if self.edges is not None:
-            for edge in result.updated_edges:
-                self.edges.upsert_edge(edge)
-            for pruned_id in result.pruned_edge_ids:
-                self.edges.delete_edge(pruned_id)
-
-        if self.attributions is not None:
-            self.attributions.save_attribution(result)
-
-        if self.sources is not None:
-            for key, delta in result.attribution.source_deltas.items():
-                self.sources.apply_utility_delta(key, delta)
-
-        self._emit_learning_events(outcome, result)
-        return result
 
     def expire_due_predictions(self, *, now=None) -> list[Prediction]:
         now = now or utcnow()
@@ -239,20 +258,26 @@ class LearningService:
         for pred in self.predictions.list_open():  # type: ignore[attr-defined]
             updated = self.prediction_engine.expire(pred, now=now)
             if updated.status is PredictionStatus.EXPIRED and pred.status is PredictionStatus.OPEN:
-                self.predictions.save(updated)
-                self.event_store.append(
-                    BrainEvent(
-                        "prediction.expired",
-                        "prediction",
-                        updated.id,
-                        _prediction_payload(updated),
+                atomic_expire = getattr(self.predictions, "expire_with_event", None)
+                if callable(atomic_expire):
+                    if atomic_expire(pred, updated, self.event_store, _prediction_payload(updated)):
+                        expired.append(updated)
+                else:
+                    self.predictions.save(updated)
+                    self.event_store.append(
+                        BrainEvent(
+                            "prediction.expired",
+                            "prediction",
+                            updated.id,
+                            _prediction_payload(updated),
+                        )
                     )
-                )
-                expired.append(updated)
+                    expired.append(updated)
         return expired
 
-    def _emit_learning_events(self, outcome: Outcome, result: LearningResult) -> None:
-        self.event_store.append(
+    def _emit_learning_events(self, outcome: Outcome, result: LearningResult, *, append=None) -> None:
+        append = append or self.event_store.append
+        append(
             BrainEvent(
                 "outcome.recorded",
                 "outcome",
@@ -273,7 +298,7 @@ class LearningService:
 
         if result.resolution is not None:
             pred = result.resolution.prediction
-            self.event_store.append(
+            append(
                 BrainEvent(
                     "prediction.resolved",
                     "prediction",
@@ -289,7 +314,7 @@ class LearningService:
             )
 
         for event in result.rewire_events:
-            self.event_store.append(
+            append(
                 BrainEvent(
                     "graph.edge_rewired",
                     "edge",
@@ -306,7 +331,7 @@ class LearningService:
             )
 
         attr = result.attribution
-        self.event_store.append(
+        append(
             BrainEvent(
                 "learning.attribution_recorded",
                 "attribution",

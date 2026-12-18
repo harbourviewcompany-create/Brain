@@ -8,7 +8,7 @@ from dataclasses import asdict
 from math import isfinite
 from datetime import timedelta
 from typing import Any
-from uuid import UUID, uuid4
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
@@ -266,7 +266,7 @@ app.add_middleware(
 _API_KEY_ENV_VAR = "BRAIN_API_KEY"
 log = get_logger("api")
 
-_PUBLIC_PATHS = frozenset({"/health", "/ready"})
+_PUBLIC_PATHS = frozenset({"/health", "/ready", "/cognitive-activity"})
 
 
 #: Routes answered from the cached projection rather than from PostgreSQL
@@ -411,9 +411,14 @@ class UpsertEdgeRequest(BaseModel):
     weight: float = Field(default=0.5, ge=0, le=1)
     confidence: float = Field(default=0.5, ge=0, le=1)
     edge_id: str | None = None
+    operation_id: UUID | None = None
+    expected_revision: str | None = None
+    evidence_ids: list[UUID] = Field(default_factory=list)
+    reason: str = Field(default="Operator graph assertion", min_length=1, max_length=1000)
 
 
 class RecordOutcomeRequest(BaseModel):
+    outcome_id: UUID | None = None
     action_id: str
     value_created: float
     operator_time_cost: float = 0.0
@@ -758,6 +763,27 @@ def enqueue_signal(body: PerceiveRequest):
     }
 
 
+@app.post("/signals/keyed")
+def enqueue_keyed_signal(body: PerceiveRequest):
+    """Versioned-by-path, fail closed on runtimes without keyed acceptance."""
+    if body.idempotency_key is None:
+        raise HTTPException(status_code=422, detail="signal_idempotency_key_required")
+    response = enqueue_signal(body)
+    return {"id": response["id"], "status": response["status"],
+            "idempotency_key": str(body.idempotency_key), "contract": "durable-signal-v1"}
+
+
+@app.get("/signals/keyed/{key}")
+def get_keyed_signal(key: UUID):
+    lookup = getattr(heartbeat.inbox, "keyed_receipt", None)
+    if not callable(lookup):
+        raise HTTPException(status_code=503, detail="durable_signal_idempotency_unavailable")
+    receipt = lookup(key)
+    if receipt is None:
+        raise HTTPException(status_code=404, detail="keyed_signal_not_found")
+    return {**receipt, "idempotency_key": str(key), "contract": "durable-signal-v1"}
+
+
 @app.post("/tick")
 def run_heartbeat_tick(body: TickRequest | None = None):
     max_items = body.max_items if body is not None else 1
@@ -825,7 +851,10 @@ def list_predictions():
 
 @app.post("/beliefs")
 def create_belief(body: CreateBeliefRequest):
-    belief = runtime.create_belief(body.statement, body.confidence)
+    try:
+        belief = runtime.create_belief(body.statement, body.confidence)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     return {
         "id": str(belief.id),
         "statement": belief.statement,
@@ -836,11 +865,15 @@ def create_belief(body: CreateBeliefRequest):
 
 @app.post("/learn")
 def learn(body: LearnRequest):
+    _refresh_reads()
     belief = runtime.store.beliefs.get(UUID(body.belief_id))
     if belief is None:
         raise HTTPException(status_code=404, detail="belief_not_found")
     evidence = Evidence(claim=body.claim, source_id=body.source_id, reliability=body.reliability)
-    updated = runtime.learn(belief, evidence, body.supports)
+    try:
+        updated = runtime.learn(belief, evidence, body.supports)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     return {
         "id": str(updated.id),
         "statement": updated.statement,
@@ -850,9 +883,27 @@ def learn(body: LearnRequest):
     }
 
 
+@app.get("/graph/edges/{edge_id}/revision")
+def graph_edge_revision(edge_id: UUID):
+    reader = getattr(runtime.store, "graph_edge_revision", None)
+    if not callable(reader):
+        raise HTTPException(status_code=409, detail="canonical_graph_revision_unsupported")
+    try:
+        result = reader(edge_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if result is None:
+        raise HTTPException(status_code=404, detail="edge_not_found")
+    return result
+
+
 @app.post("/edges")
 def upsert_edge(body: UpsertEdgeRequest):
-    edge_id = UUID(body.edge_id) if body.edge_id else uuid4()
+    atomic = getattr(runtime.store, "assert_graph_edge", None)
+    operation_id = body.operation_id or uuid4()
+    edge_id = UUID(body.edge_id) if body.edge_id else (
+        uuid5(NAMESPACE_URL, f"brain:graph:edge:v1:{operation_id}") if body.operation_id else uuid4()
+    )
     edge = Edge(
         source=UUID(body.source_node_id),
         target=UUID(body.target_node_id),
@@ -860,7 +911,21 @@ def upsert_edge(body: UpsertEdgeRequest):
         weight=body.weight,
         confidence=body.confidence,
         id=edge_id,
+        evidence_ids=set(body.evidence_ids),
     )
+    if callable(atomic):
+        if getattr(learning.edges, "db", None) is not runtime.store.db:
+            raise HTTPException(status_code=409, detail="mixed_graph_persistence_topology")
+        try:
+            result = atomic(edge, operation_id=operation_id, expected_revision=body.expected_revision,
+                            reason=body.reason)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return {**result["current"], "operation_id": result["operation_id"],
+                "revision": result["revision"], "revision_number": result.get("revision_number", 0),
+                "knowledge_status": result["knowledge_status"]}
+    if body.operation_id is not None or body.expected_revision is not None or body.evidence_ids:
+        raise HTTPException(status_code=409, detail="canonical_graph_mutation_unsupported")
     runtime.store.upsert_node(Node("entity", str(edge.source), id=edge.source))
     runtime.store.upsert_node(Node("entity", str(edge.target), id=edge.target))
     if learning.edges is not None:
@@ -906,7 +971,10 @@ def get_prediction(prediction_id: str):
 
 @app.post("/outcomes")
 def record_outcome(body: RecordOutcomeRequest):
+    if body.outcome_id is not None and not callable(getattr(learning.predictions, "record_outcome_atomic", None)):
+        raise HTTPException(status_code=409, detail="durable_outcome_identity_unsupported")
     outcome = Outcome(
+        id=body.outcome_id or uuid4(),
         action_id=UUID(body.action_id),
         value_created=body.value_created,
         operator_time_cost=body.operator_time_cost,
