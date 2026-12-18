@@ -393,7 +393,9 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
   const plannerUrl=await compile("src/lib/investigation-planner.ts",{"./historical-memory":hist,"./propositional-reasoning":reasoningUrl});
   const modelUrl=await compile("src/lib/executive-model.ts",{"./historical-memory":hist,"./executive-command":commandUrl,"./cognitive-workspace":workspaceUrl,"./investigation-planner":plannerUrl});
   const m=await import(modelUrl);
-  const {executiveLedger}=await import(await compile("src/lib/executive-ledger.ts",{"./historical-memory":hist,"./executive-model":modelUrl,"./executive-command":commandUrl,"./investigation-planner":plannerUrl}));
+  const recoveryUrl=await compile("src/lib/cognitive-recovery.ts");
+  const {executiveFailure,executiveStage}=await import(recoveryUrl);
+  const {executiveLedger}=await import(await compile("src/lib/executive-ledger.ts",{"./historical-memory":hist,"./executive-model":modelUrl,"./executive-command":commandUrl,"./cognitive-recovery":recoveryUrl,"./investigation-planner":plannerUrl}));
   const objects=new Map();let etag=0, loseAck=false;
   const storage={read:async p=>objects.has(p)?structuredClone(objects.get(p)):null,
     create:async(p,value)=>{if(objects.has(p))throw Error("exists");objects.set(p,{value:structuredClone(value),etag:String(++etag)});},
@@ -407,6 +409,33 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
     return {source,observedAt:now,raw:missing?null:raw,failure:missing?"unavailable":null};
   });
   const clock=()=>now;
+  // Inject failures into the production CAS implementation, never a live store.
+  async function failureAt(operation,stage,publication){
+    let failure=null;
+    try{await operation();}catch(error){failure=executiveFailure(error);}
+    assert(failure?.stage===stage&&failure?.publication===publication&&failure?.automatic_retry===false,"safe executive stage: "+stage);
+    assert(!JSON.stringify(failure).includes("private-provider-secret"),"provider diagnostics never disclose raw exception");
+  }
+  const broken=()=>{throw Error("private-provider-secret");};
+  const isolatedPrefix="fixture/failure-stages";
+  const isolated=executiveLedger(storage,digest,isolatedPrefix);
+  const isolatedHead=isolatedPrefix+"/head.json";
+  await failureAt(()=>executiveStage("checkpoint",broken),"checkpoint","not_started");
+  await failureAt(()=>executiveLedger({...storage,read:broken},digest,isolatedPrefix).run("operator",observe,clock),"executive_read","not_started");
+  await failureAt(()=>isolated.run("operator",observe,clock,undefined,broken),"command_scan","not_started");
+  await failureAt(()=>isolated.run("operator",observe,clock,undefined,undefined,broken),"memory_context","not_started");
+  await failureAt(()=>isolated.run("operator",broken,clock),"evidence_acquisition","not_started");
+  await failureAt(()=>executiveLedger({...storage,create:broken},digest,isolatedPrefix).run("operator",observe,clock),"immutable_event","not_started");
+  assert(!objects.has(isolatedHead),"pre-publication failure cannot advance the head");
+  await failureAt(()=>executiveLedger({...storage,publish:broken},digest,isolatedPrefix).run("operator",observe,clock),"head_publication","unconfirmed");
+  assert(!objects.has(isolatedHead),"failed publication does not promote orphan event");
+  let published=false;
+  const unconfirmed=executiveLedger({...storage,publish:async(...args)=>{await storage.publish(...args);published=true;},
+    read:async p=>{if(published&&p===isolatedHead)broken();return storage.read(p);}},digest,isolatedPrefix);
+  await failureAt(()=>unconfirmed.run("operator",observe,clock),"commit_readback","unconfirmed");
+  assert((await isolated.read()).state.sequence===1,"independent reader recovers committed event after lost readback");
+  assert((await isolated.run("operator",observe,clock)).status==="already_attempted","uncertain readback does not authorize duplicated attempt");
+  assert(executiveFailure(Error("private-provider-secret")).publication==="unconfirmed","unclassified exception conservatively ambiguous");
   const a=await ledger.run("scheduled",observe,clock);
   assert(a.latest.decision==="match"&&a.state.completed===1,"external source comparison commits supported knowledge");
   assert((await ledger.run("scheduled",observe,clock)).status==="already_attempted","same scheduled day idempotent");
@@ -589,6 +618,9 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
   const first=await planned.run("operator",observe,clock,undefined,undefined,prepareDense,1,request,1);
   assert(first.state.investigationPlan.status==="active"&&first.state.investigationPlan.results.a.evidenceIds.length===2,"first task evidence persisted");
   now="2027-04-01T01:00:00.000Z";
+  await failureAt(()=>planned.run("operator",observe,clock,undefined,undefined,prepareDense,1,request,1),"command_scan","not_started");
+  await failureAt(()=>planned.run("operator",observe,clock,"deployment_alignment",undefined,prepareDense,1,undefined,1),"command_scan","not_started");
+  assert((await planned.read()).state.sequence===first.state.sequence,"rejected plan requests do not advance the verified head");
   const second=await planned.run("operator",observe,clock,undefined,undefined,prepareDense,1,undefined,1);
   assert(second.state.investigationPlan.status==="resolved"&&second.state.investigationPlan.conclusion.verdict==="contradicted","dependent task and composite proof resolved");
   assert((await executiveLedger(storage,digest,"fixture/planner").read()).state.investigationPlan.id===first.state.investigationPlan.id,"plan survives restart");
@@ -656,6 +688,19 @@ assert(!hookSrc.includes(" as any"), "hook must not use as any");
   assert(commandExecutionMessage("c",{status:"committed",latest:{commandBatch:[{id:"c"}],decision:"match",learningResult:{kind:"confirmed_unchanged"}}}).includes("no new revision"),"corroboration never reported as a new revision");
 }
 
+{
+  const compiledExperience=ts.transpileModule(fs.readFileSync(path.join(root,"src/lib/task-experience.ts"),"utf8"),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
+  const {preferredStrategy,summarizeExperience}=await import("data:text/javascript;base64,"+Buffer.from(compiledExperience).toString("base64"));
+  const rows=Array.from({length:10},(_,i)=>({taskId:"task-"+i,skill:"audit",strategy:i<5?"a":"b",benchmark:"v1",score:i<5?0.9:0.2,evidenceIds:["e-"+i],reviewer:"review",executor:"exec"}));
+  assert(preferredStrategy(rows,"audit","v1")==="a","experience prefers supported better strategy");
+  assert(preferredStrategy(rows.slice(0,4),"audit","v1")===null,"sparse evidence cannot promote");
+  assert(preferredStrategy(rows,"audit","v2")===null,"benchmark isolation");
+  assert(preferredStrategy(rows,"other","v1")===null,"skill isolation");
+  for(const bad of [[...rows,rows[0]],[{...rows[0],reviewer:"exec"}],[{...rows[0],score:NaN}],[{...rows[0],evidenceIds:[]}]]) {
+    let rejected=false;try{summarizeExperience(bad,"audit","v1")}catch{rejected=true}
+    assert(rejected,"invalid experience rejected");
+  }
+}
 if (failures.length) {
   console.error("integrity regressions failed:");
   for (const failure of failures) console.error(" -", failure);

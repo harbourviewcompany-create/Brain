@@ -1,5 +1,6 @@
 /** Generic CAS ledger, independently exercisable with an isolated storage adapter. */
 import { historicalDigest } from "./historical-memory";
+import { executiveStage } from "./cognitive-recovery";
 import {createPlan,nextCheck,type PlanRequest} from "./investigation-planner";
 import type { HistoryWindow } from "./unified-memory";
 import { planCommandBatch, type CommandReference } from "./executive-command";
@@ -34,34 +35,47 @@ export function executiveLedger(storage:ExecutiveStorage,rootDigest:string,prefi
     return {state:latest.after,latest,etag:h.etag};
   }
   async function run(trigger:Trigger,acquire:(objective:Objective)=>Promise<Observation[]>,clock:()=>string,requested?:Objective,loadCommands?:(after:number)=>Promise<CommandReference[]>,prepareMemory?:(history:HistoryWindow,state:ExecutiveState)=>Promise<MemoryContext>,workspaceProtocol?:1,planRequest?:PlanRequest,planProtocol?:1) {
-    const current=await read();
+    const current=await executiveStage("executive_read",read);
     const startedAt=clock();
     if(!canRun(current.state,trigger,startedAt))return {status:"already_attempted" as const,...current};
-    if(planRequest&&current.state.investigationPlan?.status==="active")throw Error("plan_already_active");
-    const task=nextCheck(planRequest?createPlan(planRequest):current.state.investigationPlan);
-    if(task&&requested&&requested!==task.objective)throw Error("plan_task_mismatch");
-    const batch=!task&&!requested&&loadCommands?await loadCommands(current.state.commandCursor??0):[];
-    const plan=planCommandBatch(current.state.commandCursor??0,batch);
-    const memory=prepareMemory?validateMemoryContext(await prepareMemory(await historyFrom(current,8),current.state),current.state,current.latest?.digest??null):undefined;
-    const objective=task?.objective??requested??plan.objective??(memory?selectMemoryInvestigation(current.state,memory):selectInvestigation(current.state));
-    const observations=await acquire(objective);
-    const candidate=buildExecutiveEvent(current.state,current.latest?.digest??null,trigger,objective,startedAt,clock(),observations,batch.length?batch:undefined,memory,workspaceProtocol,planRequest,planProtocol);
+    const {batch,plan,task}=await executiveStage("command_scan",async()=>{
+      if(planRequest&&current.state.investigationPlan?.status==="active")throw Error("plan_already_active");
+      const task=nextCheck(planRequest?createPlan(planRequest):current.state.investigationPlan);
+      if(task&&requested&&requested!==task.objective)throw Error("plan_task_mismatch");
+      const batch=!task&&!requested&&loadCommands?await loadCommands(current.state.commandCursor??0):[];
+      return {batch,plan:planCommandBatch(current.state.commandCursor??0,batch),task};
+    });
+    const {memory,objective}=await executiveStage("memory_context",async()=>{
+      const memory=prepareMemory?validateMemoryContext(await prepareMemory(await historyFrom(current,8),current.state),current.state,current.latest?.digest??null):undefined;
+      return {memory,objective:task?.objective??requested??plan.objective??(memory?selectMemoryInvestigation(current.state,memory):selectInvestigation(current.state))};
+    });
+    const observations=await executiveStage("evidence_acquisition",()=>acquire(objective));
+    const candidate=await executiveStage("event_construction",()=>buildExecutiveEvent(current.state,current.latest?.digest??null,trigger,objective,startedAt,clock(),observations,batch.length?batch:undefined,memory,workspaceProtocol,planRequest,planProtocol));
     // Immutable event first, conditional pointer second. An unreferenced event
     // is an orphan, not a committed cognitive update.
-    try{await storage.create(path(candidate.digest),candidate);}catch{/* reconcile exact bytes */}
-    const verified=await event(candidate.digest);
-    verifyExecutiveLink(verified,current.latest);
-    try{await storage.publish(headPath,{rootDigest,digest:verified.digest,sequence:verified.after.sequence},current.etag);}
-    catch {
+    const verified=await executiveStage("immutable_event",async()=>{
+      try{await storage.create(path(candidate.digest),candidate);}catch{/* reconcile exact bytes */}
+      const saved=await event(candidate.digest);
+      verifyExecutiveLink(saved,current.latest);
+      return saved;
+    });
+    const reconciled=await executiveStage("head_publication",async()=>{
+      try{await storage.publish(headPath,{rootDigest,digest:verified.digest,sequence:verified.after.sequence},current.etag);}
+      catch {
+        const actual=await read();
+        if(actual.latest?.digest===candidate.digest)return {status:"committed_reconciled" as const,...actual};
+        if(actual.latest?.previousDigest===candidate.digest)return {status:"committed_reconciled" as const,...actual};
+        if(!canRun(actual.state,trigger,startedAt))return {status:"concurrent_attempt_committed" as const,...actual};
+        throw Error("executive_commit_unconfirmed_retry");
+      }
+      return null;
+    });
+    if(reconciled)return reconciled;
+    return executiveStage("commit_readback",async()=>{
       const actual=await read();
-      if(actual.latest?.digest===candidate.digest)return {status:"committed_reconciled" as const,...actual};
-      if(actual.latest?.previousDigest===candidate.digest)return {status:"committed_reconciled" as const,...actual};
-      if(!canRun(actual.state,trigger,startedAt))return {status:"concurrent_attempt_committed" as const,...actual};
-      throw Error("executive_commit_unconfirmed_retry");
-    }
-    const actual=await read();
-    if(actual.latest?.digest!==candidate.digest&&actual.latest?.previousDigest!==candidate.digest)throw Error("executive_readback_unconfirmed");
-    return {status:"committed" as const,...actual};
+      if(actual.latest?.digest!==candidate.digest&&actual.latest?.previousDigest!==candidate.digest)throw Error("executive_readback_unconfirmed");
+      return {status:"committed" as const,...actual};
+    });
   }
   /**
    * Verify ancestry from the current head to genesis or an independently

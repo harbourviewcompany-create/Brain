@@ -1,6 +1,6 @@
 import { operatorCookieFromHeader, operatorSessionConfig, verifySession } from "@/lib/operator-session";
 import { continuationEnabled, rootContext, readOperatorCommands } from "@/lib/continuation-store";
-import { continuationBlockers } from "@/lib/cognitive-recovery";
+import { continuationBlockers, executiveFailure } from "@/lib/cognitive-recovery";
 import { auditExecutive, auditLatestExecutiveMemory, executeExecutive, readExecutive, readUnifiedMemory } from "@/lib/executive-store";
 import { queryUnifiedMemory } from "@/lib/unified-memory";
 import { isObjective } from "@/lib/executive-model";
@@ -86,12 +86,12 @@ export async function POST(request:Request) {
   if(new URL(request.url).searchParams.get("plan")==="1"){
     let plan:PlanRequest;
     try{const body=await request.text();if(Buffer.byteLength(body)>8192)throw Error("size");const input=JSON.parse(body);plan=typeof input?.goal==="string"&&input.checks===undefined&&input.query===undefined?compileObjective(input.goal):createPlan(input).request;}catch{return Response.json({detail:"invalid_or_unsupported_plan"},{status:400,headers});}
-    try{const result=await executeExecutive("operator",undefined,plan);return Response.json(result,{status:result.status==="already_attempted"?429:200,headers});}catch{return Response.json({detail:"plan_commit_unconfirmed"},{status:503,headers});}
+    try{const result=await executeExecutive("operator",undefined,plan);return Response.json(result,{status:result.status==="already_attempted"?429:200,headers});}catch(error){return Response.json({detail:"plan_commit_unconfirmed",...executiveFailure(error)},{status:503,headers});}
   }
   let objective:unknown;
   let nextCycle=false;
   try{const body=await request.text();if(Buffer.byteLength(body)>512)throw Error("size");const value=JSON.parse(body);objective=value.objective;nextCycle=value.next_cycle===true;}catch{return Response.json({detail:"invalid_investigation"},{status:400,headers});}
   if(nextCycle?objective!==undefined:!isObjective(objective))return Response.json({detail:"unsupported_investigation"},{status:400,headers});
   try{return Response.json(await executeExecutive("operator",isObjective(objective)?objective:undefined),{headers});}
-  catch{return Response.json({detail:"executive_commit_unconfirmed_retry"},{status:503,headers});}
+  catch(error){return Response.json({detail:"executive_commit_unconfirmed_retry",...executiveFailure(error)},{status:503,headers});}
 }

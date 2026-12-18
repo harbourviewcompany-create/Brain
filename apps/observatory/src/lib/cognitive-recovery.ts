@@ -28,3 +28,21 @@ export function commandExecutionMessage(receiptId:string,result:unknown):string{
   if(decision==="match"||decision==="difference")return "Investigation executed; evidence-linked knowledge revision verified.";
   return "Command recorded durably; executive completion unconfirmed.";
 }
+
+/** A stage identifies where execution stopped, not why an external service failed.
+ * No provider exception, URL, path, payload or secret crosses the API boundary.
+ * An immutable event without a published head is not a committed attempt. */
+export type ExecutiveStage="checkpoint"|"executive_read"|"command_scan"|"memory_context"|"evidence_acquisition"|"event_construction"|"immutable_event"|"head_publication"|"commit_readback";
+class ExecutiveStageError extends Error {
+  constructor(readonly stage:ExecutiveStage){super("executive_stage_failed");this.name="ExecutiveStageError";}
+}
+export async function executiveStage<T>(stage:ExecutiveStage,operation:()=>T|Promise<T>):Promise<T>{
+  try{return await operation();}
+  catch(error){if(error instanceof ExecutiveStageError)throw error;throw new ExecutiveStageError(stage);}
+}
+export function executiveFailure(error:unknown){
+  const stage=error instanceof ExecutiveStageError?error.stage:"unknown";
+  // A transport failure or a failed readback cannot prove that a write did not commit.
+  const publication=stage==="head_publication"||stage==="commit_readback"||stage==="unknown"?"unconfirmed":"not_started";
+  return {stage,publication,automatic_retry:false as const};
+}
