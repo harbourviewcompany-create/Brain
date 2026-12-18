@@ -63,3 +63,94 @@ assert.equal(selectAtlasAuthority(upstreamEnv,"events").mode,"blocked");
 assert.equal(selectAtlasAuthority({...upstreamEnv,ATLAS_READ_ONLY_API_KEY:"write-test"},"beliefs").mode,"blocked");
 assert.equal(selectAtlasAuthority({...upstreamEnv,ATLAS_READ_ONLY_UPSTREAM:"https://other.example"},"beliefs").mode,"blocked");
 console.log("Atlas archive identity, digest, source selection and no-fallback regressions: PASS");
+
+const { compareObservationWindows, chronologicalRows } = await import(moduleURL(outputText));
+for (const bad of [
+  { ...row, confidence: "0.5" },
+  { ...row, statement: 5 },
+  { ...row, state: false },
+  { ...row, version: -1 },
+  { ...row, created_at: "2026-12-15" },
+]) assert.throws(() => projectObservation("beliefs", { items: [bad] }, now));
+for (const bad of [
+  { ...received, records: [{ id: row.id, fields: { statement: row.statement, confidence: "0.5", state: row.state } }] },
+  { ...received, records: [{ id: row.id, fields: { statement: row.statement, confidence: 2, state: row.state } }] },
+  { ...received, totalInResponse: 0 },
+  { ...received, truncated: true },
+  { ...received, records: [] },
+]) assert.throws(() => validateObservation("beliefs", bad));
+const later = "2026-12-15T20:00:15.000Z";
+const previous = projectObservation("beliefs", { items: [row,{...row,id:"disappears"},{...row,id:"unchanged"}] }, now);
+const next = projectObservation("beliefs", { items: [{...row,confidence:0.6},{...row,id:"newly-visible"},{...row,id:"unchanged"}] }, later);
+assert.deepEqual(compareObservationWindows(previous,next),{status:"compared",newlySeen:1,changed:1,noLongerVisible:1,unchanged:1});
+assert.equal(compareObservationWindows(null,next).status,"initial");
+assert.equal(compareObservationWindows(next,previous).status,"incompatible");
+assert.equal(compareObservationWindows(previous,{...next,origin:"historical-snapshot",snapshotSha256:anchor.sha256}).status,"incompatible");
+assert.equal(compareObservationWindows(archive,{...archive,snapshotSha256:"a".repeat(64)}).status,"incompatible");
+const events = projectObservation("events",{items:[{id:"early",event_type:"cycle.completed",occurred_at:now},{id:"late",event_type:"cycle.completed",occurred_at:later},{id:"a",event_type:"cycle.completed",occurred_at:later}]},later);
+assert.deepEqual(chronologicalRows(events).map(x=>x.id),["a","late","early"]);
+assert.deepEqual(events.records.map(x=>x.id),["early","late","a"]);
+assert.throws(()=>projectObservation("events",{items:[{id:"unknown-time",event_type:"cycle.completed"}]},now));
+assert.throws(()=>validateObservation("events",{...events,records:[{id:"unknown-time",fields:{event_type:"cycle.completed"}},...events.records.slice(1)]}));
+console.log("Atlas semantic symmetry, observed-window comparison and event ordering: PASS");
+
+const flightCode=compile(fs.readFileSync(new URL("../src/lib/atlas-flight-recorder.ts",import.meta.url),"utf8"));
+const {emptyFlightRecorder,recordFlightWindow,interruptFlightRecorder,observedCorrelation,MAX_RECORDED_EVENTS,MAX_RECORDER_RECEIPTS,MAX_RECORDER_BYTES}=await import(moduleURL(flightCode));
+const instant=n=>new Date(Date.parse(now)+n*1000).toISOString();
+const ev=(id,n,correlation_id="correlation-fixture")=>({id,event_type:"cycle.completed",occurred_at:instant(n),correlation_id,aggregate_type:"cycle",aggregate_id:"test-cycle"});
+const window=(items,n)=>validateObservation("events",projectObservation("events",{items},instant(n)));
+const first=window([ev("a",1),ev("b",2)],10);
+let recorder=recordFlightWindow(emptyFlightRecorder(),first);
+assert.equal(recorder.continuity,"initial");
+assert.equal(recorder.events.length,2);
+assert.deepEqual(observedCorrelation(recorder,"a").map(x=>x.row.id),["b","a"]);
+const second=window([ev("b",2),ev("c",3)],11);
+const secondState=recordFlightWindow(recorder,second);
+assert.equal(secondState.continuity,"overlap");
+assert.equal(secondState.events.length,3);
+assert.equal(secondState.receipts.at(-1).overlap,1);
+assert.equal(secondState.events.find(x=>x.row.id==="b").firstReceipt,instant(10));
+assert.equal(secondState.events.find(x=>x.row.id==="b").lastReceipt,instant(11));
+assert.equal(recorder.events.length,2,"immutable prior state");
+const corrupted=recordFlightWindow(secondState,window([{...ev("b",2),event_type:"belief.created"}],12));
+assert.equal(corrupted.continuity,"conflict");
+assert.equal(corrupted.conflicts,1);
+assert.equal(corrupted.events,secondState.events);
+assert.equal(corrupted.lastReceipt,secondState.lastReceipt);
+const interrupted=interruptFlightRecorder(secondState);
+assert.equal(interrupted.continuity,"interrupted");
+assert.deepEqual(interrupted.previousIds,[]);
+const resumed=recordFlightWindow(interrupted,window([ev("c",3),ev("d",4)],13));
+assert.equal(resumed.continuity,"unproven-gap");
+assert.equal(resumed.segment,1);
+assert.deepEqual(observedCorrelation(resumed,"d").map(x=>x.row.id),["d"]);
+const empty=recordFlightWindow(resumed,window([],14));
+assert.equal(empty.continuity,"empty-window");
+assert.equal(empty.events.length,4);
+const archived={...window([ev("archived",1)],15),origin:"historical-snapshot",snapshotSha256:anchor.sha256};
+const switched=recordFlightWindow(empty,archived);
+assert.equal(switched.continuity,"context-reset");
+assert.deepEqual(switched.events.map(x=>x.row.id),["archived"]);
+const backward=recordFlightWindow(switched,window([ev("old",1)],12));
+assert.equal(backward.continuity,"conflict");
+assert.equal(backward.context,switched.context);
+assert.equal(backward.events,switched.events);
+assert.equal(recordFlightWindow(switched,received),switched);
+let bounded=emptyFlightRecorder();
+for(let i=0;i<40;i++) {
+  const batch=Array.from({length:10},(_,j)=>ev("event-"+(i*10+j),i*10+j));
+  bounded=recordFlightWindow(bounded,window(batch,1000+i));
+}
+assert.equal(bounded.events.length,MAX_RECORDED_EVENTS);
+assert.equal(bounded.receipts.length,MAX_RECORDER_RECEIPTS);
+assert.equal(bounded.discarded,400-MAX_RECORDED_EVENTS);
+assert.equal(bounded.events[0].row.id,"event-399");
+let byteBounded=emptyFlightRecorder();
+for(let i=0;i<6;i++){
+  const batch=Array.from({length:50},(_,j)=>({...ev("wide-"+(i*50+j),i*50+j),aggregate_id:"é".repeat(4000),aggregate_type:"x".repeat(4000)}));
+  byteBounded=recordFlightWindow(byteBounded,window(batch,2000+i));
+}
+assert(Buffer.byteLength(JSON.stringify(byteBounded.events),"utf8")<=MAX_RECORDER_BYTES);
+assert(byteBounded.events.length<MAX_RECORDED_EVENTS);
+assert(byteBounded.discarded>0);
+console.log("Atlas flight recorder: continuity, identity conflicts, authority isolation, receipt ordering, immutable state and bounded retention PASS");
