@@ -33,6 +33,11 @@ class ContinuousCognitionRunner:
     _idle_cycles: int = 0
     execution_reservation: tuple[str, int] | None = None
 
+    def _progress(self, phase: str, *, inbox_id=None, cycle_id=None) -> None:
+        report = getattr(self.inbox, "report_progress", None)
+        if self.execution_reservation is not None and callable(report):
+            report(self.execution_reservation, phase, inbox_id=inbox_id, cycle_id=cycle_id)
+
     def run_once(self) -> bool:
         acquire = getattr(self.inbox, "acquire_execution", None)
         if self.execution_reservation is None and callable(acquire):
@@ -41,9 +46,11 @@ class ContinuousCognitionRunner:
                 return False
             self.execution_reservation = reservation
             try:
+                self._progress("rehydrating")
                 self.cycle._belief_cache.clear()
                 self.cycle.hydrate_beliefs(from_checkpoint=False)
                 result = self._run_once_owned()
+                self._progress("tick_finished")
                 self.inbox.release_execution(reservation)
                 self.drain_deferred_learning()
                 return result
@@ -72,6 +79,7 @@ class ContinuousCognitionRunner:
         return self.inbox.claim_next()
 
     def _run_once_owned(self) -> bool:
+        self._progress("checking_queue")
         item = self._claim_next()
         if item is None:
             if not self.enable_endogenous:
@@ -83,6 +91,7 @@ class ContinuousCognitionRunner:
         durable_completion = getattr(self.inbox, "complete_cycle", None)
         prediction_committed = False
         try:
+            self._progress("claim_processing", inbox_id=item["id"])
             payload = dict(item.get("payload") or {})
             metadata = dict(payload.get("metadata") or {})
             if callable(durable_completion):
@@ -114,21 +123,28 @@ class ContinuousCognitionRunner:
                 if (self.cycle.learning is not None or self.cycle.checkpoint_store is not None
                         or callable(getattr(self.cycle.event_store, "save", None))):
                     raise RuntimeError("unsupported staged cycle persistence configuration")
+                self._progress("staging", inbox_id=item["id"])
                 staged = stage(self.execution_reservation)
+                if hasattr(staged, "progress"):
+                    staged.progress = lambda event: self._progress(
+                        event.event_type, inbox_id=item["id"], cycle_id=event.correlation_id)
                 original = self.cycle.event_store
                 self.cycle.event_store = staged
                 try:
                     self.cycle._belief_cache.clear()
                     self.cycle.hydrate_beliefs(from_checkpoint=False)
+                    self._progress("computing", inbox_id=item["id"])
                     result = self.cycle.process(stimulus)
                 finally:
                     self.cycle.event_store = original
+                self._progress("committing", inbox_id=item["id"], cycle_id=result.cycle_id)
                 if self.auto_predict and self.learning is not None:
                     self.inbox.commit_staged_cycle(self.execution_reservation, item, result, staged,
                                                    prediction_service=self.learning)
                     prediction_committed = True
                 else:
                     self.inbox.commit_staged_cycle(self.execution_reservation, item, result, staged)
+                self._progress("committed", inbox_id=item["id"], cycle_id=result.cycle_id)
             else:
                 result = self.cycle.process(stimulus)
                 if callable(durable_completion):
@@ -138,6 +154,7 @@ class ContinuousCognitionRunner:
             else:
                 self.cycle_runs.save(item["id"], result)
                 self.inbox.complete(item["id"])
+            self._progress("post_cycle", inbox_id=item["id"], cycle_id=result.cycle_id)
             self._after_cycle(
                 result,
                 claim=item["claim"],
@@ -166,6 +183,7 @@ class ContinuousCognitionRunner:
             return True
 
     def _run_endogenous(self) -> bool:
+        self._progress("endogenous")
         self._idle_cycles += 1
         beliefs = list(getattr(self.cycle, "_belief_cache", {}).values())
         status = self.status_provider() if self.status_provider else {}

@@ -154,6 +154,8 @@ A module is BUILD-READY only when all required fields are present and evidence-b
 | tools/validate_agent_control.py | partial | partial | partial | missing | partial | partial | missing | HOLD |
 | tools/validate_mod_008_015_conformance.py | partial | partial | partial | missing | partial | partial | partial | HOLD |
 
+| brain/runtime_attestation.py | partial | present | partial | partial | present | partial | partial | HOLD |
+
 ## Developmental traceability note
 
 The `brain/developmental/*` rows are included because those code paths exist and must be represented by the readiness validator. Their `partial` values and `HOLD` status are deliberate. They are traced to `docs/spec/BRAIN_DEVELOPMENTAL_INTELLIGENCE_ARCHITECTURE.md` through `docs/control/source-requirement-registry.json`; this traceability repair does **not** assert that the developmental modules are fully conformant or BUILD-READY.
