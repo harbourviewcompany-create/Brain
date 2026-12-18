@@ -8,6 +8,7 @@ on:
       - '.github/workflows/observatory-isolated-browser.yml'
   pull_request:
     paths:
+      - 'apps/api/cockpit_read_routes.py'
       - 'apps/observatory/**'
       - '.github/workflows/observatory-isolated-browser.yml'
   workflow_dispatch:
