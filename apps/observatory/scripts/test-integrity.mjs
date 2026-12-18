@@ -634,6 +634,19 @@ assert(!hookSrc.includes(" as any"), "hook must not use as any");
   assert(commandExecutionMessage("c",{status:"committed",latest:{commandBatch:[{id:"c"}],decision:"match",learningResult:{kind:"confirmed_unchanged"}}}).includes("no new revision"),"corroboration never reported as a new revision");
 }
 
+{
+  const compiledExperience=ts.transpileModule(fs.readFileSync(path.join(root,"src/lib/task-experience.ts"),"utf8"),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
+  const {preferredStrategy,summarizeExperience}=await import("data:text/javascript;base64,"+Buffer.from(compiledExperience).toString("base64"));
+  const rows=Array.from({length:10},(_,i)=>({taskId:"task-"+i,skill:"audit",strategy:i<5?"a":"b",benchmark:"v1",score:i<5?0.9:0.2,evidenceIds:["e-"+i],reviewer:"review",executor:"exec"}));
+  assert(preferredStrategy(rows,"audit","v1")==="a","experience prefers supported better strategy");
+  assert(preferredStrategy(rows.slice(0,4),"audit","v1")===null,"sparse evidence cannot promote");
+  assert(preferredStrategy(rows,"audit","v2")===null,"benchmark isolation");
+  assert(preferredStrategy(rows,"other","v1")===null,"skill isolation");
+  for(const bad of [[...rows,rows[0]],[{...rows[0],reviewer:"exec"}],[{...rows[0],score:NaN}],[{...rows[0],evidenceIds:[]}]]) {
+    let rejected=false;try{summarizeExperience(bad,"audit","v1")}catch{rejected=true}
+    assert(rejected,"invalid experience rejected");
+  }
+}
 if (failures.length) {
   console.error("integrity regressions failed:");
   for (const failure of failures) console.error(" -", failure);
