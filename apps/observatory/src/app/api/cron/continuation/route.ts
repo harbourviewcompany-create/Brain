@@ -1,5 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import { continuationEnabled } from "@/lib/continuation-store";
+import { executiveFailure } from "@/lib/cognitive-recovery";
 import { executeExecutive } from "@/lib/executive-store";
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -16,5 +17,5 @@ export async function GET(request:Request) {
     return Response.json({detail:"continuation_not_enabled"},{status:503,headers});
   }
   try { return Response.json(await executeExecutive("scheduled"),{headers}); }
-  catch { return Response.json({detail:"continuation_not_confirmed"},{status:503,headers}); }
+  catch (error) { return Response.json({detail:"continuation_not_confirmed",...executiveFailure(error)},{status:503,headers}); }
 }
