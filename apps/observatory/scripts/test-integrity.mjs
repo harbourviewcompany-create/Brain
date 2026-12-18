@@ -387,6 +387,41 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
 
 }
 
+{
+  const moduleUrl=(relative,rewrite)=>"data:text/javascript;base64,"+Buffer.from(rewrite(ts.transpileModule(fs.readFileSync(path.join(root,relative),"utf8"),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText)).toString("base64");
+  const histUrl=moduleUrl("src/lib/historical-memory.ts",c=>c);
+  const cognitiveUrl=moduleUrl("src/lib/cognitive-continuation.ts",c=>c.replace('from "./historical-memory"','from '+JSON.stringify(histUrl)));
+  const evidenceUrl=moduleUrl("src/lib/epistemic-integrity.ts",c=>c.replace('from "./historical-memory"','from '+JSON.stringify(histUrl)));
+  const {emptyJournal,nextCycle}=await import(cognitiveUrl);
+  const {validateEndpoint,publicIpv4,validateRegistry,acquireForInvestigation}=await loadProduction("src/lib/autonomous-acquisition.ts",c=>c.replace('from "./cognitive-continuation"','from '+JSON.stringify(cognitiveUrl)).replace('from "./epistemic-integrity"','from '+JSON.stringify(evidenceUrl)));
+  for(const raw of ["http://www.example.org","https://127.0.0.1","https://[::1]","https://user@www.example.org","https://www.example.org:444","https://www.example.org/?secret=1","https://intranet.local","https://www.example.org/#fragment"]){
+    let rejected=false;try{validateEndpoint(raw)}catch{rejected=true}
+    assert(rejected,"reject unsafe acquisition endpoint "+raw);
+  }
+  for(const ip of ["127.0.0.1","10.0.0.1","169.254.169.254","192.168.1.1","172.16.0.1","100.64.0.1","198.18.0.1","203.0.113.1","224.0.0.1"])assert(!publicIpv4(ip),"reject non-public address "+ip);
+  assert(publicIpv4("8.8.8.8"),"public IPv4 accepted");
+  const rootState={version:"fixture",ticks:48,processed:48,identityDigest:"original",phase:"wake",focus:null,goals:[],goalLock:null,lastDelta:"original",lastCycle:null,selfPhase:"observing",sleepPressure:0,stress:0,wm:[],beliefs:[{id:"b1",statement:"investigation",confidence:0.4,state:"hypothesis",evidence_ids:[]}],evidence:[],predictions:[],outcomes:[],signals:[],contradictions:[],curiosity:[],learning:[],edges:[]};
+  const rootDigest="a".repeat(64),openedAt="2026-01-01T00:00:00.000Z",now="2026-01-02T00:00:00.000Z";
+  const journal=emptyJournal(rootState,rootDigest);const cycle=nextCycle(rootState,journal,openedAt);journal.cycles.push(cycle);
+  const registry={sources:[{sourceId:"source1",endpoint:"https://www.example.org/report",mode:"public_document"},{sourceId:"source2",endpoint:"https://www.example.net/report",mode:"public_document"}],authorities:[]};
+  const requests=[];
+  const original=JSON.stringify(rootState);
+  const outcomes=await acquireForInvestigation(rootState,rootDigest,journal,cycle.digest,registry,now,async endpoint=>{
+    requests.push(endpoint.href);if(endpoint.hostname==="www.example.net")throw Error("offline");
+    return {bytes:Buffer.from("captured document"),contentType:"text/plain"};
+  });
+  assert(requests.length===2&&requests.every(u=>!u.includes(rootDigest)&&!u.includes(cycle.digest)),"no private cognitive identifiers sent to sources");
+  assert(outcomes[0].status==="captured_unverified"&&outcomes[0].truth==="not_established","public capture never automatically establishes truth");
+  assert(outcomes[1].status==="unavailable","source outage does not discard successful capture");
+  assert(JSON.stringify(rootState)===original,"acquisition never mutates historical root");
+  let rejected=false;try{validateRegistry({...registry,sources:[registry.sources[0],{...registry.sources[0],sourceId:"other"}]})}catch{rejected=true}
+  assert(rejected,"duplicate registered endpoint rejected");
+  let networkCalls=0;rejected=false;try{await acquireForInvestigation(rootState,rootDigest,journal,"b".repeat(64),registry,now,async()=>{networkCalls++;throw Error("unexpected")})}catch{rejected=true}
+  assert(rejected&&networkCalls===0,"unknown investigation cannot trigger acquisition");
+  const huge=await acquireForInvestigation(rootState,rootDigest,journal,cycle.digest,{sources:[registry.sources[0]],authorities:[]},now,async()=>({bytes:new Uint8Array(262145),contentType:"text/plain"}));
+  assert(huge[0].status==="unavailable","oversized response rejected");
+}
+
 const integritySrc = fs.readFileSync(path.join(root, "src/lib/integrity.ts"), "utf8");
 for (const token of [
   "normalizeIdArray",
