@@ -4,6 +4,7 @@ from copy import deepcopy
 from dataclasses import asdict
 from datetime import timedelta
 from hashlib import sha256
+import json
 from math import isfinite
 from uuid import NAMESPACE_URL, UUID, uuid5
 
@@ -13,6 +14,14 @@ from ..events import BrainEvent
 from ..prediction import Prediction, PredictionResolution, PredictionStatus
 from .turso import TursoDatabase, TursoEventStore, _dt, _iso, _json_dumps, _json_loads, _uuid
 from .turso_brain_store import TursoBrainStore
+
+
+class DeferredOwnershipBlocked(ValueError):
+    """Global cognitive ownership prevents execution; not a failed attempt."""
+
+
+class DeferredNotReady(ValueError):
+    """Persisted retry control prevents an automatic execution attempt."""
 
 
 class TursoPredictionStore:
@@ -79,23 +88,224 @@ class TursoPredictionStore:
                 conn.rollback()
                 raise
 
-    def record_outcome_atomic(self, service, outcome: Outcome, **kwargs) -> LearningResult:
-        """Commit one outcome, projections, audit events and receipt together.
-
-        Only the existing Turso composition is supported; never fall back to
-        split transactions when a mixed persistence topology is supplied.
-        """
+    def _learning_topology(self, service) -> str:
+        if service.predictions is not self:
+            raise ValueError("learning prediction store does not match executor")
         if not isinstance(service.event_store, TursoEventStore) or service.event_store.db is not self.db:
             raise ValueError("learning ledger must share a database")
-        for store, expected in ((service.edges, TursoEdgeStore),
-                                (service.attributions, TursoAttributionStore),
-                                (service.sources, TursoSourceStore)):
+        topology = {}
+        for name, store, expected in (("edges", service.edges, TursoEdgeStore),
+                                      ("attributions", service.attributions, TursoAttributionStore),
+                                      ("sources", service.sources, TursoSourceStore)):
             if store is not None and (not isinstance(store, expected) or store.db is not self.db):
                 raise ValueError("learning stores must share a database")
+            topology[name] = store is not None
+        return _json_dumps(topology)
+
+    @staticmethod
+    def _outcome_request(outcome: Outcome, options: dict) -> tuple[str, str]:
         request = asdict(outcome)
-        # The submission timestamp is server-assigned, not retry identity.
         request.pop("created_at")
-        fingerprint = sha256(_json_dumps({"version": 1, "outcome": request, "options": kwargs}).encode()).hexdigest()
+        canonical = _json_dumps({"version": 1, "outcome": request, "options": options})
+        def invalid(token):
+            raise ValueError(f"nonfinite outcome request: {token}")
+        json.loads(canonical, parse_constant=invalid)
+        payload = _json_dumps({"outcome": asdict(outcome), "options": options})
+        return sha256(canonical.encode()).hexdigest(), payload
+
+    @staticmethod
+    def _decode_deferred(row: dict) -> tuple[Outcome, dict]:
+        def invalid(token):
+            raise ValueError(f"nonfinite deferred request: {token}")
+        data = json.loads(row["request_payload"], parse_constant=invalid)
+        if set(data) != {"outcome", "options"}:
+            raise ValueError("invalid deferred request contract")
+        raw, options = data["outcome"], data["options"]
+        if set(options) != {"edge_ids", "prediction_id", "source_keys", "evidence_id"}:
+            raise ValueError("invalid deferred learning options")
+        for key in ("id", "action_id", "prediction_id"):
+            raw[key] = _uuid(raw[key])
+        raw["edge_ids"] = [UUID(x) for x in raw["edge_ids"]]
+        raw["created_at"] = _dt(raw["created_at"])
+        for key in ("prediction_id", "evidence_id"):
+            options[key] = _uuid(options[key])
+        if options["edge_ids"] is not None:
+            options["edge_ids"] = [UUID(x) for x in options["edge_ids"]]
+        outcome = Outcome(**raw)
+        fingerprint, payload = TursoPredictionStore._outcome_request(outcome, options)
+        expected_id = uuid5(NAMESPACE_URL, f"brain:deferred:outcome:v1:{outcome.id}")
+        if (row["kind"] != "outcome_learning.v1" or row["outcome_id"] != str(outcome.id)
+                or row["operation_id"] != str(expected_id)
+                or row["request_sha256"] != fingerprint or row["request_payload"] != payload):
+            raise ValueError("deferred operation request integrity mismatch")
+        return outcome, options
+
+    def enqueue_deferred_outcome(self, service, outcome: Outcome, *, edge_ids=None,
+                                 prediction_id=None, source_keys=None, evidence_id=None) -> str:
+        """Durable ingress; allowed during cognition, but never executes learning."""
+        topology = self._learning_topology(service)
+        options = dict(edge_ids=edge_ids, prediction_id=prediction_id,
+                       source_keys=source_keys, evidence_id=evidence_id)
+        fingerprint, payload = self._outcome_request(outcome, options)
+        operation_id = str(uuid5(NAMESPACE_URL, f"brain:deferred:outcome:v1:{outcome.id}"))
+        with self.db._lock:
+            conn = self.db.connection
+            conn.execute("BEGIN")
+            try:
+                conn.execute(
+                    """INSERT INTO brain_deferred_operations
+                       (operation_id,kind,outcome_id,request_sha256,request_payload,topology,state,accepted_at)
+                       VALUES (?,'outcome_learning.v1',?,?,?,?,'pending',?)
+                       ON CONFLICT(operation_id) DO NOTHING""",
+                    (operation_id, str(outcome.id), fingerprint, payload, topology, _iso(utcnow())),
+                )
+                row = self.db.fetchone(
+                    "SELECT * FROM brain_deferred_operations WHERE operation_id=?", (operation_id,))
+                if row is None or row["request_sha256"] != fingerprint or row["topology"] != topology:
+                    raise ValueError("deferred operation identity conflicts with accepted request")
+                self._decode_deferred(row)
+                receipt = self.db.fetchone("SELECT request_sha256 FROM brain_learning_receipts WHERE outcome_id=?",
+                                           (str(outcome.id),))
+                if receipt is not None and receipt["request_sha256"] != fingerprint:
+                    raise ValueError("deferred request conflicts with committed learning receipt")
+                if row["state"] == "completed" and receipt is None:
+                    raise ValueError("completed deferred operation missing learning receipt")
+                conn.commit()
+                return operation_id
+            except BaseException:
+                conn.rollback()
+                raise
+
+    def deferred_status(self) -> dict[str, int]:
+        counts = {"pending": 0, "completed": 0}
+        for row in self.db.fetchall("SELECT state,count(*) AS n FROM brain_deferred_operations GROUP BY state"):
+            counts[row["state"]] = int(row["n"])
+        return counts
+
+    def deferred_retry_status(self) -> dict[str, int]:
+        counts = {"waiting": 0, "blocked": 0}
+        for row in self.db.fetchall(
+            """SELECT r.state,count(*) AS n FROM brain_deferred_retry_control r
+               JOIN brain_deferred_operations o ON o.operation_id=r.operation_id
+               WHERE o.state='pending' GROUP BY r.state"""
+        ):
+            counts[row["state"]] = int(row["n"])
+        return counts
+
+    def _retry_control(self, operation_id: str) -> dict | None:
+        return self.db.fetchone(
+            "SELECT * FROM brain_deferred_retry_control WHERE operation_id=?", (operation_id,))
+
+    def _record_deferred_failure(self, selected: dict, prior: dict | None, *,
+                                 integrity: bool, reason: str) -> None:
+        """Record a bounded failure only after reconciling the persisted state.
+
+        A concurrent successful attempt or changed retry generation wins.
+        Never count ownership contention or overwrite a committed receipt.
+        """
+        with self.db._lock:
+            conn = self.db.connection
+            conn.execute("BEGIN")
+            try:
+                gate = conn.execute(
+                    """UPDATE brain_cognition_owner SET generation=generation
+                       WHERE singleton=1 AND owner IS NULL
+                       AND NOT EXISTS (SELECT 1 FROM brain_sensory_inbox
+                                       WHERE status IN ('processing','failed'))
+                       RETURNING generation"""
+                ).fetchall()
+                current = self.db.fetchone(
+                    "SELECT * FROM brain_deferred_operations WHERE operation_id=?",
+                    (selected["operation_id"],))
+                control = self._retry_control(selected["operation_id"])
+                if not gate or current != selected or control != prior or current["state"] != "pending":
+                    conn.rollback()
+                    return
+                receipt = self.db.fetchone("SELECT outcome_id FROM brain_learning_receipts WHERE outcome_id=?",
+                                           (current["outcome_id"],))
+                # A receipt with an uncompleted operation needs independent
+                # reconciliation, not another blind learning attempt.
+                if receipt is not None:
+                    integrity, reason = True, "receipt_reconciliation_required"
+                failures = min(3, (prior["failures"] if prior else 0) + 1)
+                blocked = integrity or failures >= 3
+                now = utcnow()
+                conn.execute(
+                    """INSERT INTO brain_deferred_retry_control
+                       (operation_id,failures,state,retry_after,reason,updated_at)
+                       VALUES (?,?,?,?,?,?) ON CONFLICT(operation_id) DO UPDATE SET
+                       failures=excluded.failures,state=excluded.state,
+                       retry_after=excluded.retry_after,reason=excluded.reason,
+                       updated_at=excluded.updated_at""",
+                    (current["operation_id"], failures, "blocked" if blocked else "waiting",
+                     None if blocked else _iso(now + timedelta(seconds=5 * 2 ** (failures - 1))),
+                     reason, _iso(now)),
+                )
+                conn.commit()
+            except BaseException:
+                conn.rollback()
+                raise
+
+    def execute_deferred_outcome(self, service, operation_id: str) -> LearningResult:
+        topology = self._learning_topology(service)
+        row = self.db.fetchone("SELECT * FROM brain_deferred_operations WHERE operation_id=?",
+                               (operation_id,))
+        if row is None:
+            raise ValueError("deferred operation not found")
+        # An incorrectly configured worker is a systemic fault, not poison work.
+        if row["topology"] != topology:
+            raise ValueError("deferred execution conflicts with accepted topology")
+        prior = self._retry_control(operation_id)
+        try:
+            outcome, options = self._decode_deferred(row)
+        except (ValueError, TypeError, KeyError, AttributeError):
+            self._record_deferred_failure(row, prior, integrity=True,
+                                          reason="request_integrity")
+            raise
+        try:
+            return self.record_outcome_atomic(service, outcome, **options)
+        except (DeferredOwnershipBlocked, DeferredNotReady):
+            raise
+        except Exception:
+            # Unknown execution failures are bounded, not presumed transient.
+            # Persist a fixed code, never exception text or stimulus content.
+            self._record_deferred_failure(row, prior, integrity=False,
+                                          reason="execution_failed")
+            raise
+
+    def drain_deferred_outcome(self, service) -> LearningResult | None:
+        """Select one eligible local operation; blocked work remains preserved."""
+        row = self.db.fetchone(
+            """SELECT o.operation_id FROM brain_deferred_operations o
+               LEFT JOIN brain_deferred_retry_control r ON r.operation_id=o.operation_id
+               WHERE o.state='pending'
+               AND (r.operation_id IS NULL OR (r.state='waiting' AND r.retry_after<=?))
+               ORDER BY o.accepted_at,o.operation_id LIMIT 1""", (_iso(utcnow()),))
+        if row is None:
+            return None
+        return self.execute_deferred_outcome(service, row["operation_id"])
+
+    def _finish_deferred(self, conn, row: dict | None, outcome: Outcome) -> None:
+        if row is None:
+            return
+        receipt = self.db.fetchone("SELECT request_sha256 FROM brain_learning_receipts WHERE outcome_id=?",
+                                   (str(outcome.id),))
+        if receipt is None or receipt["request_sha256"] != row["request_sha256"]:
+            raise ValueError("deferred completion requires exact learning receipt")
+        if row["state"] == "completed":
+            return
+        changed = conn.execute(
+            """UPDATE brain_deferred_operations SET state='completed',completed_at=?
+               WHERE operation_id=? AND state='pending' AND request_sha256=? RETURNING operation_id""",
+            (_iso(utcnow()), row["operation_id"], row["request_sha256"]),
+        ).fetchall()
+        if len(changed) != 1:
+            raise ValueError("deferred completion lost operation identity")
+
+    def record_outcome_atomic(self, service, outcome: Outcome, **kwargs) -> LearningResult:
+        """Commit learning, canonical evidence, receipt and any deferred completion."""
+        topology = self._learning_topology(service)
+        fingerprint, _ = self._outcome_request(outcome, kwargs)
         with self.db._lock:
             conn = self.db.connection
             conn.execute("BEGIN")
@@ -110,19 +320,34 @@ class TursoPredictionStore:
                        RETURNING generation"""
                 ).fetchall()
                 if not gate:
-                    raise ValueError("learning blocked by unresolved cognitive ownership")
+                    raise DeferredOwnershipBlocked("learning blocked by unresolved cognitive ownership")
+                deferred = self.db.fetchone(
+                    "SELECT * FROM brain_deferred_operations WHERE outcome_id=?", (str(outcome.id),))
+                if deferred is not None:
+                    accepted, options = self._decode_deferred(deferred)
+                    if deferred["request_sha256"] != fingerprint or deferred["topology"] != topology:
+                        raise ValueError("deferred execution conflicts with accepted request or topology")
+                    outcome, kwargs = accepted, options
                 receipt = self.db.fetchone(
                     "SELECT outcome_id,request_sha256,result,event_ids FROM brain_learning_receipts WHERE outcome_id=?",
                     (str(outcome.id),),
                 )
+                if deferred is not None and deferred["state"] == "completed" and receipt is None:
+                    raise ValueError("completed deferred operation missing learning receipt")
                 if receipt is not None:
                     if receipt["request_sha256"] != fingerprint:
                         raise ValueError("learning outcome identity conflicts with committed receipt")
                     result, _ = _verify_learning_evidence(
                         receipt, {str(e.id): e for e in service.event_store.read_all()},
                     )
+                    self._finish_deferred(conn, deferred, outcome)
                     conn.commit()
                     return result
+                if deferred is not None:
+                    control = self._retry_control(deferred["operation_id"])
+                    if control is not None and (control["state"] == "blocked"
+                            or _dt(control["retry_after"]) > utcnow()):
+                        raise DeferredNotReady("deferred operation requires retry window or reconciliation")
                 # Legacy outcomes lack a receipt. Do not infer a safe retry.
                 history = service.event_store.read_all()
                 if (self.db.fetchone("SELECT id FROM attribution_records WHERE outcome_id=?", (str(outcome.id),))
@@ -179,6 +404,7 @@ class TursoPredictionStore:
                        VALUES (?,?,?,?,?)""",
                     (sequence, str(outcome.id), config, error, rate),
                 )
+                self._finish_deferred(conn, deferred, outcome)
                 conn.commit()
                 # The cache is disposable. The next transaction reconstructs
                 # its window from the committed sequence, never from this cache.
@@ -309,6 +535,29 @@ class TursoPredictionStore:
             except BaseException:
                 conn.rollback()
                 raise
+
+    @classmethod
+    def _insert_cycle_forecast(cls, conn, prediction: Prediction) -> BrainEvent:
+        """Connection-scoped new forecast. Outer owned cycle commits or rolls back."""
+        from ..learning import _prediction_payload
+
+        if prediction.status is not PredictionStatus.OPEN:
+            raise ValueError("cycle forecast must start open")
+        inserted = conn.execute(
+            """INSERT INTO predictions(
+               id,statement,expected_value,confidence,horizon_seconds,belief_id,action_id,
+               edge_ids,source_keys,status,created_at,resolve_by,resolved_at,metadata
+               ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id""",
+            cls._values(prediction),
+        ).fetchall()
+        if len(inserted) != 1:
+            raise ValueError("cycle forecast projection not inserted")
+        event = BrainEvent("prediction.created", "prediction", prediction.id,
+                           _prediction_payload(prediction),
+                           id=uuid5(NAMESPACE_URL, f"brain:prediction:create:v1:{prediction.id}"),
+                           occurred_at=prediction.created_at)
+        cls._insert_event(conn, event)
+        return event
 
     @staticmethod
     def _insert_event(conn, event: BrainEvent) -> None:

@@ -104,3 +104,55 @@ export async function observe(surface: Surface, signal: AbortSignal): Promise<Ob
   if (!response.ok) throw new ReadFailure(response.status);
   return decodeObservation(surface, await response.json());
 }
+
+export type ExecutionProgress = {sequence: number; phase: string; recordedAt: string; ageSeconds: number | null; state: "recent_checkpoint" | "stale_checkpoint" | "released"; inboxId: string | null; cycleId: string | null};
+export type ExecutionObservation = { progress: ExecutionProgress | null; generation: number; held: boolean; acquiredAt: string | null; truncated: boolean; items: {id: string; status: "processing" | "failed"; attempts: number; claimedAt: string | null}[] };
+export type CognitiveActivity = { execution: ExecutionObservation | null; observedAt: string; truncated: boolean; items: { id: string; summary: string; type: string; at: string; aggregate: string; correlation: string | null; causation: string | null }[] };
+function timestamp(value: unknown): string {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}T/.test(value) || !Number.isFinite(Date.parse(value)) || !/(Z|[+-]\d{2}:\d{2})$/.test(value)) throw new Error("Invalid activity timestamp");
+  return value;
+}
+function decodeProgress(raw: unknown, held: boolean): ExecutionProgress | null {
+  if (raw === null || raw === undefined) return null;
+  const p = object(raw);
+  const sequence = Number(count(p.sequence));
+  if (sequence < 1 || (p.state !== "recent_checkpoint" && p.state !== "stale_checkpoint" && p.state !== "released")) throw new Error("Invalid progress state");
+  const ageSeconds = p.age_seconds === null ? null : Number(num(p.age_seconds));
+  const fresh = ageSeconds !== null && ageSeconds >= 0 && ageSeconds <= 30;
+  if (p.state !== (held ? fresh ? "recent_checkpoint" : "stale_checkpoint" : "released")) throw new Error("Inconsistent progress freshness");
+  return {sequence,phase:identity(p.phase),recordedAt:timestamp(p.recorded_at),ageSeconds,state:p.state,
+    inboxId:p.inbox_id === null ? null : identity(p.inbox_id),cycleId:p.cycle_id === null ? null : identity(p.cycle_id)};
+}
+function decodeExecution(raw: unknown): ExecutionObservation | null {
+  if (raw === null || raw === undefined) return null;
+  const data = object(raw);
+  if (data.contract !== "durable-claims-v1" || typeof data.held !== "boolean" || typeof data.truncated !== "boolean" || !Array.isArray(data.items) || data.items.length > 20) throw new Error("Invalid execution observation");
+  const generation = Number(count(data.generation));
+  const acquiredAt = data.acquired_at === null ? null : timestamp(data.acquired_at);
+  if (data.held !== (acquiredAt !== null)) throw new Error("Inconsistent reservation");
+  const seen = new Set<string>();
+  return { progress: decodeProgress(data.progress, data.held), generation, held: data.held, acquiredAt, truncated: data.truncated, items: data.items.map((raw: unknown) => {
+    const item = object(raw);
+    const id = identity(item.id);
+    if (seen.has(id) || (item.status !== "processing" && item.status !== "failed")) throw new Error("Invalid execution claim");
+    seen.add(id);
+    const attempts = Number(count(item.attempts));
+    if (attempts < 1) throw new Error("Invalid attempt");
+    return {id, status: item.status, attempts, claimedAt: item.claimed_at === null ? null : timestamp(item.claimed_at)};
+  }) };
+}
+export function decodeCognitiveActivity(value: unknown): CognitiveActivity {
+  const data = object(value);
+  if (data.contract !== "recorded-cognition-v1" || typeof data.truncated !== "boolean" || !Array.isArray(data.items) || data.items.length > 50) throw new Error("Invalid activity contract");
+  const seen = new Set<string>();
+  return { execution: decodeExecution(data.execution), observedAt: timestamp(data.observed_at), truncated: data.truncated, items: data.items.map((raw: unknown) => {
+    const item = object(raw);
+    const id = identity(item.id);
+    if (seen.has(id)) throw new Error("Duplicate activity identity");
+    seen.add(id);
+    return { id, summary: text(item.summary), type: identity(item.event_type), at: timestamp(item.occurred_at),
+      aggregate: identity(item.aggregate_type) + " " + identity(item.aggregate_id),
+      correlation: item.correlation_id === null ? null : identity(item.correlation_id),
+      causation: item.causation_id === null ? null : identity(item.causation_id) };
+  }) };
+}

@@ -165,6 +165,36 @@ CREATE TABLE IF NOT EXISTS brain_learning_receipts (
     event_ids TEXT NOT NULL,
     committed_at TEXT NOT NULL
 );
+-- Durable deferred operations. Only outcome learning is supported initially.
+-- Completion is committed in the same transaction as its learning receipt.
+CREATE TABLE IF NOT EXISTS brain_deferred_operations (
+    operation_id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL CHECK(kind='outcome_learning.v1'),
+    outcome_id TEXT NOT NULL UNIQUE,
+    request_sha256 TEXT NOT NULL,
+    request_payload TEXT NOT NULL,
+    topology TEXT NOT NULL,
+    state TEXT NOT NULL CHECK(state IN ('pending','completed')),
+    accepted_at TEXT NOT NULL,
+    completed_at TEXT,
+    CHECK((state='pending' AND completed_at IS NULL) OR
+          (state='completed' AND completed_at IS NOT NULL))
+);
+CREATE INDEX IF NOT EXISTS brain_deferred_operations_pending
+    ON brain_deferred_operations(state,accepted_at,operation_id);
+
+-- Additive retry control; never rewrite accepted requests or learning receipts.
+CREATE TABLE IF NOT EXISTS brain_deferred_retry_control (
+    operation_id TEXT PRIMARY KEY REFERENCES brain_deferred_operations(operation_id),
+    failures INTEGER NOT NULL CHECK(failures BETWEEN 1 AND 3),
+    state TEXT NOT NULL CHECK(state IN ('waiting','blocked')),
+    retry_after TEXT,
+    reason TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    CHECK((state='waiting' AND retry_after IS NOT NULL) OR
+          (state='blocked' AND retry_after IS NULL))
+);
+
 -- Append-only adaptation journal ordered by serialized learning commits.
 CREATE TABLE IF NOT EXISTS brain_learning_adaptation (
     sequence INTEGER PRIMARY KEY CHECK(sequence > 0),
@@ -214,6 +244,30 @@ CREATE TABLE IF NOT EXISTS brain_cognition_owner (
     acquired_at TEXT
 );
 INSERT OR IGNORE INTO brain_cognition_owner(singleton,generation) VALUES (1,0);
+
+-- Operational checkpoints are subordinate to the fenced owner, not cognitive
+-- evidence or a second writer authority. No historical activity is backfilled.
+CREATE TABLE IF NOT EXISTS brain_execution_progress (
+    generation INTEGER NOT NULL CHECK(generation > 0),
+    sequence INTEGER NOT NULL CHECK(sequence > 0),
+    phase TEXT NOT NULL,
+    inbox_id TEXT REFERENCES brain_sensory_inbox(id),
+    cycle_id TEXT,
+    recorded_at TEXT NOT NULL,
+    PRIMARY KEY(generation,sequence)
+);
+
+-- One independently issued challenge per execution generation. Responses
+-- are written only by the fenced progress path, never by read endpoints.
+CREATE TABLE IF NOT EXISTS brain_execution_challenges (
+    generation INTEGER PRIMARY KEY CHECK(generation > 0),
+    nonce TEXT NOT NULL UNIQUE,
+    minimum_sequence INTEGER NOT NULL CHECK(minimum_sequence >= 0),
+    issued_at TEXT NOT NULL,
+    receipt TEXT,
+    signature TEXT,
+    CHECK((receipt IS NULL) = (signature IS NULL))
+);
 
 CREATE TABLE IF NOT EXISTS brain_cognitive_cycle_journal (
     inbox_id TEXT PRIMARY KEY REFERENCES brain_sensory_inbox(id),

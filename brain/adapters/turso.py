@@ -182,6 +182,13 @@ TRANSACTIONAL_LEARNING_EVENTS = frozenset({
 })
 TRANSACTIONAL_INGRESS_EVENTS = frozenset({"signal.enqueued"})
 TRANSACTIONAL_BOOTSTRAP_EVENTS = frozenset({"belief.seeded"})
+# These records change authoritative belief/evidence state or assert durable
+# observation/cycle execution. Their real producers already commit through
+# direct runtime operations or the owned staged cognitive transaction.
+TRANSACTIONAL_CORE_EVENTS = frozenset({
+    "belief.created", "belief.updated", "evidence.created",
+    "contradiction.detected", "observation.received", "cycle.completed",
+})
 
 
 class TursoEventStore:
@@ -222,6 +229,8 @@ class TursoEventStore:
                 raise ValueError("protected ingress event requires an authorized queue transaction")
             if event.event_type in TRANSACTIONAL_BOOTSTRAP_EVENTS:
                 raise ValueError("protected foundational event requires an authorized bootstrap transaction")
+            if event.event_type in TRANSACTIONAL_CORE_EVENTS:
+                raise ValueError("protected core event requires an authorized cognitive transaction")
         with self.db._lock:
             self.db.connection.execute("BEGIN")
             try:

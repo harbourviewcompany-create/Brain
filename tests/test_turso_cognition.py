@@ -290,11 +290,28 @@ def test_reconciliation_report_preserves_ambiguous_completed_cycle(tmp_path):
     reservation = inbox.acquire_execution()
     item = inbox.enqueue(source_key="fixture", content="private content", claim="claim")
     claim = inbox.claim_next(reservation)
-    cycle = CognitiveCycle(TursoEventStore(db))
+    # Reconstruct a pre-transaction legacy crash fixture, not an authorized
+    # runtime write. The modern public append API must reject these events.
+    staged = inbox.stage_cycle(reservation)
     from brain.cycle import CognitiveStimulus
-    result = cycle.process(CognitiveStimulus(content="report", claim="claim", source_id="fixture",
-                            metadata={"inbox_id": str(item), "claim_attempt": int(claim["attempts"])}))
-    before = list(TursoEventStore(db).read_all())
+    result = CognitiveCycle(staged).process(CognitiveStimulus(
+        content="report", claim="claim", source_id="fixture",
+        metadata={"inbox_id": str(item), "claim_attempt": int(claim["attempts"])}))
+    store = TursoEventStore(db)
+    with pytest.raises(ValueError, match="protected core event"):
+        store.append_many(staged.events)
+    for event in staged.events:
+        values = store._event_values(event)
+        db.execute("INSERT INTO brain_event_ids(id, occurred_at) VALUES (?, ?)",
+                   (values[0], values[-1]))
+        db.execute("""INSERT INTO brain_events(
+            id,event_type,aggregate_type,aggregate_id,causation_id,
+            correlation_id,payload,occurred_at) VALUES (?,?,?,?,?,?,?,?)""", values)
+        db.execute("""INSERT INTO brain_event_type_counts(event_type,event_count)
+            VALUES (?,1) ON CONFLICT(event_type) DO UPDATE SET event_count=event_count+1""",
+                   (event.event_type,))
+    db.commit()
+    before = list(store.read_all())
     report = inbox.reconciliation_report()
     row = report["items"][0]
     assert row["id"] == str(item)
@@ -1468,5 +1485,359 @@ def test_foundational_bootstrap_preserves_legacy_seed_identity(tmp_path):
         assert matches == [historical]
         assert db.fetchone("SELECT id FROM beliefs WHERE id=?", (str(old.id),)) is None
         assert inbox.bootstrap_foundations() == 0
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("fault_table", ["predictions", "brain_events", "brain_cognitive_cycle_journal"])
+def test_atomic_cycle_forecast_fault_rolls_back_core_and_forecast(tmp_path, fault_table):
+    from brain.adapters.turso_learning_store import TursoPredictionStore
+    from brain.cycle import CognitiveStimulus
+    from brain.learning import LearningService
+
+    db = TursoDatabase(str(tmp_path / "cycle-forecast-fault.sqlite"))
+    try:
+        inbox = TursoSensoryInbox(db)
+        ledger = TursoEventStore(db)
+        service = LearningService(ledger, predictions=TursoPredictionStore(db))
+        owner = inbox.acquire_execution()
+        item_id = inbox.enqueue(source_key="fixture", content="report", claim="claim")
+        item = inbox.claim_next(owner)
+        staged = inbox.stage_cycle(owner)
+        result = CognitiveCycle(staged).process(CognitiveStimulus(
+            content="report", source_id="fixture", claim="claim",
+            metadata={"inbox_id": str(item_id), "claim_attempt": item["attempts"]}))
+        before = ledger.read_all()
+        original_ids = list(result.event_ids)
+        condition = " WHEN NEW.event_type='prediction.created'" if fault_table == "brain_events" else ""
+        db.execute(f"CREATE TRIGGER forecast_fault BEFORE INSERT ON {fault_table}{condition} "
+                   "BEGIN SELECT RAISE(ABORT,'forecast fault'); END")
+        db.commit()
+        with pytest.raises(Exception, match="forecast fault"):
+            inbox.commit_staged_cycle(owner, item, result, staged, prediction_service=service)
+        assert ledger.read_all() == before
+        assert result.event_ids == original_ids and result.prediction_ids == []
+        assert inbox.get_cycle(item_id) is None and inbox.stats()["processing"] == 1
+        for table in ("beliefs", "evidence", "predictions", "brain_cognitive_cycle_journal"):
+            assert db.fetchone(f"SELECT count(*) AS n FROM {table}")["n"] == 0
+        db.execute("DROP TRIGGER forecast_fault")
+        db.commit()
+        inbox.commit_staged_cycle(owner, item, result, staged, prediction_service=service)
+        assert len(result.prediction_ids) == 1
+        inbox.release_execution(owner)
+    finally:
+        db.close()
+
+
+def test_atomic_cycle_forecast_survives_cold_restart_and_links_receipt(tmp_path):
+    from brain.adapters.turso_learning_store import TursoPredictionStore
+    from brain.cycle import CognitiveStimulus
+    from brain.learning import LearningService
+    from uuid import NAMESPACE_URL, uuid5
+
+    path = str(tmp_path / "cycle-forecast-restart.sqlite")
+    db = TursoDatabase(path)
+    inbox = TursoSensoryInbox(db)
+    ledger = TursoEventStore(db)
+    owner = inbox.acquire_execution()
+    item_id = inbox.enqueue(source_key="fixture", content="report", claim="claim")
+    item = inbox.claim_next(owner)
+    staged = inbox.stage_cycle(owner)
+    result = CognitiveCycle(staged).process(CognitiveStimulus(
+        content="report", source_id="fixture", claim="claim",
+        metadata={"inbox_id": str(item_id), "claim_attempt": item["attempts"]}))
+    service = LearningService(ledger, predictions=TursoPredictionStore(db))
+    inbox.commit_staged_cycle(owner, item, result, staged, prediction_service=service)
+    expected = uuid5(NAMESPACE_URL, f"brain:cycle-forecast:v1:{result.cycle_id}")
+    assert result.prediction_ids == [expected]
+    inbox.release_execution(owner)
+    db.close()
+    db = TursoDatabase(path)
+    try:
+        inbox = TursoSensoryInbox(db)
+        ledger = TursoEventStore(db)
+        receipt = inbox.get_cycle(item_id)["result"]
+        assert receipt["prediction_ids"] == [str(expected)]
+        predictions = TursoPredictionStore(db).list_open()
+        assert len(predictions) == 1 and predictions[0].id == expected
+        assert predictions[0].belief_id == result.belief_id
+        assert predictions[0].metadata["cycle_id"] == str(result.cycle_id)
+        events = ledger.read_all()
+        forecast = next(e for e in events if e.event_type == "prediction.created")
+        completion = next(e for e in events if e.event_type == "cycle.completed")
+        assert str(forecast.id) in receipt["event_ids"]
+        assert completion.payload["prediction_ids"] == [str(expected)]
+        assert inbox.stats()["completed"] == 1
+    finally:
+        db.close()
+
+
+def test_execution_observation_preserves_claim_facts_across_connections(tmp_path):
+    path = str(tmp_path / "execution.sqlite")
+    db = TursoDatabase(path)
+    other = TursoDatabase(path)
+    try:
+        writer, reader = TursoSensoryInbox(db), TursoSensoryInbox(other)
+        assert reader.observe_execution()["held"] is False
+        item_id = writer.enqueue(source_key="fixture", content="private stimulus", claim="private claim")
+        reservation = writer.acquire_execution()
+        assert reservation is not None
+        item = writer.claim_next(reservation)
+        observed = reader.observe_execution()
+        assert observed["held"] is True
+        assert observed["generation"] == reservation[1]
+        assert observed["items"] == [{"id": str(item_id), "status": "processing",
+                                       "attempts": 1, "claimed_at": item["claimed_at"]}]
+        assert reservation[0] not in str(observed)
+        assert "private" not in str(observed)
+        writer.fail_claim(item, "private error", reservation)
+        failed = reader.observe_execution()
+        assert failed["items"][0]["status"] == "failed"
+        assert "private" not in str(failed)
+    finally:
+        other.close()
+        db.close()
+
+
+def test_progress_is_fenced_durable_and_freshness_is_not_ownership(tmp_path):
+    path = str(tmp_path / "progress.sqlite")
+    writer_db, reader_db = TursoDatabase(path), TursoDatabase(path)
+    try:
+        writer, reader = TursoSensoryInbox(writer_db), TursoSensoryInbox(reader_db)
+        owner = writer.acquire_execution()
+        assert owner is not None
+        reserved = reader.observe_execution()["progress"]
+        assert reserved["sequence"] == 1 and reserved["phase"] == "reserved"
+        assert reserved["state"] == "recent_checkpoint"
+        with pytest.raises(SensoryClaimConflict):
+            writer.report_progress((str(uuid4()), owner[1]), "computing")
+        writer.report_progress(owner, "checking_queue")
+        assert reader.observe_execution()["progress"]["sequence"] == 2
+        writer_db.execute("UPDATE brain_execution_progress SET recorded_at='2000-01-01T00:00:00Z' WHERE generation=? AND sequence=2", (owner[1],))
+        writer_db.commit()
+        stale = reader.observe_execution()
+        assert stale["held"] and stale["progress"]["state"] == "stale_checkpoint"
+        assert writer.acquire_execution() is None
+        writer.release_execution(owner)
+        assert reader.observe_execution()["progress"]["state"] == "released"
+        with pytest.raises(SensoryClaimConflict):
+            writer.report_progress(owner, "computing")
+        next_owner = writer.acquire_execution()
+        assert next_owner[1] == owner[1] + 1
+        assert reader.observe_execution()["progress"]["sequence"] == 1
+        assert reader_db.fetchone("SELECT count(*) AS n FROM brain_execution_progress WHERE generation=?", (owner[1],))["n"] == 3
+        writer.release_execution(next_owner)
+    finally:
+        reader_db.close()
+        writer_db.close()
+
+
+def test_real_heartbeat_records_staged_and_committed_checkpoints(tmp_path, monkeypatch):
+    monkeypatch.setenv("TURSO_DATABASE_URL", str(tmp_path / "progress-runtime.sqlite"))
+    monkeypatch.delenv("BRAIN_TENANT_MODE", raising=False)
+    api = SimpleNamespace()
+    store = configure_api_module(api)
+    api.heartbeat.auto_predict = False
+    api.heartbeat.perceive(content="fixture observation", claim="fixture claim", source_key="fixture")
+    result = api.heartbeat.tick()
+    assert result["processed_this_call"] == 1
+    rows = store.event_store.db.fetchall("SELECT phase,cycle_id FROM brain_execution_progress ORDER BY generation,sequence")
+    phases = [row["phase"] for row in rows]
+    assert phases[0] == "reserved" and phases[-1] == "released"
+    assert phases.index("observation.received") < phases.index("cycle.completed") < phases.index("committed")
+    assert next(row["cycle_id"] for row in rows if row["phase"] == "committed") == result["cycles"][0]["cycle_id"]
+    store.event_store.db.close()
+
+
+def test_deferred_learning_accepts_while_owned_and_recovers_after_restart(tmp_path):
+    from brain.adapters.turso_learning_store import (
+        TursoAttributionStore, TursoEdgeStore, TursoPredictionStore, TursoSourceStore,
+    )
+    from brain.learning import LearningService
+
+    path = str(tmp_path / "deferred-restart.sqlite")
+    db = TursoDatabase(path)
+    svc, edge, pred, outcome = _learning_fixture(db)
+    inbox = TursoSensoryInbox(db)
+    owner = inbox.acquire_execution()
+    operation = svc.predictions.enqueue_deferred_outcome(svc, outcome)
+    assert svc.predictions.enqueue_deferred_outcome(svc, outcome) == operation
+    with pytest.raises(ValueError, match="ownership"):
+        svc.predictions.drain_deferred_outcome(svc)
+    assert svc.predictions.deferred_status() == {"pending": 1, "completed": 0}
+    assert svc.predictions.deferred_retry_status() == {"waiting": 0, "blocked": 0}
+    assert db.fetchone("SELECT count(*) AS n FROM brain_learning_receipts")["n"] == 0
+    inbox.release_execution(owner)
+    db.close()
+    db = TursoDatabase(path)
+    try:
+        svc = LearningService(TursoEventStore(db), predictions=TursoPredictionStore(db),
+                              edges=TursoEdgeStore(db), attributions=TursoAttributionStore(db),
+                              sources=TursoSourceStore(db))
+        result = svc.predictions.drain_deferred_outcome(svc)
+        assert result.attribution.outcome_id == outcome.id
+        assert svc.predictions.deferred_status() == {"pending": 0, "completed": 1}
+        before = svc.event_store.read_all()
+        assert svc.predictions.drain_deferred_outcome(svc) is None
+        assert svc.record_outcome(outcome) == result
+        assert svc.event_store.read_all() == before
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("fault", ["brain_learning_receipts", "brain_learning_adaptation", "brain_deferred_operations"])
+def test_deferred_completion_fault_rolls_back_learning(tmp_path, fault, monkeypatch):
+    from datetime import timedelta
+    from brain.adapters import turso_learning_store
+    now = turso_learning_store.utcnow()
+    monkeypatch.setattr(turso_learning_store, "utcnow", lambda: now)
+    db = TursoDatabase(str(tmp_path / "deferred-fault.sqlite"))
+    try:
+        svc, edge, pred, outcome = _learning_fixture(db)
+        svc.predictions.enqueue_deferred_outcome(svc, outcome)
+        before = svc.event_store.read_all()
+        verb = "UPDATE" if fault == "brain_deferred_operations" else "INSERT"
+        db.execute(f"CREATE TRIGGER deferred_fault BEFORE {verb} ON {fault} "
+                   "BEGIN SELECT RAISE(ABORT,'deferred fault'); END")
+        db.commit()
+        with pytest.raises(Exception, match="deferred fault"):
+            svc.predictions.drain_deferred_outcome(svc)
+        assert svc.event_store.read_all() == before
+        assert svc.predictions.get(pred.id).status == pred.status
+        assert svc.edges.get_edge(edge.id) == edge
+        assert svc.predictions.deferred_status() == {"pending": 1, "completed": 0}
+        assert db.fetchone("SELECT count(*) AS n FROM brain_learning_receipts")["n"] == 0
+        db.execute("DROP TRIGGER deferred_fault")
+        db.commit()
+        assert svc.predictions.drain_deferred_outcome(svc) is None
+        now += timedelta(seconds=6)
+        assert svc.predictions.drain_deferred_outcome(svc).attribution.outcome_id == outcome.id
+        assert svc.predictions.deferred_status() == {"pending": 0, "completed": 1}
+    finally:
+        db.close()
+
+
+def test_deferred_operation_rejects_identity_and_payload_conflict(tmp_path):
+    from dataclasses import replace
+
+    db = TursoDatabase(str(tmp_path / "deferred-conflict.sqlite"))
+    try:
+        svc, edge, pred, outcome = _learning_fixture(db)
+        svc.predictions.enqueue_deferred_outcome(svc, outcome)
+        with pytest.raises(ValueError, match="identity conflicts"):
+            svc.predictions.enqueue_deferred_outcome(svc, replace(outcome, value_created=.2))
+        db.execute("UPDATE brain_deferred_operations SET request_sha256=?", ("0" * 64,))
+        db.commit()
+        before = svc.event_store.read_all()
+        with pytest.raises(ValueError, match="request integrity mismatch"):
+            svc.predictions.drain_deferred_outcome(svc)
+        assert svc.event_store.read_all() == before
+        assert svc.predictions.deferred_status() == {"pending": 1, "completed": 0}
+    finally:
+        db.close()
+
+
+def test_deferred_concurrent_workers_share_one_learning_receipt(tmp_path):
+    from brain.adapters.turso_learning_store import (
+        TursoAttributionStore, TursoEdgeStore, TursoPredictionStore, TursoSourceStore,
+    )
+    from brain.learning import LearningService
+
+    path = str(tmp_path / "deferred-concurrent.sqlite")
+    a, b = TursoDatabase(path), TursoDatabase(path)
+    try:
+        first, edge, pred, outcome = _learning_fixture(a)
+        second = LearningService(TursoEventStore(b), predictions=TursoPredictionStore(b),
+                                 edges=TursoEdgeStore(b), attributions=TursoAttributionStore(b),
+                                 sources=TursoSourceStore(b))
+        first.predictions.enqueue_deferred_outcome(first, outcome)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(lambda svc: svc.predictions.drain_deferred_outcome(svc),
+                                    [first, second]))
+        assert any(result is not None for result in results)
+        assert a.fetchone("SELECT count(*) AS n FROM brain_learning_receipts")["n"] == 1
+        assert a.fetchone("SELECT count(*) AS n FROM brain_learning_adaptation")["n"] == 1
+        assert first.predictions.deferred_status() == {"pending": 0, "completed": 1}
+        assert first.event_store.count_by_type(["outcome.recorded"]) == {"outcome.recorded": 1}
+    finally:
+        a.close()
+        b.close()
+
+
+def test_deferred_poison_request_does_not_block_independent_learning(tmp_path):
+    from dataclasses import replace
+
+    db = TursoDatabase(str(tmp_path / "deferred-poison.sqlite"))
+    try:
+        svc, edge, pred, outcome = _learning_fixture(db)
+        first = svc.predictions.enqueue_deferred_outcome(svc, outcome)
+        db.execute("UPDATE brain_deferred_operations SET request_sha256=? WHERE operation_id=?",
+                   ("0" * 64, first))
+        db.commit()
+        valid = replace(outcome, id=uuid4())
+        svc.predictions.enqueue_deferred_outcome(svc, valid)
+        with pytest.raises(ValueError, match="request integrity mismatch"):
+            svc.predictions.execute_deferred_outcome(svc, first)
+        assert svc.predictions.deferred_retry_status() == {"waiting": 0, "blocked": 1}
+        assert svc.predictions.drain_deferred_outcome(svc).attribution.outcome_id == valid.id
+        assert svc.predictions.deferred_status() == {"pending": 1, "completed": 1}
+        assert svc.predictions.drain_deferred_outcome(svc) is None
+    finally:
+        db.close()
+
+
+def test_deferred_retry_budget_and_backoff_survive_restart(tmp_path, monkeypatch):
+    from datetime import timedelta
+    from brain.adapters import turso_learning_store as adapter
+    from brain.learning import LearningService
+
+    path = str(tmp_path / "retry-budget.sqlite")
+    db = TursoDatabase(path)
+    svc, edge, pred, outcome = _learning_fixture(db)
+    operation = svc.predictions.enqueue_deferred_outcome(svc, outcome)
+    now = adapter.utcnow()
+    monkeypatch.setattr(adapter, "utcnow", lambda: now)
+    db.execute("CREATE TRIGGER fail_deferred_learning BEFORE INSERT ON brain_learning_receipts "
+               "BEGIN SELECT RAISE(ABORT,'learning failure'); END")
+    db.commit()
+    for attempt in range(1, 4):
+        with pytest.raises(Exception, match="learning failure"):
+            svc.predictions.drain_deferred_outcome(svc)
+        control = db.fetchone("SELECT * FROM brain_deferred_retry_control WHERE operation_id=?", (operation,))
+        assert control["failures"] == attempt
+        assert svc.predictions.drain_deferred_outcome(svc) is None
+        now += timedelta(seconds=20)
+    assert control["state"] == "blocked"
+    db.close()
+    db = TursoDatabase(path)
+    try:
+        svc = LearningService(TursoEventStore(db), predictions=adapter.TursoPredictionStore(db),
+                              edges=adapter.TursoEdgeStore(db),
+                              attributions=adapter.TursoAttributionStore(db),
+                              sources=adapter.TursoSourceStore(db))
+        db.execute("DROP TRIGGER fail_deferred_learning")
+        db.commit()
+        assert svc.predictions.deferred_retry_status() == {"waiting": 0, "blocked": 1}
+        assert svc.predictions.drain_deferred_outcome(svc) is None
+        with pytest.raises(adapter.DeferredNotReady, match="reconciliation"):
+            svc.record_outcome(outcome)
+        assert db.fetchone("SELECT count(*) AS n FROM brain_learning_receipts")["n"] == 0
+        assert svc.predictions.deferred_status() == {"pending": 1, "completed": 0}
+    finally:
+        db.close()
+
+
+def test_stale_failure_report_cannot_reclassify_completed_deferred_operation(tmp_path):
+    db = TursoDatabase(str(tmp_path / "stale-failure.sqlite"))
+    try:
+        svc, edge, pred, outcome = _learning_fixture(db)
+        operation = svc.predictions.enqueue_deferred_outcome(svc, outcome)
+        selected = db.fetchone("SELECT * FROM brain_deferred_operations WHERE operation_id=?", (operation,))
+        svc.predictions.drain_deferred_outcome(svc)
+        svc.predictions._record_deferred_failure(selected, None, integrity=False,
+                                                  reason="execution_failed")
+        assert svc.predictions.deferred_status() == {"pending": 0, "completed": 1}
+        assert svc.predictions.deferred_retry_status() == {"waiting": 0, "blocked": 0}
+        assert db.fetchone("SELECT count(*) AS n FROM brain_deferred_retry_control")["n"] == 0
     finally:
         db.close()
