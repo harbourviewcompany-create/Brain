@@ -52,6 +52,22 @@ jobs:
         working-directory: apps/observatory
         run: npm run verify
 
+  historical-backup-rehearsal:
+    name: Historical backup isolated fixture
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify independent cluster backup and reconciliation (synthetic only)
+        run: bash scripts/rehearse_historical_backup_fixture.sh
+
   zero-cost-migration-fixture:
     name: Zero-cost migration fixture
     runs-on: ubuntu-latest
