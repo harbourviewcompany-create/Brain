@@ -1,0 +1,45 @@
+name: Cognitive Atlas independent browser gate
+on:
+  pull_request:
+    paths:
+      - 'apps/observatory/**'
+      - '.github/workflows/atlas-browser.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  atlas-browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: apps/observatory
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci
+      - run: npm run verify
+      - run: npm install --no-save --package-lock=false playwright@1.55.0
+      - run: npx playwright install --with-deps chromium webkit
+      - name: Verify fully styled Atlas with no configured runtime
+        shell: bash
+        run: |
+          unset BRAIN_API_URL BRAIN_API_KEY BRAIN_RUNTIME_MODE ATLAS_READ_ONLY_UPSTREAM OBSERVATORY_ACCESS_KEY OBSERVATORY_SESSION_SECRET
+          npm run start -- --hostname 127.0.0.1 --port 3100 > /tmp/atlas-next.log 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          for i in {1..60}; do curl -fsS http://127.0.0.1:3100/atlas >/dev/null && break; sleep 1; done
+          curl -fsS http://127.0.0.1:3100/atlas >/dev/null
+          node scripts/test-atlas-browser.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: atlas-browser-evidence
+          path: |
+            apps/observatory/atlas-*.png
+            /tmp/atlas-next.log
+          if-no-files-found: warn
