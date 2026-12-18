@@ -345,9 +345,9 @@ class ContinuousCognitionRunner:
             # Submission failures must be visible; never acknowledge work that
             # may not have been accepted. Once accepted, only the durable queue
             # can authorize subsequent attempts, not the disposable buffer.
-            durable(self.learning, outcome, **options)
+            operation_id = durable(self.learning, outcome, **options)
             try:
-                result = self.learning.record_outcome(outcome, **options)
+                result = self.learning.predictions.execute_deferred_outcome(self.learning, operation_id)
             except Exception:
                 log.exception("accepted deferred outcome remains pending", extra={"outcome_id": str(identity)})
                 return None

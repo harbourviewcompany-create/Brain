@@ -183,6 +183,18 @@ CREATE TABLE IF NOT EXISTS brain_deferred_operations (
 CREATE INDEX IF NOT EXISTS brain_deferred_operations_pending
     ON brain_deferred_operations(state,accepted_at,operation_id);
 
+-- Additive retry control; never rewrite accepted requests or learning receipts.
+CREATE TABLE IF NOT EXISTS brain_deferred_retry_control (
+    operation_id TEXT PRIMARY KEY REFERENCES brain_deferred_operations(operation_id),
+    failures INTEGER NOT NULL CHECK(failures BETWEEN 1 AND 3),
+    state TEXT NOT NULL CHECK(state IN ('waiting','blocked')),
+    retry_after TEXT,
+    reason TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    CHECK((state='waiting' AND retry_after IS NOT NULL) OR
+          (state='blocked' AND retry_after IS NULL))
+);
+
 -- Append-only adaptation journal ordered by serialized learning commits.
 CREATE TABLE IF NOT EXISTS brain_learning_adaptation (
     sequence INTEGER PRIMARY KEY CHECK(sequence > 0),
