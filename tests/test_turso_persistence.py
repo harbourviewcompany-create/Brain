@@ -260,7 +260,8 @@ def test_storage_pressure_thresholds_are_machine_deterministic():
 def test_turso_cognition_counters_accept_shared_api_refresh_budget(db):
     store = TursoBrainStore(db=db)
     store.event_store.append(event(1, event_type="cycle.completed"))
-    store.event_store.append(event(2, event_type="signal.enqueued"))
+    from brain.adapters.turso_cognition import TursoSensoryInbox
+    TursoSensoryInbox(db).enqueue(source_key="fixture", content="report", claim="claim")
     assert store.cognition_counters(5.0)["cycle.completed"] == 1
     assert store.cognition_counters(5.0)["signal.enqueued"] == 1
     store.event_store.append(event(3, event_type="cycle.completed"))
@@ -686,8 +687,15 @@ def test_historical_unindexed_deleted_graph_identity_is_not_unused(db):
     from brain.domain import Edge
     store = TursoBrainStore(db=db)
     edge = Edge(uid(10), uid(20), "supports")
-    store.event_store.append(BrainEvent("graph.edge_rewired", "edge", edge.id,
-                                        {"operation": "prune_edge", "current": {"weight": 0}}))
+    # Simulate an already-existing historical record before the write guard.
+    # This is test-only SQL, not a production import or a generic append bypass.
+    historical = BrainEvent("graph.edge_rewired", "edge", edge.id,
+                            {"operation": "prune_edge", "current": {"weight": 0}})
+    values = TursoEventStore._event_values(historical)
+    db.execute("INSERT INTO brain_event_ids(id,occurred_at) VALUES (?,?)", (values[0], values[7]))
+    db.execute("INSERT INTO brain_events(id,event_type,aggregate_type,aggregate_id,causation_id,correlation_id,payload,occurred_at) VALUES (?,?,?,?,?,?,?,?)", values)
+    db.execute("INSERT INTO brain_event_type_counts(event_type,event_count) VALUES (?,1)", (historical.event_type,))
+    db.commit()
     with pytest.raises(ValueError, match="historical graph identity"):
         store.assert_graph_edge(edge, operation_id=uid(50))
     assert db.fetchone("SELECT count(*) AS n FROM graph_edges")["n"] == 0
@@ -707,3 +715,76 @@ def test_legacy_detached_rewire_blocks_graph_identity_reuse(db):
         store.assert_graph_edge(edge, operation_id=uid(50))
     assert db.fetchone("SELECT count(*) AS n FROM graph_edges")["n"] == 0
     assert store.read_all() == []
+
+
+@pytest.mark.parametrize("kind", [
+    "graph.node_asserted.v1", "graph.edge_asserted.v1", "graph.edge_learned.v1",
+    "graph.edge_rewired",
+])
+def test_generic_event_append_cannot_fabricate_transactional_graph_evidence(db, kind):
+    store = TursoEventStore(db)
+    original = event(1)
+    store.append(original)
+    before = store.read_all()
+    forged = event(2, event_type=kind)
+    with pytest.raises(ValueError, match="authorized graph transaction"):
+        store.append(forged)
+    with pytest.raises(ValueError, match="authorized graph transaction"):
+        store.append_many([event(3), forged])
+    assert store.read_all() == before
+    assert db.fetchone("SELECT count(*) AS n FROM brain_event_ids")["n"] == 1
+    # The counter API omits absent types. Require that no counter row exists.
+    assert store.count_by_type([kind]) == {}
+    assert db.fetchone("SELECT event_count FROM brain_event_type_counts WHERE event_type=?", (kind,)) is None
+
+
+def test_authorized_graph_assertion_remains_available_and_generic_retry_is_denied(db):
+    from brain.domain import Edge
+    store = TursoBrainStore(db=db)
+    edge = Edge(uid(10), uid(20), "supports")
+    receipt = store.assert_graph_edge(edge, operation_id=uid(50))
+    canonical = store.read_all()
+    assert len(canonical) == 1
+    with pytest.raises(ValueError, match="authorized graph transaction"):
+        store.event_store.append(canonical[0])
+    assert store.assert_graph_edge(edge, operation_id=uid(50)) == receipt
+    assert store.read_all() == canonical
+
+
+@pytest.mark.parametrize("kind,authority", [
+    ("prediction.created", "learning"), ("prediction.resolved", "learning"),
+    ("prediction.expired", "learning"), ("outcome.recorded", "learning"),
+    ("learning.attribution_recorded", "learning"), ("signal.enqueued", "queue"),
+])
+def test_generic_writer_rejects_transactional_learning_and_ingress(db, kind, authority):
+    store = TursoEventStore(db)
+    baseline = event(1)
+    store.append(baseline)
+    forged = event(2, event_type=kind)
+    with pytest.raises(ValueError, match=f"authorized {authority} transaction"):
+        store.append(forged)
+    with pytest.raises(ValueError, match=f"authorized {authority} transaction"):
+        store.append_many([event(3), forged])
+    assert store.read_all() == [baseline]
+    assert db.fetchone("SELECT count(*) AS n FROM brain_event_ids")["n"] == 1
+    assert store.count_by_type([kind]) == {}
+    for table in ("predictions", "brain_learning_receipts", "attribution_records", "brain_sensory_inbox"):
+        assert db.fetchone(f"SELECT count(*) AS n FROM {table}")["n"] == 0
+
+
+def test_protected_ingress_retry_requires_durable_queue_contract(db):
+    from brain.adapters.turso_cognition import TursoSensoryInbox
+
+    inbox = TursoSensoryInbox(db)
+    receipt = inbox.enqueue_idempotent(idempotency_key=uid(50), source_key="fixture",
+                                       content="report", claim="claim", payload={})
+    ledger = TursoEventStore(db)
+    before = ledger.read_all()
+    assert len(before) == 1 and before[0].event_type == "signal.enqueued"
+    with pytest.raises(ValueError, match="authorized queue transaction"):
+        ledger.append(before[0])
+    retry = inbox.enqueue_idempotent(idempotency_key=uid(50), source_key="fixture",
+                                     content="report", claim="claim", payload={})
+    assert retry.id == receipt.id
+    assert ledger.read_all() == before
+    assert inbox.stats()["total"] == 1

@@ -326,6 +326,7 @@ def main() -> int:
         "docs/control/README.md",
         "docs/control/agent-build-instructions.md",
         "docs/control/BRAIN_15_ENGINEERING_STANDARD.md",
+        "docs/control/BRAIN_16_ENGINEERING_STANDARD.md",
         "docs/control/MASTER_ENGINEERING_REGISTER.md",
         "Production HOLD",
     ], "engineering entrypoint references")
@@ -333,6 +334,14 @@ def main() -> int:
         "DISCOVER", "REPRODUCE", "CERTIFY", "GO/HOLD",
         "exact", "Production HOLD", "independent verification",
     ], "engineering standard concepts")
+
+    require_tokens("docs/control/BRAIN_16_ENGINEERING_STANDARD.md", [
+        "DISCOVER", "PRIORITIZE", "CERTIFY", "Production HOLD",
+        "P0", "canonical writer authorization", "independent verification",
+        "historical memory", "behavioral equivalence", "exact-head",
+    ], "Brain 16 engineering standard concepts")
+    if policy.get("engineering_standard", {}).get("standard") != "docs/control/BRAIN_16_ENGINEERING_STANDARD.md":
+        fail("Brain 16 engineering standard must be the current policy entry")
 
     require_files(policy["required_templates"], "GitHub templates")
     require_files(policy["required_validators"], "validator scripts")
