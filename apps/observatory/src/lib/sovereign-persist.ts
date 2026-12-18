@@ -2,7 +2,7 @@
  * Durable snapshot: Postgres when a URL is present, else Vercel Blob.
  * Never throws into the request path.
  */
-import { verifiedHistoricalPayload, type HistoricalSelection } from "./historical-memory";
+import { historicalCheckpointPath, verifiedHistoricalPayload, verifyCheckpointBytes, type HistoricalSelection } from "./historical-memory";
 
 export type SnapshotPayload = {
   version: string;
@@ -248,12 +248,33 @@ export async function loadHistoricalSnapshot(selection: HistoricalSelection): Pr
       const token = blobToken();
       if (!token) throw new Error("historical_blob_unavailable");
       const blob = await import("@vercel/blob");
-      const listed = await blob.list({ prefix: BLOB_KEY, limit: 10, token });
-      const hit = listed.blobs.find(item => item.pathname === BLOB_KEY);
-      if (!hit) throw new Error("historical_snapshot_absent");
-      const response = await fetch(hit.url, { headers: { authorization: `Bearer ${token}` }, cache: "no-store", redirect: "error" });
-      if (!response.ok) throw new Error("historical_blob_read_failed");
-      candidate = await response.json();
+      const path = historicalCheckpointPath(selection);
+      if (!path) throw new Error("historical_checkpoint_digest_required");
+      const listed = await blob.list({ prefix: path, limit: 10, token });
+      const hits = listed.blobs.filter(item => item.pathname === path);
+      if (listed.hasMore || hits.length !== 1) throw new Error("historical_checkpoint_absent_or_ambiguous");
+      const hit = hits[0];
+      if (!Number.isSafeInteger(hit.size) || hit.size <= 0 || hit.size > 1048576) throw new Error("historical_checkpoint_size");
+      const result = await blob.get(path, { access: "private", useCache: false, token });
+      if (!result || result.statusCode !== 200 || !result.stream) throw new Error("historical_blob_read_failed");
+      const reader = result.stream.getReader();
+      const chunks: Uint8Array[] = [];
+      let size = 0;
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          size += value.byteLength;
+          if (size > 1048576 || size > hit.size) {
+            await reader.cancel();
+            throw new Error("historical_checkpoint_size");
+          }
+          chunks.push(value);
+        }
+      } finally { reader.releaseLock(); }
+      if (size !== hit.size) throw new Error("historical_checkpoint_size");
+      candidate = verifyCheckpointBytes(Buffer.concat(chunks), selection);
+      if (!candidate) throw new Error("historical_checkpoint_mismatch");
     }
     const verified = verifiedHistoricalPayload(candidate, selection);
     if (!verified) throw new Error("historical_snapshot_mismatch");

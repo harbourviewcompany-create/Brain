@@ -294,7 +294,9 @@ export function buildLivingBrainModel(snapshot: ObservatorySnapshot | null, scen
   if ((contradictionLoad ?? 0) >= 0.5) warnings.push({ label: "CONFLICT", detail: `${Math.round((contradictionLoad ?? 0) * 100)}% contradiction load`, severity: "warning" });
   if (snapshot.quarantine.length) warnings.push({ label: "QUARANTINE", detail: `${snapshot.quarantine.length} isolated item${snapshot.quarantine.length === 1 ? "" : "s"}`, severity: "danger" });
 
-  const isActive = inboxActive(snapshot) > 0 || scene.activity > 0 || Boolean(focus);
+  const historical = snapshot.runner?.historical_read_only === true || asRecord(snapshot.health)?.historical_read_only === true || asRecord(snapshot.persistence)?.historical_read_only === true;
+  if (historical) warnings.push({ label: "HISTORICAL MEMORY", detail: "Verified recovered checkpoint is immutable. Current execution and new writes are reported separately by the verified cognitive executive.", severity: "warning" });
+  const isActive = !historical && (inboxActive(snapshot) > 0 || scene.activity > 0 || Boolean(focus));
   const state: LivingBrainModel["state"] = snapshot.stale || snapshot.errors.length ? "degraded" : isActive ? "active" : "quiet";
   const health = [
     { label: "Runtime", value: snapshot.health?.status ?? "unknown" },

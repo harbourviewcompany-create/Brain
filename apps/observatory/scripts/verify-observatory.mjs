@@ -134,8 +134,16 @@ if (!/matcher/.test(middleware) || !middleware.includes("_next/static")) {
 if (!middleware.includes("operatorSessionConfig")) {
   throw new Error("middleware must read operatorSessionConfig to decide open vs gated");
 }
-if (middleware.includes("operator_auth_not_configured") && middleware.includes("return unauthorized(request, \"operator_auth_not_configured\"")) {
-  throw new Error("middleware must not fail closed when operator auth is unconfigured");
+// Historical-memory mode must fail closed; the unconfigured diagnostic shell
+// remains available only when historical authority is not selected.
+if (!middleware.includes('if (historicalOperatorRequired()) return unauthorized(request, "operator_auth_not_configured", 503)') ||
+    !middleware.includes("return NextResponse.next()")) {
+  throw new Error("middleware must preserve diagnostic access and deny unconfigured historical access");
+}
+const brainRoute = fs.readFileSync("src/app/api/brain/[...path]/route.ts", "utf8");
+if (!brainRoute.includes("historicalOperatorRequired()") || !brainRoute.includes("operator_auth_not_configured") ||
+    !brainRoute.includes("verifySession(config, operatorCookieFromHeader") || !brainRoute.includes("operator_session_required")) {
+  throw new Error("historical API must independently require an authenticated operator");
 }
 
 for (const route of [

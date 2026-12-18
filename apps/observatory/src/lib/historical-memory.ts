@@ -2,13 +2,28 @@ import { createHash } from "node:crypto";
 import type { SnapshotPayload } from "./sovereign-persist";
 
 export type HistoricalSource = "postgres" | "blob";
-export type HistoricalSelection = { source: HistoricalSource; sha256: string };
+export type HistoricalSelection = { source: HistoricalSource; sha256: string; rawSha256?: string };
 
 export function historicalSelection(env: Record<string, string | undefined>): HistoricalSelection | null {
   const source = env.BRAIN_SOVEREIGN_MEMORY_SOURCE;
   const sha256 = (env.BRAIN_SOVEREIGN_MEMORY_SHA256 ?? "").trim().toLowerCase();
-  return (source === "postgres" || source === "blob") && /^[a-f0-9]{64}$/.test(sha256)
-    ? { source, sha256 } : null;
+  const rawSha256 = (env.BRAIN_SOVEREIGN_MEMORY_RAW_SHA256 ?? "").trim().toLowerCase();
+  if ((source !== "postgres" && source !== "blob") || !/^[a-f0-9]{64}$/.test(sha256)) return null;
+  if (rawSha256 && (source !== "blob" || !/^[a-f0-9]{64}$/.test(rawSha256))) return null;
+  return rawSha256 ? { source, sha256, rawSha256 } : { source, sha256 };
+}
+/** The immutable recovery path is derived from a validated digest, never a caller-supplied URL. */
+export function historicalCheckpointPath(selection: HistoricalSelection): string | null {
+  return selection.source === "blob" && /^[a-f0-9]{64}$/.test(selection.rawSha256 ?? "")
+    ? `sovereign/recovery-checkpoints/sha256-${selection.rawSha256}.json` : null;
+}
+
+export function verifyCheckpointBytes(bytes: Uint8Array, selection: HistoricalSelection): SnapshotPayload | null {
+  if (!historicalCheckpointPath(selection) || bytes.length === 0 || bytes.length > 1048576) return null;
+  if (createHash("sha256").update(bytes).digest("hex") !== selection.rawSha256) return null;
+  try {
+    return verifiedHistoricalPayload(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)), selection);
+  } catch { return null; }
 }
 const persistenceKeys = ["DATABASE_URL","BRAIN_WORKER_DATABASE_URL","POSTGRES_URL","POSTGRES_PRISMA_URL","POSTGRES_URL_NON_POOLING","NEON_DATABASE_URL","BLOB_READ_WRITE_TOKEN"];
 export function isolatedKernelAllowed(env: Record<string, string | undefined>): boolean {

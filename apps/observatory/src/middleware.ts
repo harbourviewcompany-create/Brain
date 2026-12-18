@@ -2,9 +2,14 @@ import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 
 import {
-  OPERATOR_COOKIE,
+  historicalOperatorRequired,
+  operatorCookieFromHeader,
   operatorSessionConfig,
   verifySession,
+  OPERATOR_COOKIE,
+  renewTrustedSession,
+  isTrustedRenewalNavigation,
+  sessionCookieOptions,
 } from "@/lib/operator-session";
 
 /**
@@ -50,19 +55,30 @@ function unauthorized(request: NextRequest, reason: string, status: number): Nex
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
   if (isPublic(pathname)) return NextResponse.next();
+  // The scheduled worker uses its independent CRON_SECRET at the route boundary.
+  if (pathname === "/api/cron/continuation") return NextResponse.next();
 
   const config = operatorSessionConfig();
   if (!config) {
-    // Open by default when operator secrets are not configured.
+    if (historicalOperatorRequired()) return unauthorized(request, "operator_auth_not_configured", 503);
+    // Preserve the legacy unconfigured diagnostic UI without exposing historical memory.
     return NextResponse.next();
   }
 
-  const cookie = request.cookies.get(OPERATOR_COOKIE)?.value;
+  const cookie = operatorCookieFromHeader(request.headers.get("cookie"));
   if (!(await verifySession(config, cookie))) {
     return unauthorized(request, "operator_session_required", 401);
   }
 
-  return NextResponse.next();
+  const response = NextResponse.next();
+  if (!isApiPath(pathname) && isTrustedRenewalNavigation(request.method, request.headers)) {
+    const renewed = await renewTrustedSession(config, cookie);
+    if (renewed) {
+      response.cookies.set(OPERATOR_COOKIE, renewed.value, sessionCookieOptions(renewed.maxAge));
+      response.headers.set("cache-control", "private, no-store");
+    }
+  }
+  return response;
 }
 
 export const config = {
