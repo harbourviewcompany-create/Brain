@@ -1,6 +1,6 @@
 import { operatorCookieFromHeader, operatorSessionConfig, verifySession } from "@/lib/operator-session";
 import { continuationEnabled, rootContext, readOperatorCommands } from "@/lib/continuation-store";
-import { continuationBlockers } from "@/lib/cognitive-recovery";
+import { continuationBlockers, executiveFailure } from "@/lib/cognitive-recovery";
 import { auditExecutive, auditLatestExecutiveMemory, executeExecutive, readExecutive, readUnifiedMemory } from "@/lib/executive-store";
 import { queryUnifiedMemory } from "@/lib/unified-memory";
 import { isObjective } from "@/lib/executive-model";
@@ -87,5 +87,5 @@ export async function POST(request:Request) {
   try{const body=await request.text();if(Buffer.byteLength(body)>512)throw Error("size");const value=JSON.parse(body);objective=value.objective;nextCycle=value.next_cycle===true;}catch{return Response.json({detail:"invalid_investigation"},{status:400,headers});}
   if(nextCycle?objective!==undefined:!isObjective(objective))return Response.json({detail:"unsupported_investigation"},{status:400,headers});
   try{return Response.json(await executeExecutive("operator",isObjective(objective)?objective:undefined),{headers});}
-  catch{return Response.json({detail:"executive_commit_unconfirmed_retry"},{status:503,headers});}
+  catch(error){return Response.json({detail:"executive_commit_unconfirmed_retry",...executiveFailure(error)},{status:503,headers});}
 }
