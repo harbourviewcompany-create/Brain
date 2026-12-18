@@ -190,6 +190,16 @@ class HeartbeatService:
         if self._bootstrapped:
             return len(self._cycle._belief_cache)
 
+        bootstrap = getattr(self.inbox, "bootstrap_foundations", None)
+        if callable(bootstrap):
+            # No caller-supplied beliefs, ambient owner lookup or cache writes
+            # before commit. Direct legacy entry uses the clean unowned gate.
+            bootstrap(self._runner.execution_reservation)
+            self._cycle._belief_cache.clear()
+            self._cycle.hydrate_beliefs(from_checkpoint=False)
+            self._bootstrapped = True
+            return len(self._cycle._belief_cache)
+
         existing_statements = {
             str(getattr(belief, "statement", "")).strip()
             for belief in self._cycle._belief_cache.values()
