@@ -18,6 +18,14 @@ def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+class SignalIdempotencyConflict(ValueError):
+    """An accepted key was reused with different signal semantics."""
+
+
+class SignalIdempotencyUnsupported(RuntimeError):
+    """The selected inbox does not implement durable keyed acceptance."""
+
+
 @dataclass(slots=True)
 class InboxItem:
     id: UUID

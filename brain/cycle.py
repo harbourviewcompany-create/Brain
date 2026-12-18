@@ -5,7 +5,7 @@ from typing import Any, Protocol
 from uuid import UUID, uuid4
 
 from .attention import AttentionMarket, AttentionSignal
-from .beliefs import BeliefEngine
+from .beliefs import BeliefEngine, evidence_origin_id, is_internal_evidence
 from .cognitive_state import HomeostaticState, NeuromodulatorState
 from .contradiction import ContradictionEngine
 from .domain import Belief, Evidence, Observation, utcnow
@@ -363,8 +363,14 @@ class CognitiveCycle:
             source_id=stimulus.source_id,
             reliability=max(0.0, min(1.0, stimulus.source_reliability)),
             observation_id=observation.id,
-            metadata={"cycle_id": str(cycle_id)},
+            metadata={
+                "cycle_id": str(cycle_id),
+                "endogenous": stimulus.metadata.get("endogenous") is True,
+                "source_type": stimulus.metadata.get("source_type"),
+                "evidence_origin_id": stimulus.metadata.get("evidence_origin_id"),
+            },
         )
+        internal_evidence = is_internal_evidence(evidence)
         self._emit(
             BrainEvent(
                 "evidence.created",
@@ -376,6 +382,9 @@ class CognitiveCycle:
                     "reliability": evidence.reliability,
                     "observation_id": str(observation.id),
                     "supports": stimulus.supports,
+                    "evidence_origin_id": evidence_origin_id(evidence),
+                    "epistemic_kind": "internal_hypothesis" if internal_evidence else "observation_candidate",
+                    "independent_evidence_eligible": not internal_evidence,
                 },
                 correlation_id=cycle_id,
             ),
@@ -399,7 +408,7 @@ class CognitiveCycle:
             event_ids,
         )
 
-        contradiction = self.contradictions.inspect(belief, evidence, stimulus.supports)
+        contradiction = None if internal_evidence else self.contradictions.inspect(belief, evidence, stimulus.supports)
         prior_confidence = belief.confidence
         updated = self.beliefs.apply_evidence(belief, evidence, stimulus.supports)
         self._belief_cache[updated.id] = updated
@@ -416,6 +425,7 @@ class CognitiveCycle:
                     "version": updated.version,
                     "evidence_id": str(evidence.id),
                     "supports": stimulus.supports,
+                    "independent_evidence_eligible": not internal_evidence,
                     # Carried so a cache rebuilt from event replay knows which
                     # assertions have already moved this belief's confidence.
                     "evidence_fingerprints": sorted(updated.evidence_fingerprints),
@@ -758,10 +768,18 @@ class CognitiveCycle:
         if stimulus.belief_id is not None:
             if stimulus.belief_id in self._belief_cache:
                 return self._belief_cache[stimulus.belief_id]
-            if not self._belief_cache:
-                self.hydrate_beliefs()
-            if stimulus.belief_id in self._belief_cache:
-                return self._belief_cache[stimulus.belief_id]
+            # A nonempty cache (including bootstrap beliefs) is not proof that
+            # the requested identity is new. Recover the specific missing ID
+            # from the canonical event history without overwriting unrelated
+            # live cache entries or trusting a potentially stale checkpoint.
+            recovered: dict[UUID, Belief] = {}
+            hydrate_belief_cache(
+                recovered, self.event_store, self.checkpoint_store,
+                from_checkpoint=False,
+            )
+            if stimulus.belief_id in recovered:
+                self._belief_cache[stimulus.belief_id] = recovered[stimulus.belief_id]
+                return recovered[stimulus.belief_id]
             belief = Belief(
                 statement=stimulus.belief_statement or stimulus.claim,
                 confidence=stimulus.belief_confidence,

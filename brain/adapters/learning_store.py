@@ -28,6 +28,7 @@ class InMemoryLearningStore:
     predictions: dict[UUID, Prediction] = field(default_factory=dict)
     edges: dict[UUID, Edge] = field(default_factory=dict)
     attributions: list[AttributionRecord] = field(default_factory=list)
+    # Legacy name retained for compatibility: commercial utility, not truth.
     source_scores: dict[str, float] = field(default_factory=dict)
 
     def save(self, prediction: Prediction) -> None:
@@ -54,7 +55,7 @@ class InMemoryLearningStore:
     def save_attribution(self, result: LearningResult) -> None:
         self.attributions.append(result.attribution)
 
-    def apply_reliability_delta(self, source_key: str, delta: float) -> None:
+    def apply_utility_delta(self, source_key: str, delta: float) -> None:
         current = self.source_scores.get(source_key, 0.5)
         self.source_scores[source_key] = max(0.0, min(1.0, current + delta))
 
@@ -274,15 +275,14 @@ class PostgresSourceStore:
     def __init__(self, pool: ConnectionPool) -> None:
         self.pool = pool
 
-    def apply_reliability_delta(self, source_key: str, delta: float) -> None:
+    def apply_utility_delta(self, source_key: str, delta: float) -> None:
         with self.pool.connection() as conn:
             conn.execute(
                 """
                 update public.sources
-                set authority_score = greatest(0.0, least(1.0, authority_score + %s)),
-                    historical_utility = greatest(0.0, least(1.0, historical_utility + %s))
+                set historical_utility = greatest(0.0, least(1.0, historical_utility + %s))
                 where key = %s
                 """,
-                (delta, delta * 0.5, source_key),
+                (delta * 0.5, source_key),
             )
             conn.commit()

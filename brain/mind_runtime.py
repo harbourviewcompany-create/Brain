@@ -157,7 +157,8 @@ class MindRuntime:
         return thought
 
     def try_auto_resolve_from_claim(self, claim: str, content: str) -> None:
-        if not content or len(content) < 40:
+        """Text overlap can indicate investigation, never an independently verified answer."""
+        if not claim.strip() or not content or len(content) < 40:
             return
         try:
             for task in self.curiosity.tasks:
@@ -166,8 +167,7 @@ class MindRuntime:
                     CuriosityState.PRIORITIZED,
                     CuriosityState.INVESTIGATING,
                 } and (claim in task.question or task.question in claim):
-                    task.state = CuriosityState.ANSWERED
-                    self._curiosity_resolved += 1
+                    task.state = CuriosityState.INVESTIGATING
         except Exception:
             log.exception("curiosity auto-resolution from claim failed")
 

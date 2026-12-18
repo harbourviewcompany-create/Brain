@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from hashlib import sha256
 from typing import Iterable, Mapping
 from uuid import UUID
 
@@ -10,19 +11,48 @@ SUPPORTS_PREFIX = "supports:"
 CONTRADICTS_PREFIX = "contradicts:"
 
 
+def evidence_origin_id(evidence: Evidence) -> str | None:
+    """Declared common upstream record, not a claim of verified provenance.
+
+    An opaque ID applies to one underlying observation/assertion. It may
+    suppress corroboration but never authenticates a source or raises its
+    reliability. Connectors must establish origin identity before tagging.
+    """
+    value = evidence.metadata.get("evidence_origin_id")
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    return value if 0 < len(value) <= 512 else None
+
+
 def evidence_fingerprint(evidence: Evidence, supports: bool) -> str:
     """Identify what an item of evidence actually asserts.
 
     Two records that carry the same claim from the same source on the same side
     are the same assertion no matter how many times they are submitted, so they
-    share a fingerprint. Confidence may move for the first one and must not move
-    again for the repeats.
+    share a fingerprint. Reports explicitly tagged with a common upstream record
+    also share a fingerprint within a belief and stance. Confidence may move
+    for the first one and must not move again for the repeats.
     """
 
     stance = SUPPORTS_PREFIX if supports else CONTRADICTS_PREFIX
+    origin = evidence_origin_id(evidence)
+    if origin is not None:
+        # Scope is already the target belief and stance. Opaque hash cannot
+        # collide syntactically with the historical source|claim encoding.
+        return f"{stance}origin:{sha256(origin.encode('utf-8')).hexdigest()}"
     source = (evidence.source_id or "unknown").strip().lower()
     claim = " ".join((evidence.claim or "").split()).lower()
     return f"{stance}{source}|{claim}"
+
+
+def is_internal_evidence(evidence: Evidence) -> bool:
+    """Internal reflection is a hypothesis, not independent corroboration."""
+    return (
+        (evidence.source_id or "").strip().lower() == "endogenous"
+        or evidence.metadata.get("endogenous") is True
+        or evidence.metadata.get("source_type") == "endogenous_thought"
+    )
 
 
 def _count_side(fingerprints: Iterable[str], supports: bool) -> int:
@@ -44,11 +74,11 @@ def rebuild_fingerprints(
     fingerprints: set[str] = set()
     for evidence_id in belief.supporting_evidence:
         record = evidence_index.get(evidence_id)
-        if record is not None:
+        if record is not None and not is_internal_evidence(record):
             fingerprints.add(evidence_fingerprint(record, True))
     for evidence_id in belief.contradicting_evidence:
         record = evidence_index.get(evidence_id)
-        if record is not None:
+        if record is not None and not is_internal_evidence(record):
             fingerprints.add(evidence_fingerprint(record, False))
     belief.evidence_fingerprints = fingerprints
     return belief
@@ -65,6 +95,11 @@ class BeliefEngine:
         self.contested_ratio = contested_ratio
 
     def apply_evidence(self, belief: Belief, evidence: Evidence, supports: bool) -> Belief:
+        # Keep the observation/event at its owning ingestion boundary, but
+        # never treat generated thoughts as supporting or opposing evidence.
+        if is_internal_evidence(evidence):
+            return replace(belief, updated_at=utcnow(), version=belief.version + 1)
+
         supporting = set(belief.supporting_evidence)
         contradicting = set(belief.contradicting_evidence)
         fingerprints = set(belief.evidence_fingerprints)

@@ -53,6 +53,9 @@ def hydrate_belief_cache(
             id=bid,
             version=version,
             evidence_fingerprints=fingerprints,
+            supporting_evidence={UUID(str(x)) for x in payload.get("supporting_evidence", [])},
+            contradicting_evidence={UUID(str(x)) for x in payload.get("contradicting_evidence", [])},
+            unknowns=list(payload.get("unknowns") or []),
         )
         loaded += 1
     return loaded

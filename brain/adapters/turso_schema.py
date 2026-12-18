@@ -100,6 +100,23 @@ CREATE TABLE IF NOT EXISTS graph_edges (
     evidence_ids TEXT NOT NULL DEFAULT '[]',
     updated_at TEXT NOT NULL
 );
+-- Permanent relationship identity and commit-order head. A null state is a
+-- tombstone, never permission to reuse an identifier.
+CREATE TABLE IF NOT EXISTS brain_graph_edge_identity (
+    edge_id TEXT PRIMARY KEY,
+    revision_number INTEGER NOT NULL CHECK(revision_number > 0),
+    event_id TEXT NOT NULL UNIQUE REFERENCES brain_event_ids(id),
+    state TEXT NOT NULL,
+    revision TEXT NOT NULL
+);
+-- Permanent graph assertion receipt; independent of mutable edge projections.
+CREATE TABLE IF NOT EXISTS brain_graph_operations (
+    operation_id TEXT PRIMARY KEY,
+    request_sha256 TEXT NOT NULL,
+    event_id TEXT NOT NULL UNIQUE REFERENCES brain_event_ids(id),
+    result TEXT NOT NULL,
+    committed_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS rewire_events (
     id TEXT PRIMARY KEY,
     operation TEXT NOT NULL,
@@ -140,11 +157,124 @@ CREATE TABLE IF NOT EXISTS attribution_records (
     rationale TEXT NOT NULL DEFAULT '[]',
     created_at TEXT NOT NULL
 );
+-- Permanent learning operation receipt; never delete to permit key reuse.
+CREATE TABLE IF NOT EXISTS brain_learning_receipts (
+    outcome_id TEXT PRIMARY KEY,
+    request_sha256 TEXT NOT NULL,
+    result TEXT NOT NULL,
+    event_ids TEXT NOT NULL,
+    committed_at TEXT NOT NULL
+);
+-- Durable deferred operations. Only outcome learning is supported initially.
+-- Completion is committed in the same transaction as its learning receipt.
+CREATE TABLE IF NOT EXISTS brain_deferred_operations (
+    operation_id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL CHECK(kind='outcome_learning.v1'),
+    outcome_id TEXT NOT NULL UNIQUE,
+    request_sha256 TEXT NOT NULL,
+    request_payload TEXT NOT NULL,
+    topology TEXT NOT NULL,
+    state TEXT NOT NULL CHECK(state IN ('pending','completed')),
+    accepted_at TEXT NOT NULL,
+    completed_at TEXT,
+    CHECK((state='pending' AND completed_at IS NULL) OR
+          (state='completed' AND completed_at IS NOT NULL))
+);
+CREATE INDEX IF NOT EXISTS brain_deferred_operations_pending
+    ON brain_deferred_operations(state,accepted_at,operation_id);
+
+-- Additive retry control; never rewrite accepted requests or learning receipts.
+CREATE TABLE IF NOT EXISTS brain_deferred_retry_control (
+    operation_id TEXT PRIMARY KEY REFERENCES brain_deferred_operations(operation_id),
+    failures INTEGER NOT NULL CHECK(failures BETWEEN 1 AND 3),
+    state TEXT NOT NULL CHECK(state IN ('waiting','blocked')),
+    retry_after TEXT,
+    reason TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    CHECK((state='waiting' AND retry_after IS NOT NULL) OR
+          (state='blocked' AND retry_after IS NULL))
+);
+
+-- Append-only adaptation journal ordered by serialized learning commits.
+CREATE TABLE IF NOT EXISTS brain_learning_adaptation (
+    sequence INTEGER PRIMARY KEY CHECK(sequence > 0),
+    outcome_id TEXT NOT NULL UNIQUE REFERENCES brain_learning_receipts(outcome_id),
+    configuration TEXT NOT NULL,
+    prediction_error REAL CHECK(prediction_error IS NULL OR prediction_error >= 0),
+    effective_rate REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS sources (
     id TEXT PRIMARY KEY,
     key TEXT UNIQUE,
     authority_score REAL NOT NULL DEFAULT 0.5,
     historical_utility REAL NOT NULL DEFAULT 0.5
+);
+
+-- BR-W04: canonical ingress queue and completed-cycle journal.
+-- A processing claim is never automatically reclaimed: cognitive writes are
+-- not yet a single transaction. Ambiguous work is retained for reconciliation.
+CREATE TABLE IF NOT EXISTS brain_sensory_inbox (
+    id TEXT PRIMARY KEY,
+    source_key TEXT NOT NULL,
+    content TEXT NOT NULL,
+    claim TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('pending','processing','completed','failed')),
+    attempts INTEGER NOT NULL DEFAULT 0 CHECK(attempts >= 0),
+    available_at TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    claimed_at TEXT,
+    completed_at TEXT,
+    last_error TEXT
+);
+CREATE INDEX IF NOT EXISTS brain_sensory_inbox_pending_idx
+    ON brain_sensory_inbox(status, available_at, created_at, id);
+-- Permanent ingress identity mapping; no deletion or key reuse.
+CREATE TABLE IF NOT EXISTS brain_signal_idempotency (
+    idempotency_key TEXT PRIMARY KEY,
+    inbox_id TEXT NOT NULL UNIQUE REFERENCES brain_sensory_inbox(id),
+    request_sha256 TEXT NOT NULL
+);
+-- Exclusive bounded heartbeat ownership. No expiry-based takeover while
+-- cognitive writes and terminal state are not one atomic transaction.
+CREATE TABLE IF NOT EXISTS brain_cognition_owner (
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+    generation INTEGER NOT NULL DEFAULT 0,
+    owner TEXT,
+    acquired_at TEXT
+);
+INSERT OR IGNORE INTO brain_cognition_owner(singleton,generation) VALUES (1,0);
+
+-- Operational checkpoints are subordinate to the fenced owner, not cognitive
+-- evidence or a second writer authority. No historical activity is backfilled.
+CREATE TABLE IF NOT EXISTS brain_execution_progress (
+    generation INTEGER NOT NULL CHECK(generation > 0),
+    sequence INTEGER NOT NULL CHECK(sequence > 0),
+    phase TEXT NOT NULL,
+    inbox_id TEXT REFERENCES brain_sensory_inbox(id),
+    cycle_id TEXT,
+    recorded_at TEXT NOT NULL,
+    PRIMARY KEY(generation,sequence)
+);
+
+-- One independently issued challenge per execution generation. Responses
+-- are written only by the fenced progress path, never by read endpoints.
+CREATE TABLE IF NOT EXISTS brain_execution_challenges (
+    generation INTEGER PRIMARY KEY CHECK(generation > 0),
+    nonce TEXT NOT NULL UNIQUE,
+    minimum_sequence INTEGER NOT NULL CHECK(minimum_sequence >= 0),
+    issued_at TEXT NOT NULL,
+    receipt TEXT,
+    signature TEXT,
+    CHECK((receipt IS NULL) = (signature IS NULL))
+);
+
+CREATE TABLE IF NOT EXISTS brain_cognitive_cycle_journal (
+    inbox_id TEXT PRIMARY KEY REFERENCES brain_sensory_inbox(id),
+    cycle_id TEXT NOT NULL UNIQUE,
+    claim_attempt INTEGER NOT NULL,
+    result TEXT NOT NULL,
+    completed_at TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS money_lanes (
