@@ -100,6 +100,23 @@ CREATE TABLE IF NOT EXISTS graph_edges (
     evidence_ids TEXT NOT NULL DEFAULT '[]',
     updated_at TEXT NOT NULL
 );
+-- Permanent relationship identity and commit-order head. A null state is a
+-- tombstone, never permission to reuse an identifier.
+CREATE TABLE IF NOT EXISTS brain_graph_edge_identity (
+    edge_id TEXT PRIMARY KEY,
+    revision_number INTEGER NOT NULL CHECK(revision_number > 0),
+    event_id TEXT NOT NULL UNIQUE REFERENCES brain_event_ids(id),
+    state TEXT NOT NULL,
+    revision TEXT NOT NULL
+);
+-- Permanent graph assertion receipt; independent of mutable edge projections.
+CREATE TABLE IF NOT EXISTS brain_graph_operations (
+    operation_id TEXT PRIMARY KEY,
+    request_sha256 TEXT NOT NULL,
+    event_id TEXT NOT NULL UNIQUE REFERENCES brain_event_ids(id),
+    result TEXT NOT NULL,
+    committed_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS rewire_events (
     id TEXT PRIMARY KEY,
     operation TEXT NOT NULL,

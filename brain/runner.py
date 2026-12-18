@@ -263,7 +263,10 @@ class ContinuousCognitionRunner:
                 },
             )
             if hasattr(self.learning, "create_prediction"):
-                self.learning.create_prediction(pred)
+                if self.execution_reservation is None:
+                    self.learning.create_prediction(pred)
+                else:
+                    self.learning.create_prediction(pred, reservation=self.execution_reservation)
             elif hasattr(self.learning, "emit_prediction"):
                 self.learning.emit_prediction(pred)
         except Exception:
