@@ -241,19 +241,24 @@ class HeartbeatService:
         # Rehydrate under exclusive ownership before any bootstrap or cycle.
         # A failure is intentionally NOT released; partial writes require
         # reconciliation before another writer may continue.
-        self._cycle._belief_cache.clear()
-        self._cycle.hydrate_beliefs(from_checkpoint=False)
-        self._bootstrapped = False
         self._runner.execution_reservation = reservation
         try:
+            self._runner._progress("rehydrating")
+            self._cycle._belief_cache.clear()
+            self._cycle.hydrate_beliefs(from_checkpoint=False)
+            self._bootstrapped = False
             result = self._tick_owned(max_items=max_items)
+            self._runner._progress("tick_finished")
         finally:
             self._runner.execution_reservation = None
         self.inbox.release_execution(reservation)
-        return {**result, "execution": "completed", "ownership_generation": reservation[1]}
+        deferred = self._runner.drain_deferred_learning()
+        return {**result, "execution": "completed", "ownership_generation": reservation[1],
+                "deferred_learning": deferred}
 
     def _tick_owned(self, *, max_items: int = 1) -> dict[str, Any]:
         if not self._bootstrapped:
+            self._runner._progress("bootstrapping")
             self.bootstrap_mind()
         processed: list[dict[str, Any]] = []
         for _ in range(max(1, max_items)):
@@ -357,6 +362,12 @@ class HeartbeatService:
         }
         if callable(getattr(self.inbox, "execution_status", None)):
             out["ownership"] = self.inbox.execution_status()
+        deferred = getattr(getattr(self.learning, "predictions", None), "deferred_status", None)
+        if callable(deferred):
+            out["deferred_learning"] = deferred()
+            retry_status = getattr(self.learning.predictions, "deferred_retry_status", None)
+            if callable(retry_status):
+                out["deferred_retry_control"] = retry_status()
         try:
             out["mind"] = self._runner.mind.status()
         except Exception:
@@ -372,6 +383,7 @@ class HeartbeatService:
         action_id: UUID | None = None,
         source_keys: list[str] | None = None,
         edge_ids: list[UUID] | None = None,
+        outcome_id: UUID | None = None,
     ) -> Any:
         return self._runner.inject_outcome(
             value_created=value_created,
@@ -380,6 +392,7 @@ class HeartbeatService:
             action_id=action_id,
             source_keys=source_keys,
             edge_ids=edge_ids,
+            outcome_id=outcome_id,
         )
 
 

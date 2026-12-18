@@ -7,9 +7,11 @@ and post-cycle learning remain outside that contract; no automatic retry.
 """
 from __future__ import annotations
 
+import os
 from contextlib import contextmanager
 from hashlib import sha256
-from datetime import datetime, timezone
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
@@ -17,6 +19,7 @@ from ..endogenous import seed_foundational_beliefs
 from ..events import BrainEvent
 from ..projections import default_projection_engine
 from ..sensory_inbox import InboxItem, SignalIdempotencyConflict
+from ..runtime_attestation import CONTRACT, MAX_CHALLENGE_SECONDS, sign_checkpoint, valid_nonce
 from .turso import TursoDatabase, TursoEventStore, _iso, _json_dumps, _json_loads, _rows
 
 
@@ -55,6 +58,18 @@ CORE_CYCLE_AGGREGATE_EVENTS = frozenset({
 })
 
 
+PROGRESS_PHASES = frozenset({
+    "reserved", "rehydrating", "bootstrapping", "checking_queue",
+    "claim_processing", "staging", "computing", "committing",
+    "committed", "post_cycle", "endogenous", "tick_finished", "released",
+    "observation.received", "attention.scored", "memory.working_stored",
+    "evidence.created", "belief.updated", "contradiction.detected",
+    "cognitive_task.selected", "cycle.completed",
+})
+STAGED_PROGRESS_PHASES = PROGRESS_PHASES & CORE_CYCLE_EVENT_TYPES
+PROGRESS_FRESH_SECONDS = 30
+
+
 class StagedCycleEvents:
     """Private core-cycle event buffer, never an independent durable writer."""
     def __init__(self, history: list[BrainEvent], revision: int,
@@ -63,9 +78,12 @@ class StagedCycleEvents:
         self.revision = revision
         self.belief_rows = belief_rows or {}
         self.events: list[BrainEvent] = []
+        self.progress = None
 
     def append(self, event: BrainEvent) -> None:
         self.events.append(event)
+        if self.progress is not None and event.event_type in STAGED_PROGRESS_PHASES:
+            self.progress(event)
 
     def read_all(self) -> list[BrainEvent]:
         return self.history + self.events
@@ -106,6 +124,8 @@ class TursoSensoryInbox:
                    RETURNING generation""",
                 (owner, self._now()),
             ).fetchall()
+            if rows:
+                self._append_progress(conn, int(rows[0][0]), "reserved")
         return (owner, int(rows[0][0])) if rows else None
 
     def release_execution(self, reservation: tuple[str, int]) -> None:
@@ -120,6 +140,115 @@ class TursoSensoryInbox:
             ).fetchall()
             if len(rows) != 1:
                 raise SensoryClaimConflict("execution release requires exact owner and reconciled queue")
+            self._append_progress(conn, reservation[1], "released")
+
+    @staticmethod
+    def _append_progress(conn, generation: int, phase: str, inbox_id=None, cycle_id=None) -> None:
+        conn.execute(
+            """INSERT INTO brain_execution_progress
+               (generation,sequence,phase,inbox_id,cycle_id,recorded_at)
+               SELECT ?,coalesce(max(sequence),0)+1,?,?,?,
+                      strftime('%Y-%m-%dT%H:%M:%fZ','now')
+               FROM brain_execution_progress WHERE generation=?""",
+            (generation, phase, str(inbox_id) if inbox_id else None,
+             str(cycle_id) if cycle_id else None, generation),
+        )
+
+    def report_progress(self, reservation: tuple[str, int], phase: str, *,
+                        inbox_id: UUID | None = None, cycle_id: UUID | None = None) -> None:
+        """Record cooperative execution milestones; never renew or steal ownership."""
+        if phase not in PROGRESS_PHASES - {"reserved", "released"}:
+            raise ValueError("unsupported execution phase")
+        with self._transaction() as conn:
+            self._fence(conn, reservation)
+            if inbox_id is not None:
+                claim = conn.execute(
+                    "SELECT 1 FROM brain_sensory_inbox WHERE id=? AND status IN ('processing','completed')",
+                    (str(inbox_id),),
+                ).fetchone()
+                if claim is None:
+                    raise SensoryClaimConflict("progress requires a recorded claim")
+            self._append_progress(conn, reservation[1], phase, inbox_id, cycle_id)
+            self._answer_progress_challenge(conn, reservation[1])
+
+    def issue_progress_challenge(self, nonce: str) -> dict[str, int]:
+        """Privileged DB-side operator only; not exposed on the HTTP API.
+
+        Issue against the active generation, or the next generation if idle.
+        No ownership mutation, retry authority or fabricated checkpoint.
+        The independent verifier must retain the nonce, baseline and local time.
+        """
+        if not valid_nonce(nonce):
+            raise ValueError("invalid challenge nonce")
+        with self._transaction() as conn:
+            # Serialize challenge issuance against the owner and its progress.
+            rows = conn.execute(
+                """UPDATE brain_cognition_owner SET generation=generation
+                   WHERE singleton=1 RETURNING generation,owner"""
+            ).fetchall()
+            if len(rows) != 1:
+                raise SensoryClaimConflict("execution ownership record unavailable")
+            generation, owner = int(rows[0][0]), rows[0][1]
+            if owner is None:
+                generation += 1
+            sequence = int(conn.execute(
+                "SELECT coalesce(max(sequence),0) FROM brain_execution_progress WHERE generation=?",
+                (generation,),
+            ).fetchone()[0])
+            try:
+                conn.execute(
+                    """INSERT INTO brain_execution_challenges
+                       (generation,nonce,minimum_sequence,issued_at)
+                       VALUES (?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'))""",
+                    (generation, nonce, sequence),
+                )
+            except Exception as exc:
+                raise SensoryClaimConflict("challenge issuance unsuccessful") from exc
+            return {"generation": generation, "minimum_sequence": sequence}
+
+    @staticmethod
+    def _answer_progress_challenge(conn, generation: int) -> None:
+        # The signing key is optional and must be provisioned exclusively to
+        # an authorized executing worker. No key or invalid key => no proof.
+        key = os.environ.get("BRAIN_EXECUTION_ATTESTATION_PRIVATE_KEY_HEX", "")
+        if not key:
+            return
+        rows = _rows(conn.execute(
+            """SELECT c.nonce,p.sequence,p.phase,p.recorded_at
+               FROM brain_execution_challenges c
+               JOIN brain_execution_progress p ON p.generation=c.generation
+               WHERE c.generation=? AND c.receipt IS NULL
+                 AND p.sequence>c.minimum_sequence
+                 AND p.sequence=(SELECT max(sequence) FROM brain_execution_progress WHERE generation=?)
+                 AND (julianday('now')-julianday(c.issued_at))*86400 BETWEEN 0 AND ?""",
+            (generation, generation, MAX_CHALLENGE_SECONDS),
+        ))
+        if not rows:
+            return
+        row = rows[0]
+        receipt = {"contract": CONTRACT, "nonce": row["nonce"], "generation": generation,
+                   "sequence": int(row["sequence"]), "phase": row["phase"],
+                   "recorded_at": row["recorded_at"]}
+        try:
+            signature = sign_checkpoint(key, receipt)
+        except (ValueError, TypeError):
+            return
+        conn.execute(
+            """UPDATE brain_execution_challenges SET receipt=?,signature=?
+               WHERE generation=? AND nonce=? AND receipt IS NULL""",
+            (_json_dumps(receipt), signature, generation, row["nonce"]),
+        )
+
+    def get_progress_attestation(self, nonce: str) -> dict[str, Any] | None:
+        if not valid_nonce(nonce):
+            raise ValueError("invalid challenge nonce")
+        row = self.db.fetchone(
+            "SELECT receipt,signature FROM brain_execution_challenges WHERE nonce=?",
+            (nonce,),
+        )
+        if row is None or row["receipt"] is None:
+            return None
+        return {"receipt": _json_loads(row["receipt"], None), "signature": row["signature"]}
 
     def execution_status(self) -> dict[str, Any]:
         row = self.db.fetchone("SELECT generation,owner,acquired_at FROM brain_cognition_owner WHERE singleton=1")
@@ -129,6 +258,53 @@ class TursoSensoryInbox:
         return {"generation": int(row["generation"]), "held": row["owner"] is not None,
                 "acquired_at": row["acquired_at"],
                 "reconciliation_required": counts["processing"] + counts["failed"] > 0}
+
+    def observe_execution(self) -> dict[str, Any]:
+        """Single-statement bounded read of durable claim/ownership facts.
+
+        Reservations have no liveness expiry: held is not proof of a running
+        process. Never return owner tokens, stimulus content or failure text.
+        """
+        rows = self.db.fetchall(
+            """SELECT o.generation, (o.owner IS NOT NULL) AS held, o.acquired_at,
+                      i.id AS inbox_id, i.status, i.attempts, i.claimed_at,
+                      p.sequence, p.phase, p.inbox_id AS progress_inbox_id,
+                      p.cycle_id AS progress_cycle_id, p.recorded_at,
+                      (julianday('now')-julianday(p.recorded_at))*86400 AS age_seconds
+               FROM brain_cognition_owner o
+               LEFT JOIN brain_execution_progress p ON p.generation=o.generation
+                 AND p.sequence=(SELECT max(sequence) FROM brain_execution_progress
+                                 WHERE generation=o.generation)
+               LEFT JOIN brain_sensory_inbox i ON i.status IN ('processing','failed')
+               WHERE o.singleton=1 ORDER BY i.claimed_at DESC,i.id DESC LIMIT 21"""
+        )
+        if not rows:
+            raise SensoryClaimConflict("execution ownership record unavailable")
+        first = rows[0]
+        progress = None
+        if first["sequence"] is not None:
+            age = first["age_seconds"]
+            # Negative ages (including clock rollback) cannot establish freshness.
+            fresh = age is not None and 0 <= age <= PROGRESS_FRESH_SECONDS
+            held = bool(first["held"])
+            state = ("recent_checkpoint" if fresh else "stale_checkpoint") if held else "released"
+            progress = {
+                "sequence": int(first["sequence"]), "phase": first["phase"],
+                "recorded_at": first["recorded_at"], "age_seconds": age,
+                "state": state, "inbox_id": first["progress_inbox_id"],
+                "cycle_id": first["progress_cycle_id"],
+            }
+        return {
+            "progress": progress,
+            "contract": "durable-claims-v1",
+            "generation": int(first["generation"]),
+            "held": bool(first["held"]),
+            "acquired_at": first["acquired_at"],
+            "items": [{"id": str(row["inbox_id"]), "status": row["status"],
+                       "attempts": int(row["attempts"]), "claimed_at": row["claimed_at"]}
+                      for row in rows[:20] if row["inbox_id"] is not None],
+            "truncated": len(rows) > 20,
+        }
 
     def reconciliation_report(self, *, limit: int = 20) -> dict[str, Any]:
         """Read-only offline forensic report; never grants authority to retry.
@@ -373,7 +549,8 @@ class TursoSensoryInbox:
         return StagedCycleEvents(history, revision, {row["id"]: row for row in rows})
 
     def commit_staged_cycle(self, reservation: tuple[str, int], item: dict[str, Any],
-                            result: Any, staged: StagedCycleEvents) -> None:
+                            result: Any, staged: StagedCycleEvents, *,
+                            prediction_service=None) -> None:
         """Commit core cognitive events, identities, counts and journal together.
 
         No external computation here. A mismatched owner, history revision,
@@ -447,6 +624,7 @@ class TursoSensoryInbox:
                                     for key in ("statement", "confidence", "state", "version")):
                 raise SensoryClaimConflict("belief projection diverges from canonical history")
         now = self._now()
+        committed_result = result
         with self._transaction() as conn:
             self._fence(conn, reservation)
             actual = _rows(conn.execute("SELECT * FROM beliefs WHERE id=?", (str(result.belief_id),)))
@@ -461,7 +639,46 @@ class TursoSensoryInbox:
             ).fetchall()
             if len(changed) != 1:
                 raise SensoryClaimConflict("completion requires the active processing claim")
-            for event in staged.events:
+            commit_events = list(staged.events)
+            if prediction_service is not None:
+                # Same-database deterministic work belongs in the core atomic
+                # transaction, not a best-effort post-commit callback.
+                from ..endogenous import ENDOGENOUS_SOURCE_KEY
+                from ..prediction import Prediction
+                from .turso_learning_store import TursoPredictionStore
+
+                predictions = prediction_service.predictions
+                ledger = prediction_service.event_store
+                if (not isinstance(predictions, TursoPredictionStore) or predictions.db is not self.db
+                        or not isinstance(ledger, TursoEventStore) or ledger.db is not self.db):
+                    raise SensoryClaimConflict("cycle forecast requires shared durable stores")
+                if result.prediction_ids or completions[0].payload.get("prediction_ids"):
+                    raise SensoryClaimConflict("staged core must not preallocate predictions")
+                accepted = _rows(conn.execute(
+                    "SELECT claim,source_key FROM brain_sensory_inbox WHERE id=?", (item_id,)))
+                if len(accepted) != 1 or accepted[0]["claim"] != item["claim"] or accepted[0]["source_key"] != item["source_key"]:
+                    raise SensoryClaimConflict("cycle forecast claim mismatch")
+                statement = accepted[0]["claim"].strip() or "next observation supports current focus"
+                identity = uuid5(NAMESPACE_URL, f"brain:cycle-forecast:v1:{result.cycle_id}")
+                prediction = Prediction(
+                    statement=f"Endogenous forecast: observation will support [{statement}]",
+                    expected_value=.55, confidence=.45, horizon=timedelta(hours=24),
+                    belief_id=result.belief_id, source_keys=[ENDOGENOUS_SOURCE_KEY],
+                    id=identity, created_at=completions[0].occurred_at,
+                    metadata={"endogenous": True, "claim": statement[:200],
+                              "cycle_id": str(result.cycle_id),
+                              "source_key": accepted[0]["source_key"],
+                              "forecast_contract": "brain:cycle-forecast:v1"},
+                )
+                forecast = predictions._insert_cycle_forecast(conn, prediction)
+                committed_result = replace(result, prediction_ids=[prediction.id],
+                                           event_ids=[*result.event_ids, forecast.id])
+                completion = completions[0]
+                commit_events = [
+                    replace(event, payload={**event.payload, "prediction_ids": [str(prediction.id)]})
+                    if event.id == completion.id else event for event in commit_events
+                ]
+            for event in commit_events:
                 # No silent duplicate acceptance, including archived identities.
                 conn.execute("INSERT INTO brain_event_ids(id,occurred_at) VALUES (?,?)",
                              (str(event.id), _iso(event.occurred_at)))
@@ -502,7 +719,10 @@ class TursoSensoryInbox:
             conn.execute(
                 """INSERT INTO brain_cognitive_cycle_journal
                    (inbox_id,cycle_id,claim_attempt,result,completed_at) VALUES (?,?,?,?,?)""",
-                (item_id, str(result.cycle_id), attempt, _json_dumps(result), now))
+                (item_id, str(result.cycle_id), attempt, _json_dumps(committed_result), now))
+        # Publish cache/response only after all durable effects commit.
+        result.prediction_ids = committed_result.prediction_ids
+        result.event_ids = committed_result.event_ids
 
     def complete_cycle(self, item: dict[str, Any], result: Any) -> None:
         # Legacy completion cannot bypass the staged bundle of a fenced owner.

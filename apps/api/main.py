@@ -266,7 +266,7 @@ app.add_middleware(
 _API_KEY_ENV_VAR = "BRAIN_API_KEY"
 log = get_logger("api")
 
-_PUBLIC_PATHS = frozenset({"/health", "/ready"})
+_PUBLIC_PATHS = frozenset({"/health", "/ready", "/cognitive-activity"})
 
 
 #: Routes answered from the cached projection rather than from PostgreSQL

@@ -3,6 +3,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { observe, decodeKeyedReceipt, SIGNAL_KEY_PATTERN, ReadFailure, type Surface, type Observation, type Receipt } from "@/lib/operator-foundation";
 import styles from "./OperatorFoundation.module.css";
+import { CognitiveActivity } from "./CognitiveActivity";
 
 const SECTIONS: { id: Surface; name: string }[] = [
   { id: "health", name: "Runtime" }, { id: "beliefs", name: "Beliefs" },
@@ -167,6 +168,7 @@ export function OperatorFoundation() {
         <button type="button" onClick={signOut} disabled={signingOut || lookingUp || commandState === "sending"}>{signingOut ? "Signing out" : "Sign out"}</button>
       </header>
       {logoutError && <p role="alert">Sign-out could not be confirmed. Try again.</p>}
+      {!sessionLost && <CognitiveActivity onUnauthorized={invalidateSession} />}
       <section className={styles.panel} aria-labelledby="command-heading">
         <h2 id="command-heading">Command intake</h2>
         <form onSubmit={submit}>

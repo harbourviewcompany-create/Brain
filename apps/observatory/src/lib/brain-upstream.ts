@@ -28,7 +28,7 @@ const PUBLIC_UPSTREAM_PATHS = new Set(["health", "ready"]);
 
 const ALLOWED_PREFIXES = [
   "health", "ready", "beliefs", "learn", "predictions", "signals", "evidence",
-  "working-memory", "learning-events", "opportunities", "approvals", "contradictions",
+  "working-memory", "learning-events", "cognitive-activity", "opportunities", "approvals", "contradictions",
   "curiosity", "sources", "outcomes", "formula-runs", "acceptance-reports", "edges",
   "tick", "runner", "money-lanes", "revenue-signals", "revenue-experiments",
   "daily-revenue-report", "organism", "explain", "snapshot",

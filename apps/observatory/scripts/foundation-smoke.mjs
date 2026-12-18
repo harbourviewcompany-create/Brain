@@ -15,6 +15,7 @@ for (const [name, engine, device, touch] of [
   let browser, context, page;
   const steps = [];
   let requests = 0, writes = 0;
+  const activityRequests = [];
   const measurements = { startupMs: null, navigationMs: [], largeObservationMs: null, recoveryMs: null, idleRequests: null, largeReturned: null, largeRendered: null };
   try {
     browser = await engine.launch();
@@ -23,7 +24,19 @@ for (const [name, engine, device, touch] of [
     await context.tracing.start({ screenshots: true, snapshots: true, sources: false });
     page = await context.newPage();
     page.on("pageerror", e => exceptions.push(e.message)); page.on("crash", () => exceptions.push("browser crashed"));
-    page.on("request", r => { if (new URL(r.url()).pathname.startsWith("/api/brain/")) requests++; });
+    page.on("request", r => {
+      const pathname = new URL(r.url()).pathname;
+      if (pathname === "/api/brain/cognitive-activity") activityRequests.push(performance.now());
+      else if (pathname.startsWith("/api/brain/")) requests++;
+    });
+    // Explicit UI-only synthetic contract fixture; canonical integration tests
+    // separately exercise the authenticated Python endpoint against SQLite.
+    let activityMode = "success";
+    await page.route("**/api/brain/cognitive-activity", route => route.fulfill({
+      status: activityMode === "success" ? 200 : 503, contentType:"application/json",
+      body: JSON.stringify({contract:"recorded-cognition-v1",observed_at:"2026-12-15T12:00:00Z",truncated:false,items:[],
+        execution:{contract:"durable-claims-v1",generation:1,held:true,acquired_at:"2026-12-15T12:00:00Z",truncated:false,items:[{id:"fixture-claim",status:"processing",attempts:1,claimed_at:"2026-12-15T12:00:00Z"}]}})
+    }));
     page.setDefaultTimeout(20000);
     const activate = async locator => touch ? locator.tap() : locator.click();
     await page.addInitScript(() => {
@@ -37,7 +50,8 @@ for (const [name, engine, device, touch] of [
     measurements.startupMs = Math.round(performance.now() - startupStart);
     assert.equal(await page.locator("canvas").count(),0);
     assert.equal(requests,1,"foundation startup should request one runtime surface");
-    steps.push("real authenticated health; one read");
+    assert.equal(activityRequests.length,0,"background activity must not compete with startup");
+    steps.push("real authenticated health; one startup read");
     await activate(page.getByRole("button",{name:"Beliefs",exact:true}));
     await page.getByText("Observation received",{exact:true}).waitFor();
     await page.route("**/api/brain/beliefs", route => route.fulfill({ status:200,contentType:"application/json",body:'{"items":[null]}' }));
@@ -97,6 +111,16 @@ for (const [name, engine, device, touch] of [
     measurements.idleRequests = requests-beforeIdle;
     assert.equal(measurements.idleRequests,0,"manual foundation must not poll in idle window");
     steps.push("12 real surface transitions; no idle reads during 2s observation window");
+    await page.getByText("Claimed · completion unconfirmed",{exact:true}).waitFor();
+    assert.ok(activityRequests.length >= 1);
+    activityMode = "failure";
+    await page.getByText("Current observation unavailable; previous records are historical.",{exact:true}).waitFor();
+    assert.equal(await page.getByText("Claimed · completion unconfirmed",{exact:true}).count(),1);
+    activityMode = "success";
+    await page.getByText("Latest recorded activity received",{exact:true}).waitFor();
+    assert.ok(activityRequests.length >= 3);
+    for(let i=1;i<activityRequests.length;i++) assert.ok(activityRequests[i]-activityRequests[i-1]>=4900,"background requests must respect the five-second budget");
+    steps.push("separate bounded activity polling; failure and recovery; no false liveness");
     // Intercept writes only in the test: no real cognitive mutation even in the fixture.
     let originalBody;
     await page.route("**/api/brain/signals/keyed", route => { writes++; originalBody=route.request().postData(); return route.fulfill({status:502,contentType:"application/json",body:"{}"}); });
@@ -157,6 +181,7 @@ for (const [name, engine, device, touch] of [
       assert.equal(await page.getByRole("button",{name:"Inspect signal history"}).isEnabled(),false);
       assert.equal(writes,4);
     } finally { releaseWrite(); }
+    assert.equal(await page.getByRole("heading",{name:"Cognitive activity",exact:true}).count(),0);
     assert.deepEqual(exceptions,[]);
     steps.push("expired session fences late command response and clears sensitive state");
     console.log("Foundation "+name+": PASS");
@@ -164,7 +189,7 @@ for (const [name, engine, device, touch] of [
     failures.push(name+": "+String(error)); console.error(name+": "+String(error));
     if(page&&!page.isClosed()) await page.screenshot({path:"evidence/foundation-"+name+"-failure.png",timeout:5000}).catch(()=>{});
   } finally {
-    await writeFile("evidence/foundation-"+name+".json",JSON.stringify({steps,requests,writes,exceptions,measurements},null,2));
+    await writeFile("evidence/foundation-"+name+".json",JSON.stringify({steps,requests,activityRequests:activityRequests.length,writes,exceptions,measurements},null,2));
     if(context) { await context.tracing.stop({path:"evidence/foundation-"+name+"-trace.zip"}).catch(()=>{}); await context.close().catch(()=>{}); }
     if(browser) await browser.close().catch(()=>{});
   }

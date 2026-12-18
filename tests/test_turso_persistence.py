@@ -598,8 +598,11 @@ def test_graph_assertion_preserves_existing_node_and_evidence(db):
     store = TursoBrainStore(db=db)
     node = Node("institution", "established", {"country": "CA"}, id=uid(10))
     store.upsert_node(node)
+    from brain.runtime import BrainRuntime
+    runtime = BrainRuntime(store)
+    belief = runtime.create_belief("report")
     evidence = Evidence("report", "source", .7)
-    store.save(evidence)
+    runtime.learn(belief, evidence, True)
     edge = Edge(node.id, uid(20), "supports", evidence_ids={evidence.id})
     result = store.assert_graph_edge(edge, operation_id=uid(50))
     assert result["knowledge_status"] == "operator_assertion_unverified"
@@ -847,3 +850,74 @@ def test_direct_authorized_belief_learning_preserves_core_event_contract(db):
         with pytest.raises(ValueError, match="authorized cognitive transaction"):
             store.append(record)
     assert store.read_all() == history
+
+
+@pytest.mark.parametrize("kind", ["new_belief", "new_evidence", "changed_belief", "changed_evidence"])
+def test_detached_projection_save_rejected_without_state_change(db, kind):
+    from dataclasses import replace
+    from brain.domain import Belief, Evidence
+    from brain.runtime import BrainRuntime
+
+    store = TursoBrainStore(db=db)
+    runtime = BrainRuntime(store)
+    belief = runtime.create_belief("claim")
+    evidence = Evidence("report", "source", .7)
+    updated = runtime.learn(belief, evidence, True)
+    before = store.read_all()
+    state = {table: db.fetchall(f"SELECT * FROM {table}") for table in
+             ("beliefs", "evidence", "belief_evidence", "brain_event_ids", "brain_event_type_counts")}
+    candidate = {
+        "new_belief": Belief("unrecorded claim"),
+        "new_evidence": Evidence("unrecorded report", "source", .9),
+        "changed_belief": replace(updated, confidence=.99),
+        "changed_evidence": replace(evidence, claim="rewritten report"),
+    }[kind]
+    with pytest.raises(ValueError, match="audited cognitive transaction"):
+        store.save(candidate)
+    assert store.read_all() == before
+    for table, rows in state.items():
+        assert db.fetchall(f"SELECT * FROM {table}") == rows
+    assert store.beliefs[updated.id] == updated
+    assert store.evidence[evidence.id] == evidence
+
+
+def test_direct_learning_refuses_archived_evidence_identity_with_missing_projection(db):
+    from brain.domain import Evidence, utcnow
+    from brain.runtime import BrainRuntime
+
+    store = TursoBrainStore(db=db)
+    runtime = BrainRuntime(store)
+    first = runtime.create_belief("first")
+    evidence = Evidence("report", "source", .7)
+    runtime.learn(first, evidence, True)
+    second = runtime.create_belief("second")
+    store.event_store.compact_before(utcnow() + timedelta(seconds=1))
+    # Simulate corruption of the historical projection. Do not repair or reuse.
+    db.execute("DELETE FROM belief_evidence WHERE evidence_id=?", (str(evidence.id),))
+    db.execute("DELETE FROM evidence WHERE id=?", (str(evidence.id),))
+    db.commit()
+    before = store.read_all()
+    with pytest.raises(ValueError, match="evidence identity already exists"):
+        runtime.learn(second, evidence, True)
+    assert store.read_all() == before
+    assert db.fetchone("SELECT id FROM evidence WHERE id=?", (str(evidence.id),)) is None
+    assert db.fetchone("SELECT version FROM beliefs WHERE id=?", (str(second.id),))["version"] == 1
+
+
+def test_direct_learning_compare_and_swap_failure_rolls_back_evidence(db):
+    from brain.domain import Evidence
+    from brain.runtime import BrainRuntime
+
+    store = TursoBrainStore(db=db)
+    runtime = BrainRuntime(store)
+    belief = runtime.create_belief("claim")
+    before = store.read_all()
+    db.execute("CREATE TRIGGER ignore_belief_update BEFORE UPDATE ON beliefs "
+               "BEGIN SELECT RAISE(IGNORE); END")
+    db.commit()
+    with pytest.raises(ValueError, match="stale belief projection version"):
+        runtime.learn(belief, Evidence("report", "source", .7), True)
+    assert store.read_all() == before
+    assert db.fetchone("SELECT count(*) AS n FROM evidence")["n"] == 0
+    assert db.fetchone("SELECT count(*) AS n FROM belief_evidence")["n"] == 0
+    assert db.fetchone("SELECT version FROM beliefs")["version"] == 1

@@ -118,11 +118,16 @@ try {
   mkdirSync(compiled);
   execFileSync(process.execPath,["node_modules/typescript/bin/tsc","src/lib/operator-foundation.ts","--outDir",compiled,"--module","esnext","--target","es2022","--moduleResolution","bundler","--strict"],{stdio:"inherit",env:safeEnv});
   renameSync(path.join(compiled,"operator-foundation.js"),path.join(compiled,"operator-foundation.mjs"));
-  const {SURFACES,decodeObservation,decodeReceipt,decodeKeyedReceipt}=await import(pathToFileURL(path.join(compiled,"operator-foundation.mjs")).href);
+  const {SURFACES,decodeObservation,decodeReceipt,decodeKeyedReceipt,decodeCognitiveActivity}=await import(pathToFileURL(path.join(compiled,"operator-foundation.mjs")).href);
   backend=startPython(); await waitBackend(backend);
   frontend=startNext(); await waitFor(browserBase+"/login",frontend);
   assert.equal((await response("/api/brain/beliefs")).status,401);
   const cookie=await login();
+  assert.equal((await response("/api/brain/cognitive-activity")).status,401);
+  const activity=decodeCognitiveActivity(await read("cognitive-activity",cookie));
+  assert.ok(activity.execution,"canonical runtime must expose durable ownership");
+  assert.equal(activity.execution.held,false);
+  assert.equal(activity.execution.items.length,0);
   const health=await read("health",cookie);
   assert.equal(health.persistence,"turso");
   assert.equal(health.database,"connected");
