@@ -5,7 +5,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Any, Callable
-from uuid import uuid4
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from .cycle import CognitiveCycle, CognitiveStimulus
 from .domain import Outcome
@@ -31,9 +31,56 @@ class ContinuousCognitionRunner:
     auto_predict: bool = True
     night_check_every: int = 3
     _idle_cycles: int = 0
+    execution_reservation: tuple[str, int] | None = None
+
+    def _progress(self, phase: str, *, inbox_id=None, cycle_id=None) -> None:
+        report = getattr(self.inbox, "report_progress", None)
+        if self.execution_reservation is not None and callable(report):
+            report(self.execution_reservation, phase, inbox_id=inbox_id, cycle_id=cycle_id)
 
     def run_once(self) -> bool:
-        item = self.inbox.claim_next()
+        acquire = getattr(self.inbox, "acquire_execution", None)
+        if self.execution_reservation is None and callable(acquire):
+            reservation = acquire()
+            if reservation is None:
+                return False
+            self.execution_reservation = reservation
+            try:
+                self._progress("rehydrating")
+                self.cycle._belief_cache.clear()
+                self.cycle.hydrate_beliefs(from_checkpoint=False)
+                result = self._run_once_owned()
+                self._progress("tick_finished")
+                self.inbox.release_execution(reservation)
+                self.drain_deferred_learning()
+                return result
+            finally:
+                # On failure retain durable ownership for reconciliation.
+                self.execution_reservation = None
+        return self._run_once_owned()
+
+    def drain_deferred_learning(self) -> dict[str, Any]:
+        store = getattr(self.learning, "predictions", None)
+        drain = getattr(store, "drain_deferred_outcome", None)
+        if not callable(drain):
+            return {"supported": False}
+        try:
+            result = drain(self.learning)
+            return {"supported": True, "processed": int(result is not None)}
+        except Exception as exc:
+            # The atomic receipt transaction rolls back, or a subsequent
+            # attempt can reconcile its committed receipt. Never guess success.
+            log.exception("deferred learning attempt did not complete")
+            return {"supported": True, "processed": 0, "error": type(exc).__name__}
+
+    def _claim_next(self) -> dict[str, Any] | None:
+        if self.execution_reservation is not None:
+            return self.inbox.claim_next(self.execution_reservation)
+        return self.inbox.claim_next()
+
+    def _run_once_owned(self) -> bool:
+        self._progress("checking_queue")
+        item = self._claim_next()
         if item is None:
             if not self.enable_endogenous:
                 return False
@@ -41,15 +88,22 @@ class ContinuousCognitionRunner:
         return self._process_inbox_item(item)
 
     def _process_inbox_item(self, item: dict[str, Any]) -> bool:
+        durable_completion = getattr(self.inbox, "complete_cycle", None)
+        prediction_committed = False
         try:
+            self._progress("claim_processing", inbox_id=item["id"])
             payload = dict(item.get("payload") or {})
-            result = self.cycle.process(
-                CognitiveStimulus(
+            metadata = dict(payload.get("metadata") or {})
+            if callable(durable_completion):
+                metadata["inbox_id"] = str(item["id"])
+                metadata["claim_attempt"] = int(item["attempts"])
+            stimulus = CognitiveStimulus(
                     content=item["content"],
                     source_id=item["source_key"],
                     claim=item["claim"],
                     source_reliability=float(payload.get("source_reliability", 0.5)),
                     supports=bool(payload.get("supports", True)),
+                    belief_id=UUID(str(payload["belief_id"])) if payload.get("belief_id") else None,
                     belief_statement=payload.get("belief_statement"),
                     belief_confidence=float(payload.get("belief_confidence", 0.5)),
                     commercial_upside=float(payload.get("commercial_upside", 0.0)),
@@ -59,19 +113,68 @@ class ContinuousCognitionRunner:
                     uncertainty_reduction=float(payload.get("uncertainty_reduction", 0.5)),
                     noise_probability=float(payload.get("noise_probability", 0.2)),
                     operator_burden=float(payload.get("operator_burden", 0.0)),
-                    metadata=payload.get("metadata", {}) or {},
+                    metadata=metadata,
                 )
-            )
-            self.cycle_runs.save(item["id"], result)
-            self.inbox.complete(item["id"])
+            stage = getattr(self.inbox, "stage_cycle", None)
+            if self.execution_reservation is not None and callable(stage):
+                # Current Turso heartbeat uses the core event-only cycle.
+                # Reject other persistence/learning configurations rather than
+                # allowing side writes to escape the staged transaction.
+                if (self.cycle.learning is not None or self.cycle.checkpoint_store is not None
+                        or callable(getattr(self.cycle.event_store, "save", None))):
+                    raise RuntimeError("unsupported staged cycle persistence configuration")
+                self._progress("staging", inbox_id=item["id"])
+                staged = stage(self.execution_reservation)
+                if hasattr(staged, "progress"):
+                    staged.progress = lambda event: self._progress(
+                        event.event_type, inbox_id=item["id"], cycle_id=event.correlation_id)
+                original = self.cycle.event_store
+                self.cycle.event_store = staged
+                try:
+                    self.cycle._belief_cache.clear()
+                    self.cycle.hydrate_beliefs(from_checkpoint=False)
+                    self._progress("computing", inbox_id=item["id"])
+                    result = self.cycle.process(stimulus)
+                finally:
+                    self.cycle.event_store = original
+                self._progress("committing", inbox_id=item["id"], cycle_id=result.cycle_id)
+                if self.auto_predict and self.learning is not None:
+                    self.inbox.commit_staged_cycle(self.execution_reservation, item, result, staged,
+                                                   prediction_service=self.learning)
+                    prediction_committed = True
+                else:
+                    self.inbox.commit_staged_cycle(self.execution_reservation, item, result, staged)
+                self._progress("committed", inbox_id=item["id"], cycle_id=result.cycle_id)
+            else:
+                result = self.cycle.process(stimulus)
+                if callable(durable_completion):
+                    durable_completion(item, result)
+            if callable(durable_completion):
+                self.cycle_runs.save(item["id"], result)
+            else:
+                self.cycle_runs.save(item["id"], result)
+                self.inbox.complete(item["id"])
+            self._progress("post_cycle", inbox_id=item["id"], cycle_id=result.cycle_id)
             self._after_cycle(
                 result,
                 claim=item["claim"],
                 content=item["content"],
                 source_key=item["source_key"],
+                prediction_committed=prediction_committed,
             )
             return True
         except Exception as exc:
+            if callable(durable_completion):
+                # Preserve any partially committed cognitive effects for audit;
+                # never repeat an ambiguous claim. A completed row is immutable.
+                if self.execution_reservation is not None:
+                    self.inbox.fail_claim(item, type(exc).__name__, self.execution_reservation)
+                else:
+                    self.inbox.fail_claim(item, type(exc).__name__)
+                log.exception("durable cognitive claim failed", extra={"inbox_id": str(item["id"])})
+                # Do not let the enclosing heartbeat release ownership or
+                # continue another cycle after ambiguous effects.
+                raise
             attempts = int(item.get("attempts") or 0)
             if attempts + 1 >= self.max_attempts:
                 self.inbox.fail(item["id"], str(exc), retry=False)
@@ -80,6 +183,7 @@ class ContinuousCognitionRunner:
             return True
 
     def _run_endogenous(self) -> bool:
+        self._progress("endogenous")
         self._idle_cycles += 1
         beliefs = list(getattr(self.cycle, "_belief_cache", {}).values())
         status = self.status_provider() if self.status_provider else {}
@@ -96,6 +200,16 @@ class ContinuousCognitionRunner:
         )
         if thought is None:
             return False
+
+        if callable(getattr(self.inbox, "complete_cycle", None)):
+            # A generated thought must enter the same durable queue and acquire
+            # a database claim before processing, just like an observation.
+            self.inbox.enqueue(
+                source_key=thought.source_key, content=thought.content,
+                claim=thought.claim, payload=thought.as_inbox_payload(),
+            )
+            item = self._claim_next()
+            return self._process_inbox_item(item) if item is not None else False
 
         inbox_id = self._enqueue_thought(thought)
         try:
@@ -144,7 +258,8 @@ class ContinuousCognitionRunner:
                     log.exception("inbox item could not be marked failed", extra={"inbox_id": str(inbox_id)})
             return False
 
-    def _after_cycle(self, result: Any, *, claim: str, content: str, source_key: str) -> None:
+    def _after_cycle(self, result: Any, *, claim: str, content: str, source_key: str,
+                     prediction_committed: bool = False) -> None:
         beliefs = list(getattr(self.cycle, "_belief_cache", {}).values())
         self.mind.try_auto_resolve_from_claim(claim, content)
         try:
@@ -158,7 +273,7 @@ class ContinuousCognitionRunner:
             )
         except Exception:
             log.exception("focus broadcast failed", extra={"source_key": source_key})
-        if self.auto_predict and self.learning is not None:
+        if self.auto_predict and self.learning is not None and not prediction_committed:
             self._emit_prediction(claim=claim, result=result, source_key=source_key)
         self._update_self_model(claim=claim, beliefs=beliefs)
         try:
@@ -189,7 +304,10 @@ class ContinuousCognitionRunner:
                 },
             )
             if hasattr(self.learning, "create_prediction"):
-                self.learning.create_prediction(pred)
+                if self.execution_reservation is None:
+                    self.learning.create_prediction(pred)
+                else:
+                    self.learning.create_prediction(pred, reservation=self.execution_reservation)
             elif hasattr(self.learning, "emit_prediction"):
                 self.learning.emit_prediction(pred)
         except Exception:
@@ -205,11 +323,14 @@ class ContinuousCognitionRunner:
         edge_ids: list | None = None,
         action_id=None,
         prediction_id=None,
+        outcome_id: UUID | None = None,
     ) -> Any:
         if self.learning is None:
             return None
+        identity = outcome_id or uuid4()
         outcome = Outcome(
-            action_id=action_id or uuid4(),
+            id=identity,
+            action_id=action_id or uuid5(NAMESPACE_URL, f"brain:runner-outcome-action:v1:{identity}"),
             value_created=value_created,
             prediction_accuracy=prediction_accuracy,
             operator_time_cost=operator_time_cost,
@@ -217,6 +338,21 @@ class ContinuousCognitionRunner:
             edge_ids=list(edge_ids or []),
             prediction_id=prediction_id if prediction_id is not None else None,
         )
+        durable = getattr(getattr(self.learning, "predictions", None), "enqueue_deferred_outcome", None)
+        if callable(durable):
+            options = dict(prediction_id=prediction_id, edge_ids=list(edge_ids or []) or None,
+                           source_keys=list(source_keys or [ENDOGENOUS_SOURCE_KEY]), evidence_id=None)
+            # Submission failures must be visible; never acknowledge work that
+            # may not have been accepted. Once accepted, only the durable queue
+            # can authorize subsequent attempts, not the disposable buffer.
+            operation_id = durable(self.learning, outcome, **options)
+            try:
+                result = self.learning.predictions.execute_deferred_outcome(self.learning, operation_id)
+            except Exception:
+                log.exception("accepted deferred outcome remains pending", extra={"outcome_id": str(identity)})
+                return None
+            self.mind.buffer_outcome(outcome)
+            return result
         try:
             if hasattr(self.learning, "record_outcome"):
                 result = self.learning.record_outcome(

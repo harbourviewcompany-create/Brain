@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import timedelta
+import time
 from threading import Lock
 from typing import Any
 from uuid import UUID
@@ -14,7 +15,7 @@ from .learning import LearningService
 from .memory import InMemoryBrainStore
 from .prediction import Prediction
 from .runner import ContinuousCognitionRunner
-from .sensory_inbox import InMemorySensoryInbox, InboxItem
+from .sensory_inbox import InMemorySensoryInbox, InboxItem, SignalIdempotencyUnsupported
 
 
 def _postgres_pool_for(store: Any) -> Any | None:
@@ -114,6 +115,7 @@ class HeartbeatService:
         *,
         content: str,
         claim: str,
+        belief_id: UUID | None = None,
         source_key: str = "operator",
         source_reliability: float = 0.7,
         supports: bool = True,
@@ -127,10 +129,12 @@ class HeartbeatService:
         noise_probability: float = 0.2,
         operator_burden: float = 0.0,
         metadata: dict[str, Any] | None = None,
+        idempotency_key: UUID | None = None,
     ) -> InboxItem:
         payload = {
             "source_reliability": source_reliability,
             "supports": supports,
+            "belief_id": str(belief_id) if belief_id is not None else None,
             "belief_statement": belief_statement or claim,
             "belief_confidence": belief_confidence,
             "novelty": novelty,
@@ -142,6 +146,12 @@ class HeartbeatService:
             "operator_burden": operator_burden,
             "metadata": dict(metadata or {}),
         }
+        if idempotency_key is not None:
+            enqueue = getattr(self.inbox, "enqueue_idempotent", None)
+            if not callable(enqueue) or not getattr(self.inbox, "records_enqueue_event", False):
+                raise SignalIdempotencyUnsupported("durable keyed acceptance is unavailable")
+            return enqueue(idempotency_key=idempotency_key, source_key=source_key,
+                           content=content, claim=claim, payload=payload)
         queued = self.inbox.enqueue(
             source_key=source_key,
             content=content,
@@ -160,7 +170,7 @@ class HeartbeatService:
                 claim=claim,
                 payload=payload,
             )
-        if hasattr(self.event_store, "append"):
+        if hasattr(self.event_store, "append") and not getattr(self.inbox, "records_enqueue_event", False):
             self.event_store.append(
                 BrainEvent(
                     "signal.enqueued",
@@ -178,6 +188,16 @@ class HeartbeatService:
 
     def bootstrap_mind(self) -> int:
         if self._bootstrapped:
+            return len(self._cycle._belief_cache)
+
+        bootstrap = getattr(self.inbox, "bootstrap_foundations", None)
+        if callable(bootstrap):
+            # No caller-supplied beliefs, ambient owner lookup or cache writes
+            # before commit. Direct legacy entry uses the clean unowned gate.
+            bootstrap(self._runner.execution_reservation)
+            self._cycle._belief_cache.clear()
+            self._cycle.hydrate_beliefs(from_checkpoint=False)
+            self._bootstrapped = True
             return len(self._cycle._belief_cache)
 
         existing_statements = {
@@ -209,7 +229,36 @@ class HeartbeatService:
         return len(self._cycle._belief_cache)
 
     def tick(self, *, max_items: int = 1) -> dict[str, Any]:
+        acquire = getattr(self.inbox, "acquire_execution", None)
+        if not callable(acquire):
+            return self._tick_owned(max_items=max_items)
+        reservation = acquire()
+        if reservation is None:
+            return {"ticks": self._ticks, "processed_this_call": 0,
+                    "total_processed": self._processed, "cycles": [],
+                    "inbox": self.inbox.stats(), "execution": "blocked",
+                    "ownership": self.inbox.execution_status()}
+        # Rehydrate under exclusive ownership before any bootstrap or cycle.
+        # A failure is intentionally NOT released; partial writes require
+        # reconciliation before another writer may continue.
+        self._runner.execution_reservation = reservation
+        try:
+            self._runner._progress("rehydrating")
+            self._cycle._belief_cache.clear()
+            self._cycle.hydrate_beliefs(from_checkpoint=False)
+            self._bootstrapped = False
+            result = self._tick_owned(max_items=max_items)
+            self._runner._progress("tick_finished")
+        finally:
+            self._runner.execution_reservation = None
+        self.inbox.release_execution(reservation)
+        deferred = self._runner.drain_deferred_learning()
+        return {**result, "execution": "completed", "ownership_generation": reservation[1],
+                "deferred_learning": deferred}
+
+    def _tick_owned(self, *, max_items: int = 1) -> dict[str, Any]:
         if not self._bootstrapped:
+            self._runner._progress("bootstrapping")
             self.bootstrap_mind()
         processed: list[dict[str, Any]] = []
         for _ in range(max(1, max_items)):
@@ -246,6 +295,10 @@ class HeartbeatService:
         }
 
     def run_forever(self) -> None:
+        if callable(getattr(self.inbox, "acquire_execution", None)):
+            while True:
+                self.tick()
+                time.sleep(self.idle_sleep_seconds)
         self.bootstrap_mind()
         self._runner.run_forever()
 
@@ -266,7 +319,10 @@ class HeartbeatService:
             source_keys=["endogenous"],
         )
         try:
-            return self.learning.create_prediction(pred)
+            reservation = self._runner.execution_reservation
+            if reservation is None:
+                return self.learning.create_prediction(pred)
+            return self.learning.create_prediction(pred, reservation=reservation)
         except Exception:
             return None
 
@@ -304,6 +360,14 @@ class HeartbeatService:
             "belief_cache_size": len(self._cycle._belief_cache),
             "bootstrapped": self._bootstrapped,
         }
+        if callable(getattr(self.inbox, "execution_status", None)):
+            out["ownership"] = self.inbox.execution_status()
+        deferred = getattr(getattr(self.learning, "predictions", None), "deferred_status", None)
+        if callable(deferred):
+            out["deferred_learning"] = deferred()
+            retry_status = getattr(self.learning.predictions, "deferred_retry_status", None)
+            if callable(retry_status):
+                out["deferred_retry_control"] = retry_status()
         try:
             out["mind"] = self._runner.mind.status()
         except Exception:
@@ -319,6 +383,7 @@ class HeartbeatService:
         action_id: UUID | None = None,
         source_keys: list[str] | None = None,
         edge_ids: list[UUID] | None = None,
+        outcome_id: UUID | None = None,
     ) -> Any:
         return self._runner.inject_outcome(
             value_created=value_created,
@@ -327,6 +392,7 @@ class HeartbeatService:
             action_id=action_id,
             source_keys=source_keys,
             edge_ids=edge_ids,
+            outcome_id=outcome_id,
         )
 
 

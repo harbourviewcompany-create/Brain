@@ -428,7 +428,10 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
   const hist=await compile("src/lib/historical-memory.ts");
   const commandUrl=await compile("src/lib/executive-command.ts");
   const command=await import(commandUrl);
-  const modelUrl=await compile("src/lib/executive-model.ts",{"./historical-memory":hist,"./executive-command":commandUrl});
+  const reasoningUrl=await compile("src/lib/propositional-reasoning.ts");
+  const workspaceUrl=await compile("src/lib/cognitive-workspace.ts",{"./propositional-reasoning":reasoningUrl});
+  const plannerUrl=await compile("src/lib/investigation-planner.ts",{"./historical-memory":hist,"./propositional-reasoning":reasoningUrl});
+  const modelUrl=await compile("src/lib/executive-model.ts",{"./historical-memory":hist,"./executive-command":commandUrl,"./cognitive-workspace":workspaceUrl,"./investigation-planner":plannerUrl});
   const m=await import(modelUrl);
   assert(m.executiveMode({})==="legacy","existing production executive remains selected until explicit cutover");
   assert(m.executiveMode({BRAIN_EXECUTIVE_MODE:"anchored"})==="anchored","explicit anchored runtime mode selected");
@@ -439,7 +442,9 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
   const configured=Object.fromEntries(m.anchoredKeys.map(k=>[k,"fixture-only"]));
   assert(m.executiveActivationReadiness({...configured,BRAIN_EXECUTIVE_MODE:"anchored",VERCEL_ENV:"preview"}).configured&&
     !m.executiveActivationReadiness({...configured,BRAIN_EXECUTIVE_MODE:"anchored",VERCEL_ENV:"preview"}).production_enabled,"preview configuration never enables production execution");
-  const {executiveLedger}=await import(await compile("src/lib/executive-ledger.ts",{"./historical-memory":hist,"./executive-model":modelUrl,"./executive-command":commandUrl}));
+  const recoveryUrl=await compile("src/lib/cognitive-recovery.ts");
+  const {executiveFailure,executiveStage}=await import(recoveryUrl);
+  const {executiveLedger}=await import(await compile("src/lib/executive-ledger.ts",{"./historical-memory":hist,"./executive-model":modelUrl,"./executive-command":commandUrl,"./cognitive-recovery":recoveryUrl,"./investigation-planner":plannerUrl}));
   const objects=new Map();let etag=0, loseAck=false;
   const storage={read:async p=>objects.has(p)?structuredClone(objects.get(p)):null,
     create:async(p,value)=>{if(objects.has(p))throw Error("exists");objects.set(p,{value:structuredClone(value),etag:String(++etag)});},
@@ -453,6 +458,33 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
     return {source,observedAt:now,raw:missing?null:raw,failure:missing?"unavailable":null};
   });
   const clock=()=>now;
+  // Inject failures into the production CAS implementation, never a live store.
+  async function failureAt(operation,stage,publication){
+    let failure=null;
+    try{await operation();}catch(error){failure=executiveFailure(error);}
+    assert(failure?.stage===stage&&failure?.publication===publication&&failure?.automatic_retry===false,"safe executive stage: "+stage);
+    assert(!JSON.stringify(failure).includes("private-provider-secret"),"provider diagnostics never disclose raw exception");
+  }
+  const broken=()=>{throw Error("private-provider-secret");};
+  const isolatedPrefix="fixture/failure-stages";
+  const isolated=executiveLedger(storage,digest,isolatedPrefix);
+  const isolatedHead=isolatedPrefix+"/head.json";
+  await failureAt(()=>executiveStage("checkpoint",broken),"checkpoint","not_started");
+  await failureAt(()=>executiveLedger({...storage,read:broken},digest,isolatedPrefix).run("operator",observe,clock),"executive_read","not_started");
+  await failureAt(()=>isolated.run("operator",observe,clock,undefined,broken),"command_scan","not_started");
+  await failureAt(()=>isolated.run("operator",observe,clock,undefined,undefined,broken),"memory_context","not_started");
+  await failureAt(()=>isolated.run("operator",broken,clock),"evidence_acquisition","not_started");
+  await failureAt(()=>executiveLedger({...storage,create:broken},digest,isolatedPrefix).run("operator",observe,clock),"immutable_event","not_started");
+  assert(!objects.has(isolatedHead),"pre-publication failure cannot advance the head");
+  await failureAt(()=>executiveLedger({...storage,publish:broken},digest,isolatedPrefix).run("operator",observe,clock),"head_publication","unconfirmed");
+  assert(!objects.has(isolatedHead),"failed publication does not promote orphan event");
+  let published=false;
+  const unconfirmed=executiveLedger({...storage,publish:async(...args)=>{await storage.publish(...args);published=true;},
+    read:async p=>{if(published&&p===isolatedHead)broken();return storage.read(p);}},digest,isolatedPrefix);
+  await failureAt(()=>unconfirmed.run("operator",observe,clock),"commit_readback","unconfirmed");
+  assert((await isolated.read()).state.sequence===1,"independent reader recovers committed event after lost readback");
+  assert((await isolated.run("operator",observe,clock)).status==="already_attempted","uncertain readback does not authorize duplicated attempt");
+  assert(executiveFailure(Error("private-provider-secret")).publication==="unconfirmed","unclassified exception conservatively ambiguous");
   const a=await ledger.run("scheduled",observe,clock);
   assert(a.latest.decision==="match"&&a.state.completed===1,"external source comparison commits supported knowledge");
   assert((await ledger.run("scheduled",observe,clock)).status==="already_attempted","same scheduled day idempotent");
@@ -517,6 +549,277 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
   rejected=false;try{m.verifyExecutiveEvent({...q.latest,commandBatch:q.latest.commandBatch.slice(1)},digest);}catch{rejected=true;}
   assert(rejected,"altered command references rejected");
   assert(objects.get("fixture/original").value===rootBytes,"command integration preserves immutable root");
+
+  const {buildUnifiedMemory,queryUnifiedMemory}=await import(await compile("src/lib/unified-memory.ts",{"./historical-memory":hist,"./executive-model":modelUrl}));
+  const {historicalDigest}=await import(hist);
+  const memoryRoot={version:"v",ticks:48,processed:48,identityDigest:"original",phase:"wake",focus:null,goals:[],goalLock:null,lastDelta:"original",lastCycle:null,selfPhase:"observing",sleepPressure:0,stress:0,wm:[],
+    beliefs:[{id:"b1",statement:"historical claim",confidence:0.5,state:"established",evidence_ids:["e1","absent"],contradiction_ids:["c1"]},{id:"b2",statement:"another claim",confidence:0.3,state:"hypothesis",evidence_ids:[],contradiction_ids:[]}],
+    evidence:[{id:"e1",claim:"original evidence",belief_ids:["b1"]}],predictions:[],outcomes:[],signals:[],contradictions:[{id:"c1",left:"b1",right:"b2"}],curiosity:[],learning:[],edges:[]};
+  const beforeMemory=JSON.stringify(memoryRoot);
+  const window=await ledger.history(8);
+  const graph=buildUnifiedMemory(memoryRoot,historicalDigest(memoryRoot),window);
+  assert(window.events.length===8&&!window.complete&&window.nextDigest!==null,"bounded history suffix is explicitly incomplete");
+  assert(graph.headSequence===142&&graph.checkpointCycles===48&&!graph.historyComplete&&!graph.independentRollbackAnchor,"checkpoint cycles and current sequence remain distinct");
+  assert(graph.edges.some(e=>e.from==="historical:belief:b1"&&e.to==="historical:evidence:e1"),"explicit historical evidence connected");
+  assert(graph.issues.some(i=>i.nodeId==="historical:evidence:e1"&&i.field==="source_id"),"missing source retained as unresolved");
+  assert(graph.issues.some(i=>i.reference==="historical:evidence:absent"),"dangling evidence recorded rather than invented");
+  assert(graph.edges.some(e=>e.relation==="based_on_observation")&&graph.nodes.some(n=>n.kind==="revision"),"verified executive observations and revisions connected");
+  assert(graph.nodes.some(n=>n.kind==="command_reference")&&graph.nodes.some(n=>n.kind==="attempt"&&n.label.includes("abstain")),"command references and abstention retained");
+  assert(!graph.edges.some(e=>e.from.startsWith("executive:")&&e.to.startsWith("historical:belief:")),"no invented semantic connections");
+  assert(JSON.stringify(memoryRoot)===beforeMemory,"projection never mutates checkpoint");
+  assert(queryUnifiedMemory(graph,"original evidence").total===1,"deterministic unified query");
+  assert(queryUnifiedMemory(graph,"",1).truncated,"query results explicitly bounded");
+  rejected=false;try{buildUnifiedMemory(memoryRoot,"f".repeat(64),window);}catch{rejected=true;}
+  assert(rejected,"unverified historical root rejected");
+  rejected=false;try{buildUnifiedMemory(memoryRoot,historicalDigest(memoryRoot),{...window,headSequence:143});}catch{rejected=true;}
+  assert(rejected,"incorrect head sequence rejected");
+  rejected=false;try{buildUnifiedMemory(memoryRoot,historicalDigest(memoryRoot),{...window,events:window.events.slice(1)});}catch{rejected=true;}
+  assert(rejected,"missing leading event rejected");
+  const freshLedger=executiveLedger(storage,digest,"fixture/empty");
+  const genesis=buildUnifiedMemory(memoryRoot,historicalDigest(memoryRoot),await freshLedger.history(8));
+  assert(genesis.historyComplete&&genesis.headSequence===0&&!genesis.nodes.some(n=>n.authority==="executive"),"empty executive history remains empty");
+  const lastEventPath="fixture/executive/events/"+window.events[window.events.length-2].digest+".json";
+  const oldEvent=objects.get(lastEventPath);objects.delete(lastEventPath);
+  rejected=false;try{await ledger.history(8);}catch{rejected=true;}
+  assert(rejected,"missing ancestor fails closed");objects.set(lastEventPath,oldEvent);
+
+  // Exercise the actual production execution path using the same isolated CAS
+  // adapter. A memory-aware event must replay alongside unchanged v1 events.
+  const cognitive=executiveLedger(storage,digest,"fixture/memory-guided");
+  const rooted={...memoryRoot,beliefs:[...memoryRoot.beliefs,{id:"dep",statement:"Next.js dependency version needs verification",confidence:0.3,state:"hypothesis",evidence_ids:["missing"],contradiction_ids:[]}]};
+  const rootHash=historicalDigest(rooted);
+  const prepare=async (h,state)=>m.prepareMemoryContext(buildUnifiedMemory(rooted,rootHash,h),state,h.headDigest);
+  now="2027-02-01T00:00:00.000Z";missing=false;different=false;
+  const legacy=await cognitive.run("operator",observe,clock,"dependency_currency");
+  now="2027-02-01T01:00:00.000Z";
+  const corroborated=await cognitive.run("operator",observe,clock,"dependency_currency",undefined,prepare);
+  assert(corroborated.latest.learningResult.kind==="confirmed_unchanged"&&!corroborated.latest.revision,"fresh corroboration does not inflate knowledge revisions");
+  assert(corroborated.state.knowledge.dependency_currency.digest===legacy.latest.revision.digest&&corroborated.state.completed===2,"corroboration preserves prior knowledge and counts evidence-complete attempts");
+  assert(corroborated.latest.memoryContext.headDigest===legacy.latest.digest&&corroborated.latest.memoryContext.objectives.dependency_currency.references.length===1,"pinned graph retrieves relevant historical context");
+  assert(corroborated.latest.memoryContext.objectives.dependency_currency.unresolvedReferences===1,"historical gaps remain explicit");
+  now="2027-02-01T02:00:00.000Z";
+  const changed=await cognitive.run("operator",async o=>(await observe(o)).map(v=>v.source==="npm_next_tags"?{...v,raw:JSON.stringify({latest:"15.5.24"})}:v),clock,"dependency_currency",undefined,prepare);
+  assert(changed.latest.learningResult.kind==="changed_knowledge"&&changed.latest.revision.supersedes===legacy.latest.revision.digest,"new evidence supersedes prior knowledge");
+  now="2027-02-01T03:00:00.000Z";missing=true;
+  const abstained=await cognitive.run("operator",observe,clock,"dependency_currency",undefined,prepare);
+  assert(abstained.latest.learningResult.kind==="insufficient_evidence"&&!abstained.latest.revision&&abstained.state.knowledge.dependency_currency.digest===changed.latest.revision.digest,"missing sources cannot revise memory");
+  now="2027-02-01T04:00:00.000Z";missing=false;
+  const oldContext=corroborated.latest.memoryContext;
+  rejected=false;try{await cognitive.run("operator",observe,clock,"dependency_currency",undefined,async()=>oldContext);}catch{rejected=true;}
+  assert(rejected&&(await cognitive.read()).state.sequence===4,"stale memory context cannot publish");
+  rejected=false;try{m.verifyExecutiveEvent({...changed.latest,learningResult:{...changed.latest.learningResult,kind:"confirmed_unchanged"}},digest);}catch{rejected=true;}
+  assert(rejected,"altered learning outcome rejected on replay");
+  const contenders=await Promise.allSettled([cognitive.run("operator",observe,clock,"deployment_alignment",undefined,prepare),cognitive.run("operator",observe,clock,"dependency_currency",undefined,prepare)]);
+  assert(contenders.some(x=>x.status==="fulfilled")&&(await cognitive.read()).state.sequence===5,"concurrent memory-aware writers publish one event");
+  const integrated=buildUnifiedMemory(rooted,rootHash,await cognitive.history(8));
+  assert(integrated.edges.some(e=>e.relation==="retrieved_context")&&integrated.edges.some(e=>e.relation==="compared_prior_knowledge"),"graph reflects actual context retrieval and comparison");
+  assert(JSON.stringify(memoryRoot)===beforeMemory,"memory-guided execution preserves historical source");
+  const reconstruction=await cognitive.auditLatestMemory(prepare);
+  assert(reconstruction.status==="reconstructed"&&reconstruction.headSequence===5&&!reconstruction.independentRollbackAnchor,"latest context independently reconstructed from its original predecessor");
+  rejected=false;try{await cognitive.auditLatestMemory(async(h,state)=>({...await prepare(h,state),graphDigest:"f".repeat(64)}));}catch{rejected=true;}
+  assert(rejected,"context reconstruction mismatch rejected");
+  assert((await freshLedger.auditLatestMemory(prepare)).status==="no_memory_context","missing context never certified");
+  // A stale memory receipt must be rejected before acquisition.
+  let acquired=false;now="2027-02-01T05:00:00.000Z";
+  rejected=false;try{await cognitive.run("operator",async o=>{acquired=true;return observe(o);},clock,"dependency_currency",undefined,async()=>oldContext);}catch{rejected=true;}
+  assert(rejected&&!acquired,"stale memory context rejected before external acquisition");
+
+  const {solvePropositions}=await import(reasoningUrl);
+  const p={atom:"p"},qAtom={atom:"q"},rAtom={atom:"r"};
+  assert(solvePropositions([p,{implies:[p,qAtom]}],qAtom).verdict==="entailed","deductive modus ponens");
+  assert(solvePropositions([p,{implies:[p,qAtom]}],rAtom).verdict==="undetermined","unrelated claim remains unknown");
+  assert(solvePropositions([p,{not:p}],qAtom).verdict==="inconsistent","inconsistent premises do not explode into arbitrary knowledge");
+  assert(solvePropositions([{not:p}],p).verdict==="contradicted","negative entailment");
+  assert(solvePropositions([],p).counterexample?.p===false,"unknown returns counterexample");
+  rejected=false;try{solvePropositions(Array.from({length:9},(_,i)=>({atom:"a"+i})),p);}catch{rejected=true;}
+  assert(rejected,"finite reasoning atom budget enforced");
+  const work=executiveLedger(storage,digest,"fixture/workspace");
+  const denseRoot={...rooted,beliefs:[...rooted.beliefs,...Array.from({length:9},(_,i)=>({id:"runtime"+i,statement:"runtime deployment commit "+i,confidence:0.5,state:"hypothesis",evidence_ids:[],contradiction_ids:[]}))]};
+  const denseHash=historicalDigest(denseRoot),denseBytes=JSON.stringify(denseRoot);
+  const prepareDense=async(h,state)=>m.prepareMemoryContext(buildUnifiedMemory(denseRoot,denseHash,h),state,h.headDigest);
+  now="2027-03-01T00:00:00.000Z";missing=false;different=false;
+  const oldWork=await work.run("operator",observe,clock,"deployment_alignment",undefined,prepareDense);
+  now="2027-03-01T01:00:00.000Z";
+  const w1=await work.run("operator",observe,clock,"deployment_alignment",undefined,prepareDense,1);
+  assert(w1.state.workspace.slots.length===9&&w1.latest.evictedAttention.length>0,"attention capacity and eviction recorded atomically");
+  assert(w1.latest.reasoning.result.verdict==="entailed"&&w1.latest.decision==="match","proof drives executive decision");
+  assert(w1.latest.reasoning.facts.every(f=>f.evidenceIds.every(id=>w1.latest.observations.some(o=>historicalDigest(o)===id))),"proof facts attributed to observed bytes");
+  now="2027-03-01T02:00:00.000Z";missing=true;
+  const w2=await work.run("operator",observe,clock,"dependency_currency",undefined,prepareDense,1);
+  assert(w2.latest.reasoning.result.verdict==="undetermined"&&w2.latest.decision==="abstain"&&w2.state.workspace.tasks.dependency_currency.status==="needs_evidence","missing evidence creates pending work, not knowledge");
+  assert(w2.state.workspace.tasks.deployment_alignment.status==="evidence_complete","other objective survives transition");
+  const restarted=executiveLedger(storage,digest,"fixture/workspace");
+  assert(historicalDigest((await restarted.read()).state.workspace)===historicalDigest(w2.state.workspace),"workspace reconstructs after reader restart");
+  assert((await restarted.auditLatestMemory(prepareDense)).status==="reconstructed","workspace event retains memory context verification");
+  rejected=false;try{m.verifyExecutiveEvent({...w2.latest,evictedAttention:[]},digest);}catch{rejected=true;}
+  if(w2.latest.evictedAttention.length>0)assert(rejected,"altered eviction receipt rejected");
+  rejected=false;try{m.verifyExecutiveEvent({...w2.latest,reasoning:{...w2.latest.reasoning,result:{...w2.latest.reasoning.result,verdict:"entailed"}}},digest);}catch{rejected=true;}
+  assert(rejected,"tampered proof rejected");
+  now="2027-03-01T03:00:00.000Z";missing=false;
+  rejected=false;try{await work.run("operator",observe,clock,"deployment_alignment",undefined,prepareDense);}catch{rejected=true;}
+  assert(rejected&&(await work.read()).state.sequence===3,"workspace protocol downgrade blocked");
+  const races=await Promise.allSettled([work.run("operator",observe,clock,"deployment_alignment",undefined,prepareDense,1),work.run("operator",observe,clock,"dependency_currency",undefined,prepareDense,1)]);
+  assert(races.some(x=>x.status==="fulfilled")&&(await restarted.read()).state.sequence===4,"workspace shares existing CAS concurrency gate");
+  assert(JSON.stringify(denseRoot)===denseBytes,"workspace cannot overwrite historical memory");
+  const planned=executiveLedger(storage,digest,"fixture/planner");
+  const request={goal:"Verify both runtime conditions",checks:[{id:"a",objective:"deployment_alignment",dependsOn:[]},{id:"b",objective:"dependency_currency",dependsOn:["a"]}],query:{and:[{atom:"a"},{atom:"b"}]}};
+  now="2027-04-01T00:00:00.000Z";missing=false;different=false;
+  const first=await planned.run("operator",observe,clock,undefined,undefined,prepareDense,1,request,1);
+  assert(first.state.investigationPlan.status==="active"&&first.state.investigationPlan.results.a.evidenceIds.length===2,"first task evidence persisted");
+  now="2027-04-01T01:00:00.000Z";
+  await failureAt(()=>planned.run("operator",observe,clock,undefined,undefined,prepareDense,1,request,1),"command_scan","not_started");
+  await failureAt(()=>planned.run("operator",observe,clock,"deployment_alignment",undefined,prepareDense,1,undefined,1),"command_scan","not_started");
+  assert((await planned.read()).state.sequence===first.state.sequence,"rejected plan requests do not advance the verified head");
+  const second=await planned.run("operator",observe,clock,undefined,undefined,prepareDense,1,undefined,1);
+  assert(second.state.investigationPlan.status==="resolved"&&second.state.investigationPlan.conclusion.verdict==="contradicted","dependent task and composite proof resolved");
+  assert((await executiveLedger(storage,digest,"fixture/planner").read()).state.investigationPlan.id===first.state.investigationPlan.id,"plan survives restart");
+  rejected=false;try{(await import(plannerUrl)).createPlan({...request,checks:[{...request.checks[0],dependsOn:["b"]},request.checks[1]]});}catch{rejected=true;}assert(rejected,"forward dependency rejected");
+  const {compileObjective}=await import(plannerUrl);
+  const compiled=compileObjective("Verify default branch is main and node lts alignment");
+  assert(compiled.checks.length===2&&compiled.checks[1].objective==="node_lts_alignment","automatic multi-domain decomposition");
+  rejected=false;try{compileObjective("Verify default branch is main and predict the economy");}catch{rejected=true;}assert(rejected,"unsupported clause never silently ignored");
+  const broad=executiveLedger(storage,digest,"fixture/broad-plan");
+  const prepareExtended=async(h,state)=>m.prepareMemoryContext(buildUnifiedMemory(denseRoot,denseHash,h),state,h.headDigest,true);
+  const acquireExtended=async o=>m.SOURCES[o].map(source=>({source,observedAt:now,raw:JSON.stringify(source==="expected_default_branch"?{branch:"main"}:source==="github_repository"?{full_name:"harbourviewcompany-create/Brain",default_branch:"main"}:source==="installed_node"?{version:"24.1.0"}:{v24:{lts:"2026-01-01",maintenance:"2028-01-01"}}),failure:null}));
+  now="2027-05-01T00:00:00.000Z";const extended1=await broad.run("operator",acquireExtended,clock,undefined,undefined,prepareExtended,1,compiled,1);
+  now="2027-05-01T01:00:00.000Z";const extended2=await broad.run("operator",acquireExtended,clock,undefined,undefined,prepareExtended,1,undefined,1);
+  assert(extended1.latest.objective==="repository_default_branch"&&extended2.latest.objective==="node_lts_alignment"&&extended2.state.investigationPlan.conclusion.verdict==="entailed","new domains execute and synthesize durable evidence");
+  assert((await broad.auditLatestMemory(prepareExtended)).status==="reconstructed","extended memory receipt independently reconstructs");
+
+}
+
+{
+  const {createHash,generateKeyPairSync,sign} = await import("node:crypto");
+  const histSrc = fs.readFileSync(path.join(root,"src/lib/historical-memory.ts"),"utf8");
+  const histJs = ts.transpileModule(histSrc,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
+  const histUrl = "data:text/javascript;base64,"+Buffer.from(histJs).toString("base64");
+  const {signingMessage,qualifyObservation,assessEvidence} = await loadProduction("src/lib/epistemic-integrity.ts",c=>c.replace('from "./historical-memory"','from '+JSON.stringify(histUrl)));
+  const target={rootDigest:"a".repeat(64),investigationDigest:"b".repeat(64),beliefId:"b1",predictionId:"p1",openedAt:"2026-01-01T00:00:00.000Z",now:"2026-01-03T00:00:00.000Z"};
+  const keys=[generateKeyPairSync("ed25519"),generateKeyPairSync("ed25519")];
+  const authority=keys.map((kp,i)=>({sourceId:"source"+i,keyId:"key"+i,independenceGroup:"group"+i,publicKeyPem:kp.publicKey.export({type:"spki",format:"pem"}),validFrom:target.openedAt,validUntil:target.now,revoked:false}));
+  const make=(i,artifact,relation="supports",override={})=>{
+    const u={schema:"brain-observation-v1",rootDigest:target.rootDigest,investigationDigest:target.investigationDigest,beliefId:target.beliefId,predictionId:target.predictionId,sourceId:authority[i].sourceId,keyId:authority[i].keyId,observedAt:"2026-01-02T00:00:00.000Z",artifactSha256:createHash("sha256").update(artifact).digest("hex"),claim:"attributed test observation",relation,...override};
+    return {...u,signature:sign(null,signingMessage(u),keys[i].privateKey).toString("base64url")};
+  };
+  const bytes=Buffer.from("first source record"), other=Buffer.from("second source record");
+  const one=make(0,bytes),two=make(1,other);
+  const q=(o,b,registry=authority)=>qualifyObservation(o,b,registry,target);
+  const first=q(one,bytes),second=q(two,other);
+  assert(first.status==="attributed" && first.truth==="not_established","signature establishes attribution, never truth");
+  assert(q({...one,claim:"changed"},bytes).status==="quarantined","tampered signed claim quarantined");
+  assert(q(one,other).status==="quarantined","artifact substitution quarantined");
+  assert(q(make(0,bytes,"supports",{investigationDigest:"c".repeat(64)}),bytes).status==="quarantined","cross-investigation replay blocked");
+  assert(q(make(0,bytes,"supports",{observedAt:"2026-01-04T00:00:00.000Z"}),bytes).status==="quarantined","future observation quarantined");
+  assert(q(one,bytes,[]).status==="quarantined","unregistered source rejected");
+  assert(q(one,bytes,[{...authority[0],revoked:true}]).status==="quarantined","revoked source rejected");
+  assert(q(one,bytes,[{...authority[0],revoked:undefined}]).status==="quarantined","missing revocation status fails closed");
+  assert(q(one,bytes,[{...authority[0],independenceGroup:7}]).status==="quarantined","numeric independence group rejected");
+  assert(assessEvidence([{...first},{...second}],target).status==="no_attributed_evidence","caller-constructed qualification cannot manufacture corroboration");
+  assert(Object.isFrozen(first)&&Object.isFrozen(first.observation),"authenticated results and observations are immutable");
+  assert(assessEvidence([first,first],target).status==="insufficient_independence","duplicate evidence cannot establish corroboration");
+  assert(assessEvidence([first,q(make(1,bytes),bytes)],target).status==="insufficient_independence","copies of an artifact cannot create independence");
+  assert(assessEvidence([first,second],target).status==="qualified_for_review","two distinct source groups qualify for review only");
+  assert(assessEvidence([first,q(make(1,other,"contradicts"),other)],target).status==="conflicting_evidence","conflicting reports remain unresolved");
+  assert(!assessEvidence([first,second],target).automaticBeliefRevision && !assessEvidence([first,second],target).automaticPredictionResolution,"no automatic unsupported knowledge mutation");
+  assert(assessEvidence([first,second],{...target,beliefId:"different"}).status==="no_attributed_evidence","cross-target evidence excluded");
+  const moduleUrl=(relative,rewrite)=>"data:text/javascript;base64,"+Buffer.from(rewrite(ts.transpileModule(fs.readFileSync(path.join(root,relative),"utf8"),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText)).toString("base64");
+  const cognitiveUrl=moduleUrl("src/lib/cognitive-continuation.ts",c=>c.replace('from "./historical-memory"','from '+JSON.stringify(histUrl)));
+  const evidenceUrl=moduleUrl("src/lib/epistemic-integrity.ts",c=>c.replace('from "./historical-memory"','from '+JSON.stringify(histUrl)));
+  const {emptyJournal,nextCycle}=await import(cognitiveUrl);
+  const {evaluateInvestigationEvidence}=await loadProduction("src/lib/investigation-evidence.ts",c=>c.replace('from "./cognitive-continuation"','from '+JSON.stringify(cognitiveUrl)).replace('from "./epistemic-integrity"','from '+JSON.stringify(evidenceUrl)));
+  const historicalRoot={version:"fixture",ticks:48,processed:48,identityDigest:"original",phase:"wake",focus:null,goals:[],goalLock:null,lastDelta:"original",lastCycle:null,selfPhase:"observing",sleepPressure:0,stress:0,wm:[],beliefs:[{id:"b1",statement:"test hypothesis",confidence:0.5,state:"hypothesis",evidence_ids:[]}],evidence:[],predictions:[{id:"p1",belief_id:"b1",status:"open"}],outcomes:[],signals:[],contradictions:[],curiosity:[],learning:[],edges:[]};
+  const journal=emptyJournal(historicalRoot,target.rootDigest);
+  const cycle=nextCycle(historicalRoot,journal,target.openedAt);
+  journal.cycles.push(cycle);
+  const bound=make(0,bytes,"supports",{investigationDigest:cycle.digest});
+  const before=JSON.stringify(historicalRoot);
+  const evaluated=evaluateInvestigationEvidence(historicalRoot,target.rootDigest,journal,cycle.digest,[{observation:bound,artifact:bytes}],authority,target.now);
+  assert(evaluated.results[0].status==="attributed","actual verified investigation accepts correctly bound evidence");
+  let invalidJournal=false;
+  try{evaluateInvestigationEvidence(historicalRoot,target.rootDigest,{...journal,cycles:[{...cycle,tick:999}]},cycle.digest,[],authority,target.now)}catch{invalidJournal=true}
+  assert(invalidJournal,"tampered investigation cannot receive evidence");
+  assert(JSON.stringify(historicalRoot)===before,"evidence qualification leaves original cognitive state untouched");
+
+}
+
+{
+  const moduleUrl=(relative,rewrite)=>"data:text/javascript;base64,"+Buffer.from(rewrite(ts.transpileModule(fs.readFileSync(path.join(root,relative),"utf8"),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText)).toString("base64");
+  const histUrl=moduleUrl("src/lib/historical-memory.ts",c=>c);
+  const cognitiveUrl=moduleUrl("src/lib/cognitive-continuation.ts",c=>c.replace('from "./historical-memory"','from '+JSON.stringify(histUrl)));
+  const evidenceUrl=moduleUrl("src/lib/epistemic-integrity.ts",c=>c.replace('from "./historical-memory"','from '+JSON.stringify(histUrl)));
+  const {emptyJournal,nextCycle}=await import(cognitiveUrl);
+  const {validateEndpoint,publicIpv4,validateRegistry,acquireForInvestigation}=await loadProduction("src/lib/autonomous-acquisition.ts",c=>c.replace('from "./cognitive-continuation"','from '+JSON.stringify(cognitiveUrl)).replace('from "./epistemic-integrity"','from '+JSON.stringify(evidenceUrl)));
+  for(const raw of ["http://www.example.org","https://127.0.0.1","https://[::1]","https://user@www.example.org","https://www.example.org:444","https://www.example.org/?secret=1","https://intranet.local","https://www.example.org/#fragment"]){
+    let rejected=false;try{validateEndpoint(raw)}catch{rejected=true}
+    assert(rejected,"reject unsafe acquisition endpoint "+raw);
+  }
+  for(const ip of ["127.0.0.1","10.0.0.1","169.254.169.254","192.168.1.1","172.16.0.1","100.64.0.1","198.18.0.1","203.0.113.1","224.0.0.1"])assert(!publicIpv4(ip),"reject non-public address "+ip);
+  assert(publicIpv4("8.8.8.8"),"public IPv4 accepted");
+  const rootState={version:"fixture",ticks:48,processed:48,identityDigest:"original",phase:"wake",focus:null,goals:[],goalLock:null,lastDelta:"original",lastCycle:null,selfPhase:"observing",sleepPressure:0,stress:0,wm:[],beliefs:[{id:"b1",statement:"investigation",confidence:0.4,state:"hypothesis",evidence_ids:[]}],evidence:[],predictions:[],outcomes:[],signals:[],contradictions:[],curiosity:[],learning:[],edges:[]};
+  const rootDigest="a".repeat(64),openedAt="2026-01-01T00:00:00.000Z",now="2026-01-02T00:00:00.000Z";
+  const journal=emptyJournal(rootState,rootDigest);const cycle=nextCycle(rootState,journal,openedAt);journal.cycles.push(cycle);
+  const registry={sources:[{sourceId:"source1",endpoint:"https://www.example.org/report",mode:"public_document"},{sourceId:"source2",endpoint:"https://www.example.net/report",mode:"public_document"}],authorities:[]};
+  const requests=[];
+  const original=JSON.stringify(rootState);
+  const outcomes=await acquireForInvestigation(rootState,rootDigest,journal,cycle.digest,registry,now,async endpoint=>{
+    requests.push(endpoint.href);if(endpoint.hostname==="www.example.net")throw Error("offline");
+    return {bytes:Buffer.from("captured document"),contentType:"text/plain"};
+  });
+  assert(requests.length===2&&requests.every(u=>!u.includes(rootDigest)&&!u.includes(cycle.digest)),"no private cognitive identifiers sent to sources");
+  assert(outcomes[0].status==="captured_unverified"&&outcomes[0].truth==="not_established","public capture never automatically establishes truth");
+  assert(outcomes[1].status==="unavailable","source outage does not discard successful capture");
+  assert(JSON.stringify(rootState)===original,"acquisition never mutates historical root");
+  let rejected=false;try{validateRegistry({...registry,sources:[registry.sources[0],{...registry.sources[0],sourceId:"other"}]})}catch{rejected=true}
+  assert(rejected,"duplicate registered endpoint rejected");
+  let networkCalls=0;rejected=false;try{await acquireForInvestigation(rootState,rootDigest,journal,"b".repeat(64),registry,now,async()=>{networkCalls++;throw Error("unexpected")})}catch{rejected=true}
+  assert(rejected&&networkCalls===0,"unknown investigation cannot trigger acquisition");
+  const huge=await acquireForInvestigation(rootState,rootDigest,journal,cycle.digest,{sources:[registry.sources[0]],authorities:[]},now,async()=>({bytes:new Uint8Array(262145),contentType:"text/plain"}));
+  assert(huge[0].status==="unavailable","oversized response rejected");
+}
+
+{
+  const {createHash,generateKeyPairSync,sign}=await import("node:crypto");
+  const moduleUrl=(relative,rewrite)=>"data:text/javascript;base64,"+Buffer.from(rewrite(ts.transpileModule(fs.readFileSync(path.join(root,relative),"utf8"),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText)).toString("base64");
+  const histUrl=moduleUrl("src/lib/historical-memory.ts",c=>c);
+  const cognitiveUrl=moduleUrl("src/lib/cognitive-continuation.ts",c=>c.replace('from "./historical-memory"','from '+JSON.stringify(histUrl)));
+  const epistemicUrl=moduleUrl("src/lib/epistemic-integrity.ts",c=>c.replace('from "./historical-memory"','from '+JSON.stringify(histUrl)));
+  const investigationUrl=moduleUrl("src/lib/investigation-evidence.ts",c=>c.replace('from "./cognitive-continuation"','from '+JSON.stringify(cognitiveUrl)).replace('from "./epistemic-integrity"','from '+JSON.stringify(epistemicUrl)));
+  const {historicalDigest}=await import(histUrl);
+  const {emptyJournal,nextCycle}=await import(cognitiveUrl);
+  const {signingMessage}=await import(epistemicUrl);
+  const {evaluateInvestigationEvidence}=await import(investigationUrl);
+  const {emptyLearningJournal,appendLearning,replayLearning,reviewSigningMessage}=await loadProduction("src/lib/transactional-learning.ts",c=>c.replace('from "./historical-memory"','from '+JSON.stringify(histUrl)).replace('from "./cognitive-continuation"','from '+JSON.stringify(cognitiveUrl)).replace('from "./investigation-evidence"','from '+JSON.stringify(investigationUrl)).replace('from "./epistemic-integrity"','from '+JSON.stringify(epistemicUrl)));
+  const fixture={version:"fixture",ticks:48,processed:48,identityDigest:"original",phase:"wake",focus:null,goals:[],goalLock:null,lastDelta:"original",lastCycle:null,selfPhase:"observing",sleepPressure:0,stress:0,wm:[],beliefs:[{id:"b1",statement:"testable claim",confidence:0.4,state:"hypothesis",evidence_ids:[]}],evidence:[],predictions:[],outcomes:[],signals:[],contradictions:[],curiosity:[],learning:[],edges:[]};
+  const rootDigest="a".repeat(64),openedAt="2026-01-01T00:00:00.000Z",observedAt="2026-01-02T00:00:00.000Z",now="2026-01-03T00:00:00.000Z";
+  const continuation=emptyJournal(fixture,rootDigest);const cycle=nextCycle(fixture,continuation,openedAt);continuation.cycles.push(cycle);
+  const keys=[generateKeyPairSync("ed25519"),generateKeyPairSync("ed25519"),generateKeyPairSync("ed25519")];
+  const sources=keys.slice(0,2).map((kp,i)=>({sourceId:"source"+i,keyId:"key"+i,independenceGroup:"group"+i,publicKeyPem:kp.publicKey.export({type:"spki",format:"pem"}),validFrom:openedAt,validUntil:now,revoked:false}));
+  const reviewers=[{keyId:"reviewer",publicKeyPem:keys[2].publicKey.export({type:"spki",format:"pem"}),validFrom:openedAt,validUntil:now,revoked:false}];
+  const captures=sources.map((s,i)=>{const artifact=Buffer.from("independent test artifact "+i);const unsigned={schema:"brain-observation-v1",rootDigest,investigationDigest:cycle.digest,sourceId:s.sourceId,keyId:s.keyId,observedAt,artifactSha256:createHash("sha256").update(artifact).digest("hex"),claim:"test observation",relation:"supports",beliefId:"b1",predictionId:null};return {artifact,observation:{...unsigned,signature:sign(null,signingMessage(unsigned),keys[i].privateKey).toString("base64url")}}});
+  const evaluation=evaluateInvestigationEvidence(fixture,rootDigest,continuation,cycle.digest,captures,sources,now);
+  const unsigned={schema:"brain-learning-review-v1",rootDigest,investigationDigest:cycle.digest,beliefId:"b1",evidenceDigest:historicalDigest(evaluation.assessment),previousDigest:rootDigest,direction:"supports",reviewedAt:now,reviewerKeyId:"reviewer"};
+  const review={...unsigned,signature:sign(null,reviewSigningMessage(unsigned),keys[2].privateKey).toString("base64url")};
+  const input={review,captures};const original=JSON.stringify(fixture);const journal=emptyLearningJournal(rootDigest);
+  const event=appendLearning(fixture,rootDigest,continuation,journal,input,sources,reviewers,now);
+  assert(event.confidenceBefore===0.4&&event.confidenceAfter===0.42,"reviewed independent evidence causes bounded directional update");
+  journal.events.push(event);
+  assert(replayLearning(journal,fixture,rootDigest,continuation,[input],sources,reviewers,now).events[0].digest===event.digest,"replay recomputes reviewed transaction");
+  const reject=(fn,message)=>{let rejected=false;try{fn()}catch{rejected=true}assert(rejected,message);};
+  reject(()=>appendLearning(fixture,rootDigest,continuation,journal,input,sources,reviewers,now),"duplicate/stale learning review rejected");
+  reject(()=>appendLearning(fixture,rootDigest,continuation,emptyLearningJournal(rootDigest),input,sources,[{...reviewers[0],revoked:undefined}],now),"missing reviewer revocation status rejected");
+  reject(()=>appendLearning(fixture,rootDigest,continuation,emptyLearningJournal(rootDigest),input,sources,[reviewers[0],{...reviewers[0],revoked:true}],now),"ambiguous reviewer authority rejected");
+  reject(()=>appendLearning(fixture,rootDigest,continuation,emptyLearningJournal(rootDigest),{review:{...review,direction:"contradicts"},captures},sources,reviewers,now),"tampered direction rejected");
+  reject(()=>appendLearning(fixture,rootDigest,continuation,emptyLearningJournal(rootDigest),{review,captures:captures.slice(0,1)},sources,reviewers,now),"insufficient independent evidence rejected");
+  reject(()=>replayLearning({...journal,events:[{...event,confidenceAfter:0.99}]},fixture,rootDigest,continuation,[input],sources,reviewers,now),"tampered derived confidence rejected");
+  const revokedSources=sources.map(s=>({...s,revoked:true})), revokedReviewers=reviewers.map(r=>({...r,revoked:true}));
+  const historicalEpoch={rootDigest,throughSequence:1,headDigest:event.digest,sources,reviewers};
+  assert(replayLearning(journal,fixture,rootDigest,continuation,[input],revokedSources,revokedReviewers,now,[historicalEpoch]).events[0].digest===event.digest,"independently pinned authority epoch verifies pre-rotation journal");
+  reject(()=>replayLearning(journal,fixture,rootDigest,continuation,[input],revokedSources,revokedReviewers,now),"unanchored revoked keys cannot verify a journal");
+  reject(()=>replayLearning(journal,fixture,rootDigest,continuation,[input],revokedSources,revokedReviewers,now,[{...historicalEpoch,headDigest:"f".repeat(64)}]),"historical key authorization requires exact independent head");
+  reject(()=>replayLearning(emptyLearningJournal(rootDigest),fixture,rootDigest,continuation,[],revokedSources,revokedReviewers,now,[historicalEpoch]),"historical anchor rejects truncated journal");
+  reject(()=>replayLearning(journal,fixture,rootDigest,continuation,[input],revokedSources,revokedReviewers,now,[historicalEpoch,historicalEpoch]),"duplicate epoch boundary rejected");
+  reject(()=>appendLearning(fixture,rootDigest,continuation,emptyLearningJournal(rootDigest),input,revokedSources,revokedReviewers,now),"historical authority cannot authorize a new append");
+  assert(JSON.stringify(fixture)===original,"original cognitive checkpoint remains unchanged during learning");
 }
 
 {
@@ -902,6 +1205,39 @@ for (const token of [
 }
 assert(!hookSrc.includes(" as any"), "hook must not use as any");
 
+
+{
+  const {continuationBlockers,projectLegacyContradiction,commandExecutionMessage}=await loadProduction("src/lib/cognitive-recovery.ts");
+  const valid={BRAIN_CONTINUATION_MODE:"enabled",BRAIN_RUNTIME_MODE:"sovereign",CRON_SECRET:"configured",BLOB_READ_WRITE_TOKEN:"configured"};
+  assert(continuationBlockers(valid).length===0,"valid continuation configuration");
+  assert(continuationBlockers({...valid,BRAIN_API_URL:"https://unexpected.invalid"}).includes("runtime_authority_conflict"),"conflicting authority fails closed");
+  assert(continuationBlockers({...valid,CRON_SECRET:""}).includes("scheduler_credential_missing"),"missing scheduler credential diagnosed");
+  const known=new Set(["b1","b2"]),row={id:"c",left:"b1",right:"b2"};
+  const projected=projectLegacyContradiction(row,known);
+  assert(JSON.stringify(projected.belief_ids)===JSON.stringify(["b1","b2"]),"explicit historical pair recovered");
+  assert(!("belief_ids" in row)&&!("supporting_evidence_ids" in projected)&&!("status" in projected),"checkpoint unmodified; missing evidence/status not invented");
+  assert(projectLegacyContradiction({...row,right:"missing"},known).belief_ids===undefined,"dangling historical pair not projected");
+  assert(projectLegacyContradiction({...row,belief_ids:null},known).belief_ids===null,"explicit malformed collection remains visible");
+  assert(commandExecutionMessage("c",{status:"committed",latest:{commandBatch:[{id:"c"},{id:"other"}],decision:"match"}}).includes("different investigation"),"different selected command not reported as completed");
+  assert(commandExecutionMessage("c",{status:"committed",latest:{commandBatch:[{id:"c"}],decision:"abstain"}}).includes("no knowledge revision"),"abstention remains explicit");
+  assert(commandExecutionMessage("c",{status:"committed",latest:{commandBatch:[{id:"c"}],decision:"match"}}).includes("revision verified"),"verified selected command revision reported");
+  assert(commandExecutionMessage("c",null).includes("unconfirmed"),"failed execution does not discard durable receipt");
+  assert(commandExecutionMessage("c",{status:"committed",latest:{commandBatch:[{id:"c"}],decision:"match",learningResult:{kind:"confirmed_unchanged"}}}).includes("no new revision"),"corroboration never reported as a new revision");
+}
+
+{
+  const compiledExperience=ts.transpileModule(fs.readFileSync(path.join(root,"src/lib/task-experience.ts"),"utf8"),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
+  const {preferredStrategy,summarizeExperience}=await import("data:text/javascript;base64,"+Buffer.from(compiledExperience).toString("base64"));
+  const rows=Array.from({length:10},(_,i)=>({taskId:"task-"+i,skill:"audit",strategy:i<5?"a":"b",benchmark:"v1",score:i<5?0.9:0.2,evidenceIds:["e-"+i],reviewer:"review",executor:"exec"}));
+  assert(preferredStrategy(rows,"audit","v1")==="a","experience prefers supported better strategy");
+  assert(preferredStrategy(rows.slice(0,4),"audit","v1")===null,"sparse evidence cannot promote");
+  assert(preferredStrategy(rows,"audit","v2")===null,"benchmark isolation");
+  assert(preferredStrategy(rows,"other","v1")===null,"skill isolation");
+  for(const bad of [[...rows,rows[0]],[{...rows[0],reviewer:"exec"}],[{...rows[0],score:NaN}],[{...rows[0],evidenceIds:[]}]]) {
+    let rejected=false;try{summarizeExperience(bad,"audit","v1")}catch{rejected=true}
+    assert(rejected,"invalid experience rejected");
+  }
+}
 if (failures.length) {
   console.error("integrity regressions failed:");
   for (const failure of failures) console.error(" -", failure);

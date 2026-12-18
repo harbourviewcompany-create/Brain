@@ -1,0 +1,871 @@
+{
+  "commit": "d4283b597b9f7478b10416064f0ab039e5181ee2",
+  "workflow": 47831333625,
+  "job": 146670713860,
+  "results": [
+    {
+      "evaluation_problems": 240,
+      "metrics": {
+        "dependency_routing": {
+          "forward": {
+            "one_shot_edge_reads": 17.975,
+            "penalized_scans": 17.975,
+            "success": 0.39166666666666666
+          },
+          "global_transfer": {
+            "one_shot_edge_reads": 74.26666666666667,
+            "penalized_scans": 15.116666666666667,
+            "success": 0.6
+          },
+          "heuristic": {
+            "one_shot_edge_reads": 157.9,
+            "penalized_scans": 14.125,
+            "success": 0.8166666666666667
+          },
+          "random": {
+            "one_shot_edge_reads": 45.25,
+            "penalized_scans": 16.858333333333334,
+            "success": 0.45
+          },
+          "reverse": {
+            "one_shot_edge_reads": 74.26666666666667,
+            "penalized_scans": 15.116666666666667,
+            "success": 0.6
+          },
+          "structural_transfer": {
+            "one_shot_edge_reads": 176.94166666666666,
+            "penalized_scans": 13.541666666666666,
+            "success": 0.8666666666666667
+          }
+        },
+        "transit": {
+          "forward": {
+            "one_shot_edge_reads": 17.95,
+            "penalized_scans": 17.95,
+            "success": 0.35833333333333334
+          },
+          "global_transfer": {
+            "one_shot_edge_reads": 72.64166666666667,
+            "penalized_scans": 14.9,
+            "success": 0.6166666666666667
+          },
+          "heuristic": {
+            "one_shot_edge_reads": 157.25833333333333,
+            "penalized_scans": 13.691666666666666,
+            "success": 0.8416666666666667
+          },
+          "random": {
+            "one_shot_edge_reads": 45.041666666666664,
+            "penalized_scans": 15.891666666666667,
+            "success": 0.5833333333333334
+          },
+          "reverse": {
+            "one_shot_edge_reads": 72.64166666666667,
+            "penalized_scans": 14.9,
+            "success": 0.6166666666666667
+          },
+          "structural_transfer": {
+            "one_shot_edge_reads": 175.475,
+            "penalized_scans": 13.5,
+            "success": 0.8166666666666667
+          }
+        }
+      },
+      "search_budget": 20,
+      "seed": 31991,
+      "training_problems": 150
+    },
+    {
+      "evaluation_problems": 240,
+      "metrics": {
+        "dependency_routing": {
+          "forward": {
+            "one_shot_edge_reads": 17.783333333333335,
+            "penalized_scans": 17.783333333333335,
+            "success": 0.36666666666666664
+          },
+          "global_transfer": {
+            "one_shot_edge_reads": 73.075,
+            "penalized_scans": 15.325,
+            "success": 0.5833333333333334
+          },
+          "heuristic": {
+            "one_shot_edge_reads": 152.23333333333332,
+            "penalized_scans": 13.908333333333333,
+            "success": 0.7666666666666667
+          },
+          "random": {
+            "one_shot_edge_reads": 47.358333333333334,
+            "penalized_scans": 16.633333333333333,
+            "success": 0.4666666666666667
+          },
+          "reverse": {
+            "one_shot_edge_reads": 73.075,
+            "penalized_scans": 15.325,
+            "success": 0.5833333333333334
+          },
+          "structural_transfer": {
+            "one_shot_edge_reads": 177.65833333333333,
+            "penalized_scans": 14.216666666666667,
+            "success": 0.7666666666666667
+          }
+        },
+        "transit": {
+          "forward": {
+            "one_shot_edge_reads": 18.341666666666665,
+            "penalized_scans": 18.341666666666665,
+            "success": 0.35833333333333334
+          },
+          "global_transfer": {
+            "one_shot_edge_reads": 76.11666666666666,
+            "penalized_scans": 15.733333333333333,
+            "success": 0.5666666666666667
+          },
+          "heuristic": {
+            "one_shot_edge_reads": 161.55,
+            "penalized_scans": 14.866666666666667,
+            "success": 0.7833333333333333
+          },
+          "random": {
+            "one_shot_edge_reads": 48.333333333333336,
+            "penalized_scans": 16.583333333333332,
+            "success": 0.525
+          },
+          "reverse": {
+            "one_shot_edge_reads": 76.11666666666666,
+            "penalized_scans": 15.733333333333333,
+            "success": 0.5666666666666667
+          },
+          "structural_transfer": {
+            "one_shot_edge_reads": 183.56666666666666,
+            "penalized_scans": 14.625,
+            "success": 0.775
+          }
+        }
+      },
+      "search_budget": 20,
+      "seed": 42017,
+      "training_problems": 150
+    },
+    {
+      "evaluation_problems": 240,
+      "metrics": {
+        "dependency_routing": {
+          "forward": {
+            "one_shot_edge_reads": 18.016666666666666,
+            "penalized_scans": 18.016666666666666,
+            "success": 0.35
+          },
+          "global_transfer": {
+            "one_shot_edge_reads": 74.41666666666667,
+            "penalized_scans": 15.641666666666667,
+            "success": 0.6
+          },
+          "heuristic": {
+            "one_shot_edge_reads": 157.31666666666666,
+            "penalized_scans": 14.633333333333333,
+            "success": 0.7583333333333333
+          },
+          "random": {
+            "one_shot_edge_reads": 45.06666666666667,
+            "penalized_scans": 16.608333333333334,
+            "success": 0.5
+          },
+          "reverse": {
+            "one_shot_edge_reads": 74.41666666666667,
+            "penalized_scans": 15.641666666666667,
+            "success": 0.6
+          },
+          "structural_transfer": {
+            "one_shot_edge_reads": 157.31666666666666,
+            "penalized_scans": 14.633333333333333,
+            "success": 0.7583333333333333
+          }
+        },
+        "transit": {
+          "forward": {
+            "one_shot_edge_reads": 17.866666666666667,
+            "penalized_scans": 17.866666666666667,
+            "success": 0.35833333333333334
+          },
+          "global_transfer": {
+            "one_shot_edge_reads": 74.14166666666667,
+            "penalized_scans": 15.758333333333333,
+            "success": 0.6166666666666667
+          },
+          "heuristic": {
+            "one_shot_edge_reads": 155.325,
+            "penalized_scans": 14.7,
+            "success": 0.7583333333333333
+          },
+          "random": {
+            "one_shot_edge_reads": 47.59166666666667,
+            "penalized_scans": 16.808333333333334,
+            "success": 0.49166666666666664
+          },
+          "reverse": {
+            "one_shot_edge_reads": 74.14166666666667,
+            "penalized_scans": 15.758333333333333,
+            "success": 0.6166666666666667
+          },
+          "structural_transfer": {
+            "one_shot_edge_reads": 155.325,
+            "penalized_scans": 14.7,
+            "success": 0.7583333333333333
+          }
+        }
+      },
+      "search_budget": 20,
+      "seed": 77123,
+      "training_problems": 150
+    },
+    {
+      "evaluation_problems": 240,
+      "metrics": {
+        "dependency_routing": {
+          "forward": {
+            "one_shot_edge_reads": 27.391666666666666,
+            "penalized_scans": 27.391666666666666,
+            "success": 0.7166666666666667
+          },
+          "global_transfer": {
+            "one_shot_edge_reads": 79.88333333333334,
+            "penalized_scans": 20.733333333333334,
+            "success": 0.8416666666666667
+          },
+          "heuristic": {
+            "one_shot_edge_reads": 160,
+            "penalized_scans": 16.225,
+            "success": 0.95
+          },
+          "random": {
+            "one_shot_edge_reads": 53.56666666666667,
+            "penalized_scans": 25.175,
+            "success": 0.775
+          },
+          "reverse": {
+            "one_shot_edge_reads": 79.88333333333334,
+            "penalized_scans": 20.733333333333334,
+            "success": 0.8416666666666667
+          },
+          "structural_transfer": {
+            "one_shot_edge_reads": 178.125,
+            "penalized_scans": 14.725,
+            "success": 0.9833333333333333
+          }
+        },
+        "transit": {
+          "forward": {
+            "one_shot_edge_reads": 27.975,
+            "penalized_scans": 27.975,
+            "success": 0.7166666666666667
+          },
+          "global_transfer": {
+            "one_shot_edge_reads": 77.90833333333333,
+            "penalized_scans": 20.166666666666668,
+            "success": 0.8666666666666667
+          },
+          "heuristic": {
+            "one_shot_edge_reads": 159.04166666666666,
+            "penalized_scans": 15.475,
+            "success": 0.95
+          },
+          "random": {
+            "one_shot_edge_reads": 51.483333333333334,
+            "penalized_scans": 22.333333333333332,
+            "success": 0.85
+          },
+          "reverse": {
+            "one_shot_edge_reads": 77.90833333333333,
+            "penalized_scans": 20.166666666666668,
+            "success": 0.8666666666666667
+          },
+          "structural_transfer": {
+            "one_shot_edge_reads": 177.59166666666667,
+            "penalized_scans": 15.616666666666667,
+            "success": 0.9333333333333333
+          }
+        }
+      },
+      "search_budget": 40,
+      "seed": 31991,
+      "training_problems": 150
+    },
+    {
+      "evaluation_problems": 240,
+      "metrics": {
+        "dependency_routing": {
+          "forward": {
+            "one_shot_edge_reads": 28.375,
+            "penalized_scans": 28.375,
+            "success": 0.675
+          },
+          "global_transfer": {
+            "one_shot_edge_reads": 78.55,
+            "penalized_scans": 20.8,
+            "success": 0.875
+          },
+          "heuristic": {
+            "one_shot_edge_reads": 155.59166666666667,
+            "penalized_scans": 17.266666666666666,
+            "success": 0.9166666666666666
+          },
+          "random": {
+            "one_shot_edge_reads": 55.5,
+            "penalized_scans": 24.775,
+            "success": 0.7666666666666667
+          },
+          "reverse": {
+            "one_shot_edge_reads": 78.55,
+            "penalized_scans": 20.8,
+            "success": 0.875
+          },
+          "structural_transfer": {
+            "one_shot_edge_reads": 180.24166666666667,
+            "penalized_scans": 16.8,
+            "success": 0.95
+          }
+        },
+        "transit": {
+          "forward": {
+            "one_shot_edge_reads": 29.033333333333335,
+            "penalized_scans": 29.033333333333335,
+            "success": 0.5916666666666667
+          },
+          "global_transfer": {
+            "one_shot_edge_reads": 82.425,
+            "penalized_scans": 22.041666666666668,
+            "success": 0.8416666666666667
+          },
+          "heuristic": {
+            "one_shot_edge_reads": 164.45,
+            "penalized_scans": 17.766666666666666,
+            "success": 0.8916666666666667
+          },
+          "random": {
+            "one_shot_edge_reads": 56,
+            "penalized_scans": 24.25,
+            "success": 0.7166666666666667
+          },
+          "reverse": {
+            "one_shot_edge_reads": 82.425,
+            "penalized_scans": 22.041666666666668,
+            "success": 0.8416666666666667
+          },
+          "structural_transfer": {
+            "one_shot_edge_reads": 186.26666666666668,
+            "penalized_scans": 17.325,
+            "success": 0.95
+          }
+        }
+      },
+      "search_budget": 40,
+      "seed": 42017,
+      "training_problems": 150
+    },
+    {
+      "evaluation_problems": 240,
+      "metrics": {
+        "dependency_routing": {
+          "forward": {
+            "one_shot_edge_reads": 28.141666666666666,
+            "penalized_scans": 28.141666666666666,
+            "success": 0.675
+          },
+          "global_transfer": {
+            "one_shot_edge_reads": 79.525,
+            "penalized_scans": 20.75,
+            "success": 0.9
+          },
+          "heuristic": {
+            "one_shot_edge_reads": 159.60833333333332,
+            "penalized_scans": 16.925,
+            "success": 0.9666666666666667
+          },
+          "random": {
+            "one_shot_edge_reads": 51.90833333333333,
+            "penalized_scans": 23.45,
+            "success": 0.8166666666666667
+          },
+          "reverse": {
+            "one_shot_edge_reads": 79.525,
+            "penalized_scans": 20.75,
+            "success": 0.9
+          },
+          "structural_transfer": {
+            "one_shot_edge_reads": 159.60833333333332,
+            "penalized_scans": 16.925,
+            "success": 0.9666666666666667
+          }
+        },
+        "transit": {
+          "forward": {
+            "one_shot_edge_reads": 28.25,
+            "penalized_scans": 28.25,
+            "success": 0.6666666666666666
+          },
+          "global_transfer": {
+            "one_shot_edge_reads": 79.31666666666666,
+            "penalized_scans": 20.933333333333334,
+            "success": 0.8333333333333334
+          },
+          "heuristic": {
+            "one_shot_edge_reads": 157.9,
+            "penalized_scans": 17.275,
+            "success": 0.95
+          },
+          "random": {
+            "one_shot_edge_reads": 55.1,
+            "penalized_scans": 24.316666666666666,
+            "success": 0.775
+          },
+          "reverse": {
+            "one_shot_edge_reads": 79.31666666666666,
+            "penalized_scans": 20.933333333333334,
+            "success": 0.8333333333333334
+          },
+          "structural_transfer": {
+            "one_shot_edge_reads": 157.9,
+            "penalized_scans": 17.275,
+            "success": 0.95
+          }
+        }
+      },
+      "search_budget": 40,
+      "seed": 77123,
+      "training_problems": 150
+    },
+    {
+      "evaluation_problems": 240,
+      "metrics": {
+        "dependency_routing": {
+          "forward": {
+            "one_shot_edge_reads": 30.108333333333334,
+            "penalized_scans": 30.108333333333334,
+            "success": 1
+          },
+          "global_transfer": {
+            "one_shot_edge_reads": 81.275,
+            "penalized_scans": 22.125,
+            "success": 1
+          },
+          "heuristic": {
+            "one_shot_edge_reads": 160.23333333333332,
+            "penalized_scans": 16.458333333333332,
+            "success": 1
+          },
+          "random": {
+            "one_shot_edge_reads": 55.55,
+            "penalized_scans": 27.158333333333335,
+            "success": 1
+          },
+          "reverse": {
+            "one_shot_edge_reads": 81.275,
+            "penalized_scans": 22.125,
+            "success": 1
+          },
+          "structural_transfer": {
+            "one_shot_edge_reads": 178.26666666666668,
+            "penalized_scans": 14.866666666666667,
+            "success": 1
+          }
+        },
+        "transit": {
+          "forward": {
+            "one_shot_edge_reads": 30.6,
+            "penalized_scans": 30.6,
+            "success": 0.9583333333333334
+          },
+          "global_transfer": {
+            "one_shot_edge_reads": 78.625,
+            "penalized_scans": 20.883333333333333,
+            "success": 1
+          },
+          "heuristic": {
+            "one_shot_edge_reads": 159.78333333333333,
+            "penalized_scans": 16.216666666666665,
+            "success": 0.975
+          },
+          "random": {
+            "one_shot_edge_reads": 52.833333333333336,
+            "penalized_scans": 23.683333333333334,
+            "success": 0.9833333333333333
+          },
+          "reverse": {
+            "one_shot_edge_reads": 78.625,
+            "penalized_scans": 20.883333333333333,
+            "success": 1
+          },
+          "structural_transfer": {
+            "one_shot_edge_reads": 177.84166666666667,
+            "penalized_scans": 15.866666666666667,
+            "success": 1
+          }
+        }
+      },
+      "search_budget": 60,
+      "seed": 31991,
+      "training_problems": 150
+    },
+    {
+      "evaluation_problems": 240,
+      "metrics": {
+        "dependency_routing": {
+          "forward": {
+            "one_shot_edge_reads": 31.35,
+            "penalized_scans": 31.35,
+            "success": 0.975
+          },
+          "global_transfer": {
+            "one_shot_edge_reads": 79.71666666666667,
+            "penalized_scans": 21.966666666666665,
+            "success": 1
+          },
+          "heuristic": {
+            "one_shot_edge_reads": 156.49166666666667,
+            "penalized_scans": 18.166666666666668,
+            "success": 0.9916666666666667
+          },
+          "random": {
+            "one_shot_edge_reads": 57.575,
+            "penalized_scans": 26.85,
+            "success": 0.9916666666666667
+          },
+          "reverse": {
+            "one_shot_edge_reads": 79.71666666666667,
+            "penalized_scans": 21.966666666666665,
+            "success": 1
+          },
+          "structural_transfer": {
+            "one_shot_edge_reads": 180.76666666666668,
+            "penalized_scans": 17.325,
+            "success": 1
+          }
+        },
+        "transit": {
+          "forward": {
+            "one_shot_edge_reads": 33.7,
+            "penalized_scans": 33.7,
+            "success": 0.975
+          },
+          "global_transfer": {
+            "one_shot_edge_reads": 83.8,
+            "penalized_scans": 23.416666666666668,
+            "success": 1
+          },
+          "heuristic": {
+            "one_shot_edge_reads": 165.90833333333333,
+            "penalized_scans": 19.225,
+            "success": 0.9833333333333333
+          },
+          "random": {
+            "one_shot_edge_reads": 59.15833333333333,
+            "penalized_scans": 27.408333333333335,
+            "success": 0.9833333333333333
+          },
+          "reverse": {
+            "one_shot_edge_reads": 83.8,
+            "penalized_scans": 23.416666666666668,
+            "success": 1
+          },
+          "structural_transfer": {
+            "one_shot_edge_reads": 186.63333333333333,
+            "penalized_scans": 17.691666666666666,
+            "success": 1
+          }
+        }
+      },
+      "search_budget": 60,
+      "seed": 42017,
+      "training_problems": 150
+    },
+    {
+      "evaluation_problems": 240,
+      "metrics": {
+        "dependency_routing": {
+          "forward": {
+            "one_shot_edge_reads": 31.166666666666668,
+            "penalized_scans": 31.166666666666668,
+            "success": 0.9916666666666667
+          },
+          "global_transfer": {
+            "one_shot_edge_reads": 80.1,
+            "penalized_scans": 21.325,
+            "success": 1
+          },
+          "heuristic": {
+            "one_shot_edge_reads": 159.84166666666667,
+            "penalized_scans": 17.158333333333335,
+            "success": 1
+          },
+          "random": {
+            "one_shot_edge_reads": 53.65833333333333,
+            "penalized_scans": 25.2,
+            "success": 1
+          },
+          "reverse": {
+            "one_shot_edge_reads": 80.1,
+            "penalized_scans": 21.325,
+            "success": 1
+          },
+          "structural_transfer": {
+            "one_shot_edge_reads": 159.84166666666667,
+            "penalized_scans": 17.158333333333335,
+            "success": 1
+          }
+        },
+        "transit": {
+          "forward": {
+            "one_shot_edge_reads": 31.558333333333334,
+            "penalized_scans": 31.558333333333334,
+            "success": 1
+          },
+          "global_transfer": {
+            "one_shot_edge_reads": 80.85833333333333,
+            "penalized_scans": 22.475,
+            "success": 1
+          },
+          "heuristic": {
+            "one_shot_edge_reads": 158.13333333333333,
+            "penalized_scans": 17.508333333333333,
+            "success": 1
+          },
+          "random": {
+            "one_shot_edge_reads": 57.49166666666667,
+            "penalized_scans": 26.708333333333332,
+            "success": 1
+          },
+          "reverse": {
+            "one_shot_edge_reads": 80.85833333333333,
+            "penalized_scans": 22.475,
+            "success": 1
+          },
+          "structural_transfer": {
+            "one_shot_edge_reads": 158.13333333333333,
+            "penalized_scans": 17.508333333333333,
+            "success": 1
+          }
+        }
+      },
+      "search_budget": 60,
+      "seed": 77123,
+      "training_problems": 150
+    },
+    {
+      "evaluation_problems": 240,
+      "metrics": {
+        "dependency_routing": {
+          "forward": {
+            "one_shot_edge_reads": 30.108333333333334,
+            "penalized_scans": 30.108333333333334,
+            "success": 1
+          },
+          "global_transfer": {
+            "one_shot_edge_reads": 81.275,
+            "penalized_scans": 22.125,
+            "success": 1
+          },
+          "heuristic": {
+            "one_shot_edge_reads": 160.23333333333332,
+            "penalized_scans": 16.458333333333332,
+            "success": 1
+          },
+          "random": {
+            "one_shot_edge_reads": 55.55,
+            "penalized_scans": 27.158333333333335,
+            "success": 1
+          },
+          "reverse": {
+            "one_shot_edge_reads": 81.275,
+            "penalized_scans": 22.125,
+            "success": 1
+          },
+          "structural_transfer": {
+            "one_shot_edge_reads": 178.26666666666668,
+            "penalized_scans": 14.866666666666667,
+            "success": 1
+          }
+        },
+        "transit": {
+          "forward": {
+            "one_shot_edge_reads": 30.9,
+            "penalized_scans": 30.9,
+            "success": 1
+          },
+          "global_transfer": {
+            "one_shot_edge_reads": 78.625,
+            "penalized_scans": 20.883333333333333,
+            "success": 1
+          },
+          "heuristic": {
+            "one_shot_edge_reads": 159.98333333333332,
+            "penalized_scans": 16.416666666666668,
+            "success": 1
+          },
+          "random": {
+            "one_shot_edge_reads": 53,
+            "penalized_scans": 23.85,
+            "success": 1
+          },
+          "reverse": {
+            "one_shot_edge_reads": 78.625,
+            "penalized_scans": 20.883333333333333,
+            "success": 1
+          },
+          "structural_transfer": {
+            "one_shot_edge_reads": 177.84166666666667,
+            "penalized_scans": 15.866666666666667,
+            "success": 1
+          }
+        }
+      },
+      "search_budget": 90,
+      "seed": 31991,
+      "training_problems": 150
+    },
+    {
+      "evaluation_problems": 240,
+      "metrics": {
+        "dependency_routing": {
+          "forward": {
+            "one_shot_edge_reads": 31.541666666666668,
+            "penalized_scans": 31.541666666666668,
+            "success": 1
+          },
+          "global_transfer": {
+            "one_shot_edge_reads": 79.71666666666667,
+            "penalized_scans": 21.966666666666665,
+            "success": 1
+          },
+          "heuristic": {
+            "one_shot_edge_reads": 156.59166666666667,
+            "penalized_scans": 18.266666666666666,
+            "success": 1
+          },
+          "random": {
+            "one_shot_edge_reads": 57.65833333333333,
+            "penalized_scans": 26.933333333333334,
+            "success": 1
+          },
+          "reverse": {
+            "one_shot_edge_reads": 79.71666666666667,
+            "penalized_scans": 21.966666666666665,
+            "success": 1
+          },
+          "structural_transfer": {
+            "one_shot_edge_reads": 180.76666666666668,
+            "penalized_scans": 17.325,
+            "success": 1
+          }
+        },
+        "transit": {
+          "forward": {
+            "one_shot_edge_reads": 33.925,
+            "penalized_scans": 33.925,
+            "success": 1
+          },
+          "global_transfer": {
+            "one_shot_edge_reads": 83.8,
+            "penalized_scans": 23.416666666666668,
+            "success": 1
+          },
+          "heuristic": {
+            "one_shot_edge_reads": 166.125,
+            "penalized_scans": 19.441666666666666,
+            "success": 1
+          },
+          "random": {
+            "one_shot_edge_reads": 59.24166666666667,
+            "penalized_scans": 27.491666666666667,
+            "success": 1
+          },
+          "reverse": {
+            "one_shot_edge_reads": 83.8,
+            "penalized_scans": 23.416666666666668,
+            "success": 1
+          },
+          "structural_transfer": {
+            "one_shot_edge_reads": 186.63333333333333,
+            "penalized_scans": 17.691666666666666,
+            "success": 1
+          }
+        }
+      },
+      "search_budget": 90,
+      "seed": 42017,
+      "training_problems": 150
+    },
+    {
+      "evaluation_problems": 240,
+      "metrics": {
+        "dependency_routing": {
+          "forward": {
+            "one_shot_edge_reads": 31.208333333333332,
+            "penalized_scans": 31.208333333333332,
+            "success": 1
+          },
+          "global_transfer": {
+            "one_shot_edge_reads": 80.1,
+            "penalized_scans": 21.325,
+            "success": 1
+          },
+          "heuristic": {
+            "one_shot_edge_reads": 159.84166666666667,
+            "penalized_scans": 17.158333333333335,
+            "success": 1
+          },
+          "random": {
+            "one_shot_edge_reads": 53.65833333333333,
+            "penalized_scans": 25.2,
+            "success": 1
+          },
+          "reverse": {
+            "one_shot_edge_reads": 80.1,
+            "penalized_scans": 21.325,
+            "success": 1
+          },
+          "structural_transfer": {
+            "one_shot_edge_reads": 159.84166666666667,
+            "penalized_scans": 17.158333333333335,
+            "success": 1
+          }
+        },
+        "transit": {
+          "forward": {
+            "one_shot_edge_reads": 31.558333333333334,
+            "penalized_scans": 31.558333333333334,
+            "success": 1
+          },
+          "global_transfer": {
+            "one_shot_edge_reads": 80.85833333333333,
+            "penalized_scans": 22.475,
+            "success": 1
+          },
+          "heuristic": {
+            "one_shot_edge_reads": 158.13333333333333,
+            "penalized_scans": 17.508333333333333,
+            "success": 1
+          },
+          "random": {
+            "one_shot_edge_reads": 57.49166666666667,
+            "penalized_scans": 26.708333333333332,
+            "success": 1
+          },
+          "reverse": {
+            "one_shot_edge_reads": 80.85833333333333,
+            "penalized_scans": 22.475,
+            "success": 1
+          },
+          "structural_transfer": {
+            "one_shot_edge_reads": 158.13333333333333,
+            "penalized_scans": 17.508333333333333,
+            "success": 1
+          }
+        }
+      },
+      "search_budget": 90,
+      "seed": 77123,
+      "training_problems": 150
+    }
+  ]
+}

@@ -5,6 +5,7 @@ from typing import Any
 
 from brain.adapters.turso import TursoDatabase
 from brain.adapters.turso_brain_store import TursoBrainStore
+from brain.adapters.turso_cognition import TursoSensoryInbox
 from brain.adapters.turso_learning_store import (
     TursoAttributionStore,
     TursoEdgeStore,
@@ -58,7 +59,9 @@ def configure_api_module(api_module: Any) -> TursoBrainStore:
         attributions=attribution_store,
         sources=source_store,
     )
-    api_module.heartbeat = HeartbeatService(event_store=store.event_store, learning=api_module.learning)
+    api_module.heartbeat = HeartbeatService(
+        event_store=store.event_store, learning=api_module.learning, inbox=TursoSensoryInbox(db),
+    )
     api_module.money_spine = MoneySpineService(store=revenue_store)
     api_module.revenue_spine = RevenueExecutionSpine(
         money=api_module.money_spine,

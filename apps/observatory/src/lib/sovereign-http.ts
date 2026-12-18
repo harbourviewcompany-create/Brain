@@ -6,6 +6,7 @@ import { continuationEnabled, executeOperatorCommand, readOperatorCommands } fro
 import { commandSignal } from "./operator-cognition";
 import { parseRequest } from "./operator-segments";
 import { investigationObjective } from "./executive-command";
+import { projectLegacyContradiction } from "./cognitive-recovery";
 
 function think(n = 1) {
   const out = tick(n);
@@ -185,7 +186,7 @@ export async function handleSovereign(pathSegments: string[], method: string, bo
     return Response.json(items(s.signals), { headers: hdr });
   }
   if (head === "evidence") return Response.json(items([...s.evidence.values()]), { headers: hdr });
-  if (head === "contradictions") return Response.json(items(s.contradictions), { headers: hdr });
+  if (head === "contradictions") return Response.json(items(isolated ? s.contradictions : s.contradictions.map(row=>projectLegacyContradiction(row,new Set(s.beliefs.keys())))), { headers: hdr });
   if (head === "outcomes") return Response.json(items(s.outcomes), { headers: hdr });
   if (head === "learning-events") return Response.json(items(s.learning), { headers: hdr });
   if (head === "edges") return Response.json(items(s.edges), { headers: hdr });

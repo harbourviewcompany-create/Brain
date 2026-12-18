@@ -1,12 +1,15 @@
 import { put } from "@vercel/blob";
+import { executiveStage } from "./cognitive-recovery";
+import type {PlanRequest} from "./investigation-planner";
 import { readJournal, rootContext, readOperatorCommandBatch, readContinuation } from "./continuation-store";
-import {historicalDigest} from "./historical-memory";
 import { MAX_JOURNAL_BYTES } from "./cognitive-continuation";
 import { executiveLedger, type ExecutiveStorage } from "./executive-ledger";
 import { acquireObservations } from "./executive-acquisition";
-import {anchoredKeys,executiveMode,executiveActivationReadiness,type Objective,type Trigger} from "./executive-model";
-export {executiveMode,executiveActivationReadiness} from "./executive-model";
+import { prepareMemoryContext, anchoredKeys, executiveMode, executiveActivationReadiness, type Objective, type Trigger } from "./executive-model";
 import { takeCommandBatch } from "./executive-command";
+import { historicalSelection, historicalDigest } from "./historical-memory";
+import { buildUnifiedMemory } from "./unified-memory";
+export { executiveMode, executiveActivationReadiness } from "./executive-model";
 import {anchoredCognitiveExecution,resolveAnchoredClaim,type CheckpointPort,type CapturePort} from "./anchored-cognitive-execution";
 import {privateInvestigationStorage,privateInvestigationCaptures} from "./investigation-blob-storage";
 import {remoteCheckpointPort} from "./checkpoint-transport";
@@ -29,18 +32,46 @@ export async function readExecutive() {
   const {state,latest}=await (await ledger()).read();
   return {state,latest,verification_scope:"head_and_immediate_predecessor",continuous_daemon:false};
 }
-export async function executeExecutive(trigger:Trigger,objective?:Objective) {
+export async function executeExecutive(trigger:Trigger,objective?:Objective,planRequest?:PlanRequest) {
   if(executiveMode()!=="legacy")throw Error("legacy_executive_disabled");
-  const {status,state,latest}=await (await ledger()).run(trigger,acquireObservations,()=>new Date().toISOString(),objective,async after=>takeCommandBatch(after,await readOperatorCommandBatch(after)));
+  const {root,rootDigest,selection}=await executiveStage("checkpoint",async()=>{
+    const {root,rootDigest}=await rootContext();
+    const selection=historicalSelection(process.env);
+    if(!selection||selection.rawSha256!==rootDigest)throw Error("memory_root_selection_changed");
+    return {root,rootDigest,selection};
+  });
+  const authority=executiveLedger(storage,rootDigest,`sovereign/continuations/v1/${rootDigest}/executive-v1`);
+  const {status,state,latest}=await authority.run(trigger,acquireObservations,()=>new Date().toISOString(),objective,
+    async after=>takeCommandBatch(after,await readOperatorCommandBatch(after)),
+    async (history,before)=>prepareMemoryContext(buildUnifiedMemory(root,selection.sha256,history),before,history.headDigest,true),1,planRequest,1);
   return {status,state,latest,verification_scope:"head_and_immediate_predecessor",continuous_daemon:false};
+}
+
+export async function auditLatestExecutiveMemory(){
+  const {root,rootDigest}=await rootContext();
+  const selection=historicalSelection(process.env);
+  if(!selection||selection.rawSha256!==rootDigest)throw Error("memory_root_selection_changed");
+  const authority=executiveLedger(storage,rootDigest,`sovereign/continuations/v1/${rootDigest}/executive-v1`);
+  return authority.auditLatestMemory(async (history,before,extended)=>prepareMemoryContext(buildUnifiedMemory(root,selection.sha256,history),before,history.headDigest,extended));
 }
 
 export async function auditExecutive(anchor?:{sequence:number;digest:string},limit=16) {
   return (await ledger()).audit(anchor,limit);
 }
 
+/** Read both authorities without mutating either. The raw checkpoint digest
+ * selects the ledger; the separately configured canonical digest validates
+ * the historical payload. */
+export async function readUnifiedMemory(){
+  const {root,rootDigest}=await rootContext();
+  const selection=historicalSelection(process.env);
+  if(!selection||selection.rawSha256!==rootDigest)throw Error("memory_root_selection_changed");
+  const history=await executiveLedger(storage,rootDigest,`sovereign/continuations/v1/${rootDigest}/executive-v1`).history(8);
+  return buildUnifiedMemory(root,selection.sha256,history);
+}
+
 // The integrated path is available to a trusted server-side orchestrator only.
-// Existing executive-v1 endpoints and schedules remain unchanged until cutover.
+// Existing executive-v1 memory, planning and scheduler behavior remain unchanged until cutover.
 export async function anchoredExecutiveContext(config:{
   frozenLegacyHead:string;checkpointPublicKeyPem:string;checkpoints:CheckpointPort;captures?:CapturePort;
 }){

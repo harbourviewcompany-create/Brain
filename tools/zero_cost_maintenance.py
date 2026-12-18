@@ -45,46 +45,41 @@ def _ensure_run_table(db: TursoDatabase) -> None:
 
 
 def _claim(db: TursoDatabase, window_key: str, now: datetime) -> bool:
+    """One atomic database claim. Interrupted windows require reconciliation."""
     with db._lock:
-        row = db.connection.execute(
-            "SELECT status,started_at FROM brain_maintenance_runs WHERE window_key=?",
-            (window_key,),
-        ).fetchone()
-        if row is not None:
-            # A completed/failed window is immutable for idempotency. A stale
-            # started window may be retried only after two hours, covering a
-            # runner that died before recording completion.
-            status = str(row[0])
-            if status != "started":
-                return False
-            started = datetime.fromisoformat(str(row[1]).replace("Z", "+00:00"))
-            if now - started < timedelta(hours=2):
-                return False
-            db.connection.execute(
-                "UPDATE brain_maintenance_runs SET started_at=?,result='{}' WHERE window_key=?",
-                (now.isoformat(), window_key),
-            )
+        try:
+            rows = db.connection.execute(
+                """INSERT INTO brain_maintenance_runs(window_key,status,started_at,result)
+                   VALUES (?,'started',?,'{}') ON CONFLICT(window_key) DO NOTHING
+                   RETURNING window_key""", (window_key, now.isoformat()),
+            ).fetchall()
             db.connection.commit()
-            return True
-        db.connection.execute(
-            "INSERT INTO brain_maintenance_runs(window_key,status,started_at,result) VALUES (?,'started',?,'{}')",
-            (window_key, now.isoformat()),
-        )
-        db.connection.commit()
-        return True
+            return len(rows) == 1
+        except BaseException:
+            db.connection.rollback()
+            raise
 
 
-def _finish(db: TursoDatabase, window_key: str, status: str, result: dict[str, Any]) -> None:
-    db.execute(
-        "UPDATE brain_maintenance_runs SET status=?,completed_at=?,result=? WHERE window_key=?",
-        (
-            status,
-            datetime.now(UTC).isoformat(),
-            json.dumps(result, sort_keys=True, separators=(",", ":")),
-            window_key,
-        ),
-    )
-    db.commit()
+def _finish(db: TursoDatabase, window_key: str, started_at: datetime,
+            status: str, result: dict[str, Any]) -> None:
+    if status not in ("completed", "failed"):
+        raise ValueError("invalid maintenance terminal status")
+    with db._lock:
+        try:
+            rows = db.connection.execute(
+                """UPDATE brain_maintenance_runs SET status=?,completed_at=?,result=?
+                   WHERE window_key=? AND started_at=? AND status='started'
+                   RETURNING window_key""",
+                (status, datetime.now(UTC).isoformat(),
+                 json.dumps(result, sort_keys=True, separators=(",", ":")),
+                 window_key, started_at.isoformat()),
+            ).fetchall()
+            if len(rows) != 1:
+                raise RuntimeError("maintenance completion requires the original active claim")
+            db.connection.commit()
+        except BaseException:
+            db.connection.rollback()
+            raise
 
 
 def _archive_days(pressure: str) -> int:
@@ -124,8 +119,10 @@ def run() -> dict[str, Any]:
         telemetry = TursoTelemetryStore(db, storage_policy=store.event_store.storage_policy)
 
         before = store.storage_health()
-        pruned = telemetry.prune_expired(now)
         tick = api_module.heartbeat.tick(max_items=max_items)
+        if tick.get("execution") == "blocked":
+            raise RuntimeError("cognition execution blocked; maintenance requires reconciliation")
+        pruned = telemetry.prune_expired(now)
 
         pressure = str(before.get("storage_pressure") or "unknown")
         cutoff = now - timedelta(days=_archive_days(pressure))
@@ -164,7 +161,7 @@ def run() -> dict[str, Any]:
             "storage_before": before,
             "storage_after": after,
         }
-        _finish(db, window_key, "completed", result)
+        _finish(db, window_key, now, "completed", result)
         report_path = (os.environ.get("BRAIN_MAINTENANCE_REPORT") or "").strip()
         if report_path:
             Path(report_path).write_text(
@@ -175,7 +172,7 @@ def run() -> dict[str, Any]:
         return result
     except Exception as exc:
         failure = {"status": "failed", "window_key": window_key, "error": type(exc).__name__}
-        _finish(db, window_key, "failed", failure)
+        _finish(db, window_key, now, "failed", failure)
         raise
 
 

@@ -19,11 +19,17 @@ class BrainRuntime:
 
     def create_belief(self, statement: str, confidence: float = 0.5) -> Belief:
         belief = Belief(statement=statement, confidence=confidence)
+        atomic = getattr(self.store, "create_belief_with_event", None)
+        if callable(atomic):
+            return atomic(belief)
         self.store.save(belief)
         self.store.append(BrainEvent("belief.created", "belief", belief.id, asdict(belief)))
         return belief
 
     def learn(self, belief: Belief, evidence: Evidence, supports: bool) -> Belief:
+        atomic = getattr(self.store, "learn_with_event", None)
+        if callable(atomic):
+            return atomic(belief, evidence, supports, engine=self.beliefs, contradictions=self.contradictions)
         self.store.save(evidence)
         contradiction = self.contradictions.inspect(belief, evidence, supports)
         updated = self.beliefs.apply_evidence(belief, evidence, supports)
