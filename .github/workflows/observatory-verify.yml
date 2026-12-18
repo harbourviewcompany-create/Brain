@@ -9,6 +9,8 @@ on:
       - "apps/observatory/scripts/foundation-smoke.mjs"
       - "apps/observatory/scripts/test-foundation.mjs"
       - "apps/observatory/scripts/canonical-integration.mjs"
+      - "apps/observatory/scripts/export-historical-blob.mjs"
+      - "apps/observatory/scripts/test-export-historical-blob.mjs"
       - "api/**"
       - "apps/api/**"
       - "brain/**"
@@ -55,6 +57,9 @@ jobs:
       - name: Operator and scheduler authorization tests
         working-directory: apps/observatory
         run: npm run test:session
+      - name: Historical Blob export safety tests
+        working-directory: apps/observatory
+        run: node --test scripts/test-export-historical-blob.mjs
       - name: Production build
         working-directory: apps/observatory
         run: npm run build

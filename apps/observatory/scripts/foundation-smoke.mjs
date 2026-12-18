@@ -98,33 +98,50 @@ for (const [name, engine, device, touch] of [
     assert.equal(measurements.idleRequests,0,"manual foundation must not poll in idle window");
     steps.push("12 real surface transitions; no idle reads during 2s observation window");
     // Intercept writes only in the test: no real cognitive mutation even in the fixture.
-    await page.route("**/api/brain/signals", route => { writes++; return route.fulfill({status:502,contentType:"application/json",body:"{}"}); });
+    let originalBody;
+    await page.route("**/api/brain/signals/keyed", route => { writes++; originalBody=route.request().postData(); return route.fulfill({status:502,contentType:"application/json",body:"{}"}); });
     await page.getByRole("textbox",{name:"Command the Brain"}).fill("Synthetic command");
     await activate(page.getByRole("button",{name:"Submit command"}));
     await page.getByText(/Command outcome unknown/).waitFor();
     assert.equal(await page.getByRole("button",{name:"Submit command"}).isEnabled(),false);
     assert.equal(writes,1);
     steps.push("ambiguous write blocks automatic retry");
-    await activate(page.getByRole("button",{name:"Dismiss uncertainty and start a new command"}));
-    await page.unroute("**/api/brain/signals");
-    await page.route("**/api/brain/signals", route => { writes++; return route.fulfill({status:200,contentType:"application/json",body:'{"id":"synthetic-receipt","status":"pending"}'}); });
+    const originalKey=JSON.parse(originalBody).idempotency_key;
+    assert.equal(await page.getByRole("textbox",{name:"Command recovery key"}).inputValue(),originalKey);
+    await page.unroute("**/api/brain/signals/keyed");
+    await page.route("**/api/brain/signals/keyed", route => {
+      writes++; assert.equal(route.request().postData(),originalBody);
+      return route.fulfill({status:200,contentType:"application/json",body:JSON.stringify({id:"recovered-receipt",status:"pending",contract:"durable-signal-v1",idempotency_key:originalKey})});
+    });
+    await activate(page.getByRole("button",{name:"Retry original command"}));
+    await page.getByText(/Runtime acknowledgement: pending/).waitFor();
+    assert.equal(writes,2);
+    steps.push("manual retry retains identical serialized body and key");
+    await page.unroute("**/api/brain/signals/keyed");
+    await page.route("**/api/brain/signals/keyed", route => { writes++; return route.fulfill({status:200,contentType:"application/json",body:JSON.stringify({id:"synthetic-receipt",status:"pending",contract:"durable-signal-v1",idempotency_key:route.request().postDataJSON().idempotency_key})}); });
     await page.getByRole("textbox",{name:"Command the Brain"}).fill("New synthetic command");
     await activate(page.getByRole("button",{name:"Submit command"}));
     await page.getByText(/Runtime acknowledgement: pending/).waitFor();
-    assert.equal(writes,2);
-    steps.push("validated acknowledgement, not execution");
+    assert.equal(writes,3);
+    const secondKey=await page.getByRole("textbox",{name:"Command recovery key"}).inputValue();
+    assert.notEqual(secondKey,originalKey);
+    await page.route("**/api/brain/signals/keyed/"+secondKey, route => route.fulfill({status:200,contentType:"application/json",body:JSON.stringify({id:"synthetic-receipt",status:"completed",contract:"durable-signal-v1",idempotency_key:secondKey})}));
+    await activate(page.getByRole("button",{name:"Check durable receipt"}));
+    await page.getByText("Durable receipt: completed. ID: synthetic-receipt",{exact:true}).waitFor();
+    assert.equal(writes,3);
+    steps.push("exact-key lookup observes terminal state without a write");
     // Controlled response ordering: a command is in flight when an independent read revokes the session.
-    await page.unroute("**/api/brain/signals");
+    await page.unroute("**/api/brain/signals/keyed");
     let releaseWrite;
     const heldWrite = new Promise(resolve => { releaseWrite = resolve; });
-    await page.route("**/api/brain/signals", async route => {
+    await page.route("**/api/brain/signals/keyed", async route => {
       writes++;
       await heldWrite;
-      await route.fulfill({status:200,contentType:"application/json",body:'{"id":"late-sensitive-receipt","status":"pending"}'});
+      await route.fulfill({status:200,contentType:"application/json",body:JSON.stringify({id:"late-sensitive-receipt",status:"pending",contract:"durable-signal-v1",idempotency_key:route.request().postDataJSON().idempotency_key})});
     });
     try {
       await page.getByRole("textbox",{name:"Command the Brain"}).fill("In-flight synthetic command");
-      const request = page.waitForRequest(r => new URL(r.url()).pathname === "/api/brain/signals" && r.method() === "POST");
+      const request = page.waitForRequest(r => new URL(r.url()).pathname === "/api/brain/signals/keyed" && r.method() === "POST");
       await activate(page.getByRole("button",{name:"Submit command"}));
       await request;
       await page.route("**/api/brain/evidence", route => route.fulfill({status:401,body:"{}"}));
@@ -138,7 +155,7 @@ for (const [name, engine, device, touch] of [
       assert.equal(await page.getByText(/late-sensitive-receipt/).count(),0);
       assert.equal(await page.getByRole("button",{name:"Submit command"}).isEnabled(),false);
       assert.equal(await page.getByRole("button",{name:"Inspect signal history"}).isEnabled(),false);
-      assert.equal(writes,3);
+      assert.equal(writes,4);
     } finally { releaseWrite(); }
     assert.deepEqual(exceptions,[]);
     steps.push("expired session fences late command response and clears sensitive state");

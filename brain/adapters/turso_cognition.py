@@ -11,8 +11,9 @@ from contextlib import contextmanager
 from hashlib import sha256
 from datetime import datetime, timezone
 from typing import Any
-from uuid import UUID, uuid4
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
+from ..endogenous import seed_foundational_beliefs
 from ..events import BrainEvent
 from ..projections import default_projection_engine
 from ..sensory_inbox import InboxItem, SignalIdempotencyConflict
@@ -21,6 +22,37 @@ from .turso import TursoDatabase, TursoEventStore, _iso, _json_dumps, _json_load
 
 class SensoryClaimConflict(RuntimeError):
     """A queue transition did not match its active claim."""
+
+
+# Core-cycle authority covers only events emitted by CognitiveCycle.process.
+# An active execution reservation does not authorize arbitrary graph, learning
+# or prediction records. Those require their own persistence contracts.
+CORE_CYCLE_EVENT_TYPES = frozenset({
+    "observation.received", "attention.scored",
+    "memory.working_stored", "memory.working_evicted",
+    "evidence.created", "belief.created", "belief.updated",
+    "contradiction.detected", "cognitive_task.selected", "cycle.completed",
+    "homeostasis.budget_pressure_updated",
+    # Helpers invoked by CognitiveCycle.process (not just inline BrainEvent calls).
+    "perception.encoded", "theory_of_mind.belief_attributed",
+    "hedonic.outcome_registered", "hedonic.pain_registered", "affect.appraised",
+    "circadian.phase_changed", "circadian.forced_wake", "executive.arbitrated",
+    "capital.metabolized", "capital.starvation", "capital.fed",
+})
+
+# Explicit bindings prevent a valid event type from modifying another aggregate.
+CORE_OBSERVATION_EVENTS = frozenset({
+    "observation.received", "attention.scored", "memory.working_stored",
+    "perception.encoded", "theory_of_mind.belief_attributed", "affect.appraised",
+})
+CORE_BELIEF_EVENTS = frozenset({
+    "belief.created", "belief.updated", "contradiction.detected",
+    "hedonic.outcome_registered", "hedonic.pain_registered",
+})
+CORE_CYCLE_AGGREGATE_EVENTS = frozenset({
+    "cycle.completed", "circadian.phase_changed", "circadian.forced_wake",
+    "executive.arbitrated",
+})
 
 
 class StagedCycleEvents:
@@ -268,6 +300,69 @@ class TursoSensoryInbox:
         if len(rows) != 1:
             raise SensoryClaimConflict("queue transition requires the active execution owner")
 
+    def bootstrap_foundations(self, reservation: tuple[str, int] | None = None) -> int:
+        """Commit only the fixed foundational policy seeds, never caller beliefs.
+
+        Historical seed events remain authoritative for their original identity.
+        Missing legacy projections are not silently repaired. New seeds have
+        deterministic identities and atomic event, projection and counter writes.
+        """
+        with self._transaction() as conn:
+            self._guard_transition(conn, reservation)
+            if conn.execute(
+                "SELECT 1 FROM brain_sensory_inbox WHERE status IN ('processing','failed') LIMIT 1"
+            ).fetchone() is not None:
+                raise SensoryClaimConflict("foundational bootstrap requires reconciled queue")
+            history = TursoEventStore(self.db).read_all()
+            beliefs = default_projection_engine().replay(history)["beliefs"]
+            existing_statements = {
+                str(value.get("statement") or "").strip() for value in beliefs.values()
+            }
+            historical_seeds = {
+                str(event.payload.get("statement") or "").strip()
+                for event in history if event.event_type == "belief.seeded"
+            }
+            projection_rows = _rows(conn.execute("SELECT id,statement FROM beliefs"))
+            persisted_statements = {row["statement"].strip() for row in projection_rows}
+            inserted = 0
+            for belief in seed_foundational_beliefs():
+                statement = belief.statement.strip()
+                if statement in existing_statements or statement in historical_seeds:
+                    continue
+                if statement in persisted_statements:
+                    raise SensoryClaimConflict("foundational belief projection requires reconciliation")
+                identity = uuid5(NAMESPACE_URL, "brain:foundational-policy:v1:" + statement)
+                event_id = uuid5(NAMESPACE_URL, "brain:foundational-policy-event:v1:" + str(identity))
+                if (identity in beliefs or any(row["id"] == str(identity) for row in projection_rows)
+                        or any(event.aggregate_id == identity for event in history)):
+                    raise SensoryClaimConflict("foundational identity requires reconciliation")
+                event = BrainEvent("belief.seeded", "belief", identity, {
+                    "statement": statement, "confidence": belief.confidence,
+                    "state": str(belief.state), "unknowns": list(belief.unknowns),
+                    "version": 1, "source": "endogenous_bootstrap",
+                    "epistemic_kind": "configured_foundational_policy",
+                    "independent_evidence_eligible": False,
+                    "policy_contract": "brain-foundational-policy-v1",
+                }, id=event_id)
+                conn.execute(
+                    """INSERT INTO beliefs(id,statement,confidence,state,unknowns,version,updated_at)
+                       VALUES (?,?,?,?,?,1,?)""",
+                    (str(identity), statement, belief.confidence, str(belief.state),
+                     _json_dumps(belief.unknowns), _iso(event.occurred_at)),
+                )
+                conn.execute("INSERT INTO brain_event_ids(id,occurred_at) VALUES (?,?)",
+                             (str(event.id), _iso(event.occurred_at)))
+                conn.execute(
+                    """INSERT INTO brain_events
+                       (id,event_type,aggregate_type,aggregate_id,causation_id,correlation_id,payload,occurred_at)
+                       VALUES (?,?,?,?,?,?,?,?)""", TursoEventStore._event_values(event))
+                conn.execute(
+                    """INSERT INTO brain_event_type_counts(event_type,event_count) VALUES (?,1)
+                       ON CONFLICT(event_type) DO UPDATE SET event_count=event_count+1""",
+                    (event.event_type,))
+                inserted += 1
+            return inserted
+
     def stage_cycle(self, reservation: tuple[str, int]) -> StagedCycleEvents:
         # Short database snapshot, not the computation transaction.
         with self._transaction() as conn:
@@ -286,6 +381,37 @@ class TursoSensoryInbox:
         may be ambiguous to the client; retain ownership for reconciliation.
         """
         item_id, attempt = str(item["id"]), int(item["attempts"])
+        if any(event.event_type not in CORE_CYCLE_EVENT_TYPES for event in staged.events):
+            raise SensoryClaimConflict("event type outside authorized core cognitive bundle")
+        for event in staged.events:
+            if event.correlation_id != result.cycle_id:
+                raise SensoryClaimConflict("core event correlation mismatch")
+            if event.event_type in CORE_OBSERVATION_EVENTS:
+                expected = ("observation", result.observation_id)
+            elif event.event_type in CORE_BELIEF_EVENTS:
+                expected = ("belief", result.belief_id)
+            elif event.event_type in CORE_CYCLE_AGGREGATE_EVENTS:
+                expected = ("cognitive_cycle", result.cycle_id)
+            elif event.event_type == "evidence.created":
+                expected = ("evidence", result.evidence_id)
+            elif event.event_type == "cognitive_task.selected":
+                if event.aggregate_type != "cognitive_task" or event.aggregate_id not in result.task_ids:
+                    raise SensoryClaimConflict("core task aggregate mismatch")
+                continue
+            elif event.event_type == "memory.working_evicted":
+                if event.aggregate_type != "working_memory" or event.payload.get("slot_id") != str(event.aggregate_id):
+                    raise SensoryClaimConflict("core eviction aggregate mismatch")
+                continue
+            else:
+                if event.aggregate_type != "capital_ledger":
+                    raise SensoryClaimConflict("core capital aggregate mismatch")
+                continue
+            if (event.aggregate_type, event.aggregate_id) != expected:
+                raise SensoryClaimConflict("core event aggregate mismatch")
+        created = [e for e in staged.events if e.event_type == "belief.created"]
+        tasks = [e.aggregate_id for e in staged.events if e.event_type == "cognitive_task.selected"]
+        if len(created) > 1 or tasks != list(result.task_ids):
+            raise SensoryClaimConflict("core event cardinality mismatch")
         ids = [event.id for event in staged.events]
         observations = [e for e in staged.events if e.event_type == "observation.received"]
         completions = [e for e in staged.events if e.event_type == "cycle.completed"]
@@ -408,6 +534,19 @@ class TursoSensoryInbox:
                    WHERE id=? AND attempts=? AND status='processing'""",
                 (self._now(), error[:4000], str(item["id"]), int(item["attempts"])),
             )
+
+    def keyed_receipt(self, key: UUID) -> dict[str, str] | None:
+        # Exact-key lookup, no stimulus contents and no cognitive mutation.
+        row = self.db.fetchone(
+            """SELECT k.inbox_id,i.status FROM brain_signal_idempotency k
+               LEFT JOIN brain_sensory_inbox i ON i.id=k.inbox_id
+               WHERE k.idempotency_key=?""", (str(key),),
+        )
+        if row is None:
+            return None
+        if row["status"] not in {"pending", "processing", "completed", "failed"}:
+            raise SensoryClaimConflict("invalid durable receipt mapping")
+        return {"id": str(row["inbox_id"]), "status": str(row["status"])}
 
     def get_cycle(self, inbox_id: UUID) -> dict[str, Any] | None:
         row = self.db.fetchone(
