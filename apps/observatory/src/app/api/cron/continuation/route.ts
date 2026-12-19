@@ -1,7 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 import { continuationEnabled } from "@/lib/continuation-store";
 import { executiveFailure } from "@/lib/cognitive-recovery";
-import { executeExecutive } from "@/lib/executive-store";
+import { executeConfiguredExecutive } from "@/lib/executive-store";
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 export const maxDuration = 30;
@@ -16,6 +16,6 @@ export async function GET(request:Request) {
   if (process.env.VERCEL_ENV !== "production" || !continuationEnabled()) {
     return Response.json({detail:"continuation_not_enabled"},{status:503,headers});
   }
-  try { return Response.json(await executeExecutive("scheduled"),{headers}); }
+  try { return Response.json(await executeConfiguredExecutive("scheduled"),{headers}); }
   catch (error) { return Response.json({detail:"continuation_not_confirmed",...executiveFailure(error)},{status:503,headers}); }
 }

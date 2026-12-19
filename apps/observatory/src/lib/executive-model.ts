@@ -183,3 +183,19 @@ export function verifyExecutiveEvent(value:unknown,rootDigest:string):ExecutiveE
 export function verifyExecutiveLink(event:ExecutiveEvent,prior:ExecutiveEvent|null) {
   if(event.previousDigest!==(prior?.digest??null)||historicalDigest(event.before)!==historicalDigest(prior?.after??initialExecutive(event.rootDigest)))throw Error("executive_history_link_invalid");
 }
+
+/** Explicit runtime cutover configuration. Unknown modes fail closed. */
+export const anchoredKeys=["BRAIN_ANCHORED_LEGACY_HEAD","BRAIN_ANCHORED_CHECKPOINT_PUBLIC_KEY",
+  "BRAIN_ANCHORED_CHECKPOINT_ENDPOINT","BRAIN_ANCHORED_CHECKPOINT_CREDENTIAL",
+  "BRAIN_ANCHORED_AUTHORITY_HEAD","BRAIN_ANCHORED_AUTHORITY_HISTORY","BRAIN_ANCHORED_GOVERNANCE_PUBLIC_KEY",
+  "BRAIN_ANCHORED_WITNESS_PUBLIC_KEY","BRAIN_ANCHORED_ACQUISITION_ENDPOINT","BRAIN_ANCHORED_ACQUISITION_CREDENTIAL"] as const;
+export function executiveMode(env:Record<string,string|undefined>=process.env):"legacy"|"anchored"{
+  const mode=env.BRAIN_EXECUTIVE_MODE??"legacy";
+  if(mode!=="legacy"&&mode!=="anchored")throw Error("executive_mode_invalid");
+  return mode;
+}
+export function executiveActivationReadiness(env:Record<string,string|undefined>=process.env){
+  const missing=anchoredKeys.filter(k=>!env[k]?.trim());
+  return {mode:executiveMode(env),missing_configuration:missing,configured:missing.length===0,
+    live_provider_verified:false,production_enabled:env.VERCEL_ENV==="production"&&env.BRAIN_EXECUTIVE_MODE==="anchored"};
+}

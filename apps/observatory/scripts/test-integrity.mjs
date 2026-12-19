@@ -335,6 +335,46 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
   assert(planInvestigation(rootState,journal.cycles).kind==="await_observation","idle operation cannot fabricate new work");
   assert(nextCycle(rootState,journal,"2026-01-02T00:00:00.000Z")===null,"idle day cannot inflate completed cycle count");
   assert(JSON.stringify(rootState)===before,"historical root is never mutated");
+  {
+  // V2 preserves the exact legacy journal and distinguishes investigation kinds.
+  const legacySrc=fs.readFileSync(path.join(root,"src/lib/cognitive-continuation.ts"),"utf8");
+  const legacyJs=ts.transpileModule(legacySrc,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText.replace('from "./historical-memory"','from '+JSON.stringify(histUrl));
+  const legacyUrl="data:text/javascript;base64,"+Buffer.from(legacyJs).toString("base64");
+  const {emptyInvestigationJournal,replayInvestigationJournal,appendInvestigationAction}=await loadProduction("src/lib/investigation-lifecycle.ts",c=>c.replace('from "./historical-memory"','from '+JSON.stringify(histUrl)).replace('from "./cognitive-continuation"','from '+JSON.stringify(legacyUrl)));
+  const oldJournal=JSON.stringify(journal);
+  const authority=new Map();
+  const verify=(action,task)=>authority.get(action.receiptDigest)===JSON.stringify([action.kind,task.investigationId]);
+  const replay=v=>replayInvestigationJournal(v,rootState,digest,journal,verify);
+  let v2=emptyInvestigationJournal(rootState,digest,journal);
+  const state=replay(v2);
+  const evidenceTask=state.tasks.find(t=>t.kind==="evidence_review");
+  const predictionTask=state.tasks.find(t=>t.kind==="prediction_review");
+  assert(evidenceTask?.status==="queued"&&predictionTask?.status==="awaiting_evidence","v2 separates evidence and prediction investigations");
+  assert(evidenceTask.id!==predictionTask.id&&predictionTask.legacyDigest===cycle.digest&&evidenceTask.legacyDigest===null,"v2 distinct identities preserve legacy receipt");
+  const action=(kind,n,receiptDigest=null,taskId=evidenceTask.id,at="2026-01-02T00:00:00.000Z")=>({taskId,kind,at,requestDigest:historicalDigest({request:n}),receiptDigest});
+  const append=(a)=>appendInvestigationAction(v2,rootState,digest,journal,a,verify);
+  const refused=(a,reason)=>{try{append(a);return false;}catch(e){return e.message===reason;}};
+  assert(refused(action("record_review",1,"1".repeat(64)),"investigation_transition_invalid"),"cannot record review before opening");
+  v2=append(action("open",2));
+  assert(replay(v2).tasks.find(t=>t.id===evidenceTask.id).status==="awaiting_evidence","opening does not certify knowledge");
+  assert(refused(action("open",2),"investigation_request_reused"),"duplicate request rejected");
+  assert(refused(action("record_review",3,"1".repeat(64)),"investigation_receipt_unverified_or_reused"),"unverified review rejected");
+  const review="2".repeat(64),reopen="3".repeat(64);
+  authority.set(review,JSON.stringify(["record_review",evidenceTask.investigationId]));
+  v2=append(action("record_review",4,review));
+  assert(replay(v2).tasks.find(t=>t.id===evidenceTask.id).status==="review_recorded","authorized review receipt recorded without changing belief");
+  assert(refused(action("reopen",5,review),"investigation_receipt_unverified_or_reused"),"receipt replay rejected");
+  authority.set(reopen,JSON.stringify(["reopen",evidenceTask.investigationId]));
+  v2=append(action("reopen",6,reopen));
+  const renewed=replay(v2).tasks.find(t=>t.id===evidenceTask.id);
+  assert(renewed.round===2&&renewed.investigationId!==evidenceTask.investigationId&&renewed.status==="awaiting_evidence","authorized reopening yields fresh investigation identity");
+  assert(refused(action("record_review",7,review),"investigation_receipt_unverified_or_reused"),"old review cannot be reused for a new round");
+  assert(refused(action("record_review",8,"4".repeat(64),evidenceTask.id,"2026-01-01T00:00:00.000Z"),"investigation_clock_rollback"),"clock rollback rejected");
+  let tampered=false;
+  try{replay({...v2,events:v2.events.map((e,i)=>i===0?{...e,sequence:99}:e)});}catch{tampered=true;}
+  assert(tampered,"tampered investigation event rejected");
+  assert(JSON.stringify(journal)===oldJournal&&JSON.stringify(rootState)===before&&verifyJournal(journal,rootState,digest).cycles[0].digest===cycle.digest,"v1 journal and historical root unchanged by v2");
+  }
   const { emptyCommands, parseOperatorCommand, nextCommand, verifyCommands, commandSignal }=await loadProduction("src/lib/operator-cognition.ts",c=>c.replace('from "./historical-memory"','from '+JSON.stringify(histUrl)));
   const cj=emptyCommands(digest);
   const input=parseOperatorCommand({content:"Inspect test hypothesis",source_key:"operator",metadata:{operator_command:true,command_mode:"inspect"}});
@@ -393,6 +433,15 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
   const plannerUrl=await compile("src/lib/investigation-planner.ts",{"./historical-memory":hist,"./propositional-reasoning":reasoningUrl});
   const modelUrl=await compile("src/lib/executive-model.ts",{"./historical-memory":hist,"./executive-command":commandUrl,"./cognitive-workspace":workspaceUrl,"./investigation-planner":plannerUrl});
   const m=await import(modelUrl);
+  assert(m.executiveMode({})==="legacy","existing production executive remains selected until explicit cutover");
+  assert(m.executiveMode({BRAIN_EXECUTIVE_MODE:"anchored"})==="anchored","explicit anchored runtime mode selected");
+  let invalidMode=false;try{m.executiveMode({BRAIN_EXECUTIVE_MODE:"typo"});}catch{invalidMode=true;}
+  assert(invalidMode,"unknown execution mode fails closed");
+  const readiness=m.executiveActivationReadiness({BRAIN_EXECUTIVE_MODE:"anchored",VERCEL_ENV:"production"});
+  assert(!readiness.configured&&readiness.missing_configuration.length===10&&!readiness.live_provider_verified,"missing production services cannot be reported as live");
+  const configured=Object.fromEntries(m.anchoredKeys.map(k=>[k,"fixture-only"]));
+  assert(m.executiveActivationReadiness({...configured,BRAIN_EXECUTIVE_MODE:"anchored",VERCEL_ENV:"preview"}).configured&&
+    !m.executiveActivationReadiness({...configured,BRAIN_EXECUTIVE_MODE:"anchored",VERCEL_ENV:"preview"}).production_enabled,"preview configuration never enables production execution");
   const recoveryUrl=await compile("src/lib/cognitive-recovery.ts");
   const {executiveFailure,executiveStage}=await import(recoveryUrl);
   const {executiveLedger}=await import(await compile("src/lib/executive-ledger.ts",{"./historical-memory":hist,"./executive-model":modelUrl,"./executive-command":commandUrl,"./cognitive-recovery":recoveryUrl,"./investigation-planner":plannerUrl}));
@@ -771,6 +820,360 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
   reject(()=>replayLearning(journal,fixture,rootDigest,continuation,[input],revokedSources,revokedReviewers,now,[historicalEpoch,historicalEpoch]),"duplicate epoch boundary rejected");
   reject(()=>appendLearning(fixture,rootDigest,continuation,emptyLearningJournal(rootDigest),input,revokedSources,revokedReviewers,now),"historical authority cannot authorize a new append");
   assert(JSON.stringify(fixture)===original,"original cognitive checkpoint remains unchanged during learning");
+}
+
+{
+  // Actual cryptographic authority history; keys are disposable fixtures only.
+  const {generateKeyPairSync,sign}=await import("node:crypto");
+  const histSrc=fs.readFileSync(path.join(root,"src/lib/historical-memory.ts"),"utf8");
+  const histJs=ts.transpileModule(histSrc,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
+  const histUrl="data:text/javascript;base64,"+Buffer.from(histJs).toString("base64");
+  const {historicalDigest}=await import(histUrl);
+  const {verifyAuthorityHistory,authoritySigningMessage,receiptSigningMessage,assessAuthorityReceipt}=await loadProduction("src/lib/authority-history.ts",c=>c.replace('from "./historical-memory"','from '+JSON.stringify(histUrl)));
+  const gov=generateKeyPairSync("ed25519"),old=generateKeyPairSync("ed25519"),replacement=generateKeyPairSync("ed25519"),reviewer=generateKeyPairSync("ed25519");
+  const pem=k=>k.publicKey.export({type:"spki",format:"pem"});
+  const rootDigest="a".repeat(64),subjectDigest="b".repeat(64),events=[];
+  const date=n=>`2026-01-${String(n).padStart(2,"0")}T00:00:00.000Z`;
+  const head=()=>events.length?historicalDigest(events.at(-1)):rootDigest;
+  const change=(change,recordedAt)=>{const unsigned={schema:"brain-authority-event-v1",rootDigest,sequence:events.length+1,previousDigest:head(),recordedAt,change};return {...unsigned,signature:sign(null,authoritySigningMessage(unsigned),gov.privateKey).toString("base64url")};};
+  const grant=(keyId,k,role="source",principalId="origin")=>({kind:"grant",role,principalId,keyId,publicKeyPem:pem(k),independenceGroup:"group-a",validFrom:date(1),validUntil:date(30)});
+  const trust=()=>({rootDigest,headDigest:head(),governancePublicKeyPem:pem(gov)});
+  const history=()=>verifyAuthorityHistory(events,trust());
+  const receipt=(keyId,k,issuedAt,authorityHead=head(),role="source",principalId="origin")=>{const unsigned={schema:"brain-authority-receipt-v1",rootDigest,authorityHead,keyId,role,principalId,subjectDigest,issuedAt};return {...unsigned,signature:sign(null,receiptSigningMessage(unsigned),k.privateKey).toString("base64url")};};
+  const expected=(now,mode="replay")=>({role:"source",principalId:"origin",subjectDigest,now,mode});
+  const refusal=(fn,reason)=>{try{fn();return false;}catch(e){return e.message===reason;}};
+  events.push(change(grant("old",old),date(1)));
+  const h1=head(),first=receipt("old",old,date(2));
+  assert(assessAuthorityReceipt(first,history(),expected(date(2),"admission")).status==="attributed","current signed receipt admitted");
+  events.push(change({kind:"retire",keyId:"old"},date(3)));
+  events.push(change({...grant("replacement",replacement),validFrom:date(3)},date(3)));
+  assert(assessAuthorityReceipt(first,history(),expected(date(4))).status==="attributed","prospective retirement preserves previously eligible replay");
+  assert(assessAuthorityReceipt(first,history(),expected(date(4),"admission")).status==="rejected","retired key cannot admit new work");
+  assert(assessAuthorityReceipt(receipt("old",old,date(4)),history(),expected(date(4))).status==="rejected","post-retirement signature rejected");
+  assert(assessAuthorityReceipt(receipt("replacement",replacement,date(4),h1),history(),expected(date(4))).status==="rejected","receipt cannot claim head preceding grant");
+  assert(assessAuthorityReceipt(receipt("replacement",replacement,date(4)),history(),expected(date(4),"admission")).status==="attributed","replacement key admitted");
+  assert(refusal(()=>verifyAuthorityHistory(events.slice(0,1),trust()),"authority_head_mismatch"),"valid prefix cannot replace anchored head");
+  const altered=events.map((e,i)=>i===0?{...e,change:{...e.change,principalId:"tampered"}}:e);
+  assert(refusal(()=>verifyAuthorityHistory(altered,trust()),"authority_signature_invalid"),"tampered signed grant rejected");
+  const duplicate=change({...grant("duplicate",replacement),validFrom:date(4)},date(4));
+  assert(refusal(()=>verifyAuthorityHistory([...events,duplicate],{...trust(),headDigest:historicalDigest(duplicate)}),"authority_key_reused"),"key reuse across identities rejected");
+  events.push(change({...grant("reviewer",reviewer,"reviewer","reviewer-id"),validFrom:date(4)},date(4)));
+  assert(assessAuthorityReceipt(receipt("reviewer",reviewer,date(4),head(),"reviewer","reviewer-id"),history(),expected(date(4))).status==="rejected","reviewer cannot impersonate source");
+  assert(assessAuthorityReceipt(first,history(),{...expected(date(4)),subjectDigest:"c".repeat(64)}).status==="rejected","subject substitution rejected");
+  events.push(change({kind:"compromise",keyId:"old",affectedFrom:date(2)},date(5)));
+  assert(assessAuthorityReceipt(first,history(),expected(date(5))).status==="reappraisal_required","retroactive compromise explicitly flags historical record");
+  assert(assessAuthorityReceipt(receipt("replacement",replacement,date(5)),history(),expected(date(6),"admission")).status==="rejected","stale admission refused");
+  const fresh=receipt("replacement",replacement,date(5));
+  assert(assessAuthorityReceipt({...fresh,signature:first.signature},history(),expected(date(5))).status==="rejected","receipt signature substitution rejected");
+  assert(assessAuthorityReceipt(fresh,history(),expected(date(30),"admission")).status==="rejected","expired key rejected for admission");
+  assert(assessAuthorityReceipt(fresh,history(),expected(date(30))).status==="attributed","expiry does not delete historic attribution");
+}
+
+{
+  const {generateKeyPairSync,sign}=await import("node:crypto");
+  const urls={};
+  const moduleUrl=(name,dependencies=[])=>{
+    const src=fs.readFileSync(path.join(root,"src/lib",name+".ts"),"utf8");
+    let js=ts.transpileModule(src,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
+    for(const d of dependencies)js=js.replace('from "./'+d+'"','from '+JSON.stringify(urls[d]));
+    return urls[name]="data:text/javascript;base64,"+Buffer.from(js).toString("base64");
+  };
+  const {historicalDigest}=await import(moduleUrl("historical-memory"));
+  const {emptyJournal,nextCycle}=await import(moduleUrl("cognitive-continuation",["historical-memory"]));
+  moduleUrl("investigation-lifecycle",["historical-memory","cognitive-continuation"]);
+  const {authoritySigningMessage,receiptSigningMessage}=await import(moduleUrl("authority-history",["historical-memory"]));
+  const {emptyIntegratedInvestigations,replayIntegratedInvestigations,appendIntegratedInvestigation,evidenceSubject,reviewSubject,witnessMessage}=await import(moduleUrl("integrated-investigations",["historical-memory","authority-history","investigation-lifecycle"]));
+  const rootState={version:"fixture",ticks:48,processed:48,identityDigest:"original",phase:"wake",focus:null,goals:[],goalLock:null,lastDelta:"original",lastCycle:null,selfPhase:"observing",sleepPressure:0,stress:0,wm:[],beliefs:[{id:"b1",statement:"test hypothesis",confidence:0.5,state:"hypothesis",evidence_ids:[]}],evidence:[],predictions:[{id:"p1",belief_id:"b1",status:"open"}],outcomes:[],signals:[],contradictions:[],curiosity:[],learning:[],edges:[]};
+  const rootDigest=historicalDigest(rootState),before=JSON.stringify(rootState);
+  const legacy=emptyJournal(rootState,rootDigest);legacy.cycles.push(nextCycle(rootState,legacy,"2026-01-01T00:00:00.000Z"));
+  const gov=generateKeyPairSync("ed25519"),witness=generateKeyPairSync("ed25519"),s1=generateKeyPairSync("ed25519"),s2=generateKeyPairSync("ed25519"),rv=generateKeyPairSync("ed25519");
+  const pem=k=>k.publicKey.export({type:"spki",format:"pem"});
+  const sig=(msg,k)=>sign(null,msg,k.privateKey).toString("base64url");
+  const t0="2026-01-01T00:00:00.000Z",t1="2026-01-02T00:00:00.000Z",t2="2026-01-02T00:01:00.000Z",t3="2026-01-03T00:00:00.000Z";
+  const authority=[];
+  const head=()=>authority.length?historicalDigest(authority.at(-1)):rootDigest;
+  const change=(change,recordedAt=t0)=>{
+    const u={schema:"brain-authority-event-v1",rootDigest,sequence:authority.length+1,previousDigest:head(),recordedAt,change};
+    authority.push({...u,signature:sig(authoritySigningMessage(u),gov)});
+  };
+  for(const [principalId,k,role] of [["s1",s1,"source"],["s2",s2,"source"],["rv",rv,"reviewer"]])change({kind:"grant",principalId,role,keyId:principalId,publicKeyPem:pem(k),independenceGroup:principalId,validFrom:t0,validUntil:"2026-02-01T00:00:00.000Z"});
+  const trust=now=>({authority:{rootDigest,headDigest:head(),governancePublicKeyPem:pem(gov)},witnessPublicKeyPem:pem(witness),now});
+  let env=emptyIntegratedInvestigations(rootState,rootDigest,legacy);
+  const replay=(now=t2,value=env)=>replayIntegratedInvestigations(value,rootState,rootDigest,legacy,authority,trust(now));
+  const task=replay(t1).tasks.find(t=>t.kind==="evidence_review");
+  const open={taskId:task.id,kind:"open",at:t1,requestDigest:historicalDigest("open"),receiptDigest:null};
+  env=appendIntegratedInvestigation(env,rootState,rootDigest,legacy,authority,trust(t1),open,null);
+  const task2=replay(t1).tasks.find(t=>t.id===task.id);
+  const action={taskId:task.id,kind:"record_review",at:t2,requestDigest:historicalDigest("review")};
+  const receipt=(principalId,k,role,subjectDigest,issuedAt=t2)=>{
+    const u={schema:"brain-authority-receipt-v1",rootDigest,authorityHead:head(),keyId:principalId,role,principalId,subjectDigest,issuedAt};
+    return {...u,signature:sig(receiptSigningMessage(u),k)};
+  };
+  const capture=(id,k,artifactDigest,relation)=>({artifactDigest,relation,receipt:receipt(id,k,"source",evidenceSubject(rootDigest,task2,artifactDigest,relation))});
+  const e1=capture("s1",s1,historicalDigest("artifact1"),"supports"),e2=capture("s2",s2,historicalDigest("artifact2"),"supports");
+  const signedBundle=(body,reviewKey=rv,witnessKey=witness)=>{
+    const reviewer=receipt("rv",reviewKey,"reviewer",reviewSubject(rootDigest,body));
+    const b={...body,reviewer};
+    return {...b,witness:{observedAt:body.action.at,signature:sig(witnessMessage(rootDigest,b,body.action.at),witnessKey)}};
+  };
+  const body={schema:"brain-investigation-review-v1",action,investigationId:task2.investigationId,priorReviewDigest:null,evidence:[e1,e2],disposition:"supports",reasonDigest:historicalDigest("reason")};
+  const bundle=signedBundle(body);
+  const submit=(b,now=t2,a=action)=>appendIntegratedInvestigation(env,rootState,rootDigest,legacy,authority,trust(now),{...a,receiptDigest:historicalDigest(b)},b);
+  const refuses=fn=>{try{fn();return false;}catch{return true;}};
+  assert(refuses(()=>submit(signedBundle({...body,evidence:[e1,e1]}))),"integrated duplicate evidence refused");
+  assert(refuses(()=>submit(signedBundle({...body,evidence:[e1,capture("s2",s2,e1.artifactDigest,"supports")]}))),"integrated copied artifact refused");
+  assert(refuses(()=>submit(signedBundle({...body,evidence:[e1,capture("s2",s2,historicalDigest("different"),"contradicts")]}))),"integrated conflicting evidence cannot support definitive direction");
+  assert(refuses(()=>submit(signedBundle({...body,investigationId:historicalDigest("wrong task")}))),"integrated cross-round replay refused");
+  assert(refuses(()=>submit(signedBundle(body,rv,s1))),"integrated invalid independent witness refused");
+  assert(refuses(()=>submit(bundle,t3)),"integrated admission clock mismatch refused");
+  assert(refuses(()=>submit({...bundle,reasonDigest:historicalDigest("tampered")})),"integrated reviewer/witness tampering refused");
+  env=submit(bundle);
+  const verified=replay();
+  assert(verified.tasks.find(t=>t.id===task.id).status==="review_recorded"&&verified.truth==="not_established","integrated actual signed review records without claiming truth");
+  assert(verified.reappraisal.length===0&&env.bundles.length===1,"integrated review atomically represented by journal plus bundle");
+  assert(refuses(()=>replay(t2,{...env,bundles:[]})),"integrated missing receipt refused");
+  assert(refuses(()=>replay(t2,{...env,bundles:[bundle,bundle]})),"integrated duplicate bundle refused");
+  // Durable publication tests execute actual lifecycle/authority/ledger modules.
+  const {durableInvestigations}=await import(moduleUrl("durable-investigations",["historical-memory","integrated-investigations"]));
+  const objects=new Map();let version=0,loseAck=false,failPublish=false;
+  const storage={
+    async read(path){const x=objects.get(path);return x?structuredClone(x):null;},
+    async create(path,value){if(objects.has(path))throw Error("exists");objects.set(path,{value:structuredClone(value),etag:String(++version)});},
+    async publish(path,value,etag){if(failPublish)throw Error("pre-commit failure");
+      if((objects.get(path)?.etag??null)!==etag)throw Error("CAS conflict");
+      objects.set(path,{value:structuredClone(value),etag:String(++version)});
+      if(loseAck){loseAck=false;throw Error("ack lost");}}
+  };
+  const ledger=durableInvestigations(storage,rootState,rootDigest,legacy);
+  const initialAnchor={sequence:0,digest:legacy.cycles.at(-1).digest};
+  const first=await ledger.submit(authority,trust(t1),initialAnchor,open,null);
+  assert(first.status==="committed"&&first.head.sequence===1,"durable first action committed");
+  const anchor1={sequence:1,digest:first.event.digest};
+  const headPath=[...objects.keys()].find(p=>p.endsWith("/head.json"));
+  const firstHead=structuredClone(objects.get(headPath));
+  const reviewAction={...action,receiptDigest:historicalDigest(bundle)};
+  failPublish=true;
+  let refused=false;
+  try{await ledger.submit(authority,trust(t2),anchor1,reviewAction,bundle);}catch{refused=true;}
+  assert(refused&&(await ledger.read(authority,trust(t2),anchor1)).head.sequence===1,"orphan version is not a committed review");
+  failPublish=false;loseAck=true;
+  const second=await ledger.submit(authority,trust(t2),anchor1,reviewAction,bundle);
+  assert(second.status==="committed_reconciled"&&second.head.sequence===2,"lost publication acknowledgment reconciled");
+  const anchor2={sequence:2,digest:second.event.digest};
+  const restarted=durableInvestigations(storage,rootState,rootDigest,legacy);
+  assert((await restarted.read(authority,trust(t2),anchor2)).head.sequence===2,"restart recovers verified history");
+  const retry=await restarted.submit(authority,trust(t2),anchor2,reviewAction,bundle);
+  assert(retry.status==="already_committed"&&retry.event.digest===second.event.digest,"identical request retry is idempotent");
+  refused=false;
+  try{await restarted.submit(authority,trust(t2),anchor2,{...reviewAction,at:t1},bundle);}catch{refused=true;}
+  assert(refused,"reused request with different action refused");
+  const secondHead=structuredClone(objects.get(headPath));
+  objects.set(headPath,firstHead);refused=false;
+  try{await restarted.read(authority,trust(t2),anchor2);}catch{refused=true;}
+  assert(refused,"valid older head rejected against independent anchor");
+  objects.delete(headPath);refused=false;
+  try{await restarted.read(authority,trust(t2),anchor2);}catch{refused=true;}
+  assert(refused,"deleted head cannot restart anchored history");
+  objects.set(headPath,secondHead);
+  const latestPath=[...objects.keys()].find(p=>p.endsWith("/"+second.head.versionDigest+".json"));
+  const latest=structuredClone(objects.get(latestPath));objects.delete(latestPath);refused=false;
+  try{await restarted.read(authority,trust(t2),anchor2);}catch{refused=true;}
+  assert(refused,"missing immutable version refused");
+  objects.set(latestPath,latest);
+  const corrupt=structuredClone(latest);corrupt.value.journal.events[0].sequence=99;objects.set(latestPath,corrupt);refused=false;
+  try{await restarted.read(authority,trust(t2),anchor2);}catch{refused=true;}
+  assert(refused,"tampered immutable version refused");
+  objects.set(latestPath,latest);
+  refused=false;
+  try{await restarted.read(authority,trust(t2),{sequence:2,digest:"f".repeat(64)});}catch{refused=true;}
+  assert(refused,"divergent independent anchor refused");
+  // Two independently constructed writers race at the same initial pointer.
+  const raceObjects=new Map();let raceVersion=0,arrivals=0,release;
+  const gate=new Promise(resolve=>{release=resolve;});
+  const raceStorage={
+    async read(path){const x=raceObjects.get(path);return x?structuredClone(x):null;},
+    async create(path,value){if(raceObjects.has(path))throw Error("exists");raceObjects.set(path,{value:structuredClone(value),etag:String(++raceVersion)});},
+    async publish(path,value,etag){arrivals++;if(arrivals===2)release();await gate;
+      if((raceObjects.get(path)?.etag??null)!==etag)throw Error("CAS conflict");
+      raceObjects.set(path,{value:structuredClone(value),etag:String(++raceVersion)});}
+  };
+  const writer1=durableInvestigations(raceStorage,rootState,rootDigest,legacy);
+  const writer2=durableInvestigations(raceStorage,rootState,rootDigest,legacy);
+  const races=await Promise.allSettled([writer1.submit(authority,trust(t1),initialAnchor,open,null),
+    writer2.submit(authority,trust(t1),initialAnchor,{...open,requestDigest:historicalDigest("competing request")},null)]);
+  assert(races.filter(x=>x.status==="fulfilled").length===1&&races.filter(x=>x.status==="rejected").length===1&&
+    (await writer1.read(authority,trust(t1),initialAnchor)).head.sequence===1,"competing CAS writers publish exactly one action");
+  const {segmentedInvestigations}=await import(moduleUrl("segmented-investigations",["historical-memory","integrated-investigations","durable-investigations"]));
+  const segmented=segmentedInvestigations(storage,rootState,rootDigest,legacy);
+  const legacyBefore=(await segmented.read(authority,trust(t2),anchor2)).envelope;
+  assert((await segmented.read(authority,trust(t2),anchor2)).format==="legacy","segmented reader recognizes previous verified format");
+  refused=false;
+  try{await segmented.submit(authority,trust(t2),anchor2,reviewAction,bundle);}catch{refused=true;}
+  assert(refused,"segmented writer requires explicit legacy migration");
+  failPublish=true;refused=false;
+  try{await segmented.migrate(authority,trust(t2),anchor2);}catch{refused=true;}
+  assert(refused&&(await ledger.read(authority,trust(t2),anchor2)).head.sequence===2,"failed migration leaves authoritative old head intact");
+  failPublish=false;loseAck=true;
+  const migrated=await segmented.migrate(authority,trust(t2),anchor2);
+  const afterMigration=await segmented.read(authority,trust(t2),anchor2);
+  assert(migrated.status==="migrated"&&afterMigration.format==="segmented"&&historicalDigest(afterMigration.envelope)===historicalDigest(legacyBefore),"migration recovers lost acknowledgment and preserves complete envelope");
+  assert(objects.has(latestPath),"migration preserves old immutable version");
+  refused=false;
+  try{await ledger.read(authority,trust(t2),anchor2);}catch{refused=true;}
+  assert(refused,"legacy writer fails closed against segmented head");
+  assert((await segmented.submit(authority,trust(t2),anchor2,reviewAction,bundle)).status==="already_committed","migration preserves request idempotency");
+  const largeRoot={...rootState,beliefs:Array.from({length:33},(_,i)=>({id:"b"+i,statement:"fixture "+i,confidence:0.5,state:"hypothesis",evidence_ids:[]})),predictions:[]};
+  const largeDigest=historicalDigest(largeRoot),largeLegacy=emptyJournal(largeRoot,largeDigest);
+  const largeTrust={authority:{rootDigest:largeDigest,headDigest:largeDigest,governancePublicKeyPem:pem(gov)},witnessPublicKeyPem:pem(witness),now:t1};
+  const largeObjects=new Map();let largeVersion=0,creates=0;
+  const largeStorage={
+    async read(path){const x=largeObjects.get(path);return x?structuredClone(x):null;},
+    async create(path,value){if(largeObjects.has(path))throw Error("exists");creates++;largeObjects.set(path,{value:structuredClone(value),etag:String(++largeVersion)});},
+    async publish(path,value,etag){if((largeObjects.get(path)?.etag??null)!==etag)throw Error("CAS conflict");largeObjects.set(path,{value:structuredClone(value),etag:String(++largeVersion)});}
+  };
+  const large=segmentedInvestigations(largeStorage,largeRoot,largeDigest,largeLegacy);
+  let largeAnchor={sequence:0,digest:largeDigest};
+  const largeSeed=await large.read([],largeTrust,largeAnchor);
+  const tasks=replayIntegratedInvestigations(largeSeed.envelope,largeRoot,largeDigest,largeLegacy,[],largeTrust).tasks;
+  for(const task of tasks){
+    const a={taskId:task.id,kind:"open",at:t1,requestDigest:historicalDigest(task.id),receiptDigest:null};
+    const result=await large.submit([],largeTrust,largeAnchor,a,null);
+    largeAnchor={sequence:result.head.sequence,digest:result.event.digest};
+  }
+  const restored=await segmentedInvestigations(largeStorage,largeRoot,largeDigest,largeLegacy).read([],largeTrust,largeAnchor);
+  assert(restored.head.sequence===33&&restored.envelope.journal.events.length===33&&restored.tail.items.length===1,"segmented rollover reconstructs 33 events across three pages");
+  assert(creates===33&&[...largeObjects.values()].filter(x=>x.value.schema==="brain-investigation-segment-v1").every(x=>x.value.items.length<=16),"each append creates only one bounded segment version");
+  const predecessor=[...largeObjects.entries()].find(([p])=>p.endsWith("/"+restored.tail.previousDigest+".json"));
+  largeObjects.delete(predecessor[0]);refused=false;
+  try{await large.read([],largeTrust,largeAnchor);}catch{refused=true;}
+  assert(refused,"missing sealed predecessor prevents silent truncation");
+  largeObjects.set(predecessor[0],predecessor[1]);
+  const oldHeadPath=[...largeObjects.keys()].find(p=>p.endsWith("/head.json"));
+  const originalHead=structuredClone(largeObjects.get(oldHeadPath));largeObjects.delete(oldHeadPath);refused=false;
+  try{await large.read([],largeTrust,largeAnchor);}catch{refused=true;}
+  assert(refused,"anchored segmented history cannot bootstrap after head deletion");
+  largeObjects.set(oldHeadPath,originalHead);
+  // Actual integrated executive -> artifact -> segment -> independent checkpoint -> learning replay.
+  const {createHash}=await import("node:crypto");
+  const {anchoredCognitiveExecution,checkpointSigningMessage,resolveAnchoredClaim}=await import(moduleUrl("anchored-cognitive-execution",["historical-memory","authority-history","segmented-investigations","integrated-investigations"]));
+  // The production acquisition seam must narrow unknown archived data without
+  // fabricating claims or sending a different belief's text to the provider.
+  const claim={id:"target",statement:"  Original claim text  "};
+  const archivedClaims=[null,17,[],{id:"other",statement:"Different claim"},claim];
+  const claimBefore=JSON.stringify(archivedClaims);
+  assert(resolveAnchoredClaim(archivedClaims,"target")===claim.statement,"anchored acquisition preserves exact historical claim text");
+  assert(JSON.stringify(archivedClaims)===claimBefore,"claim resolution never mutates historical records");
+  assert(refuses(()=>resolveAnchoredClaim(archivedClaims,"absent")),"missing historical claim cannot be acquired");
+  assert(refuses(()=>resolveAnchoredClaim([{id:"target",statement:"   "}],"target")),"empty claim cannot be acquired");
+  assert(refuses(()=>resolveAnchoredClaim([{id:"target",statement:{text:"forged"}}],"target")),"malformed claim cannot be acquired");
+  assert(refuses(()=>resolveAnchoredClaim([claim,{id:"target",statement:"different"}],"target")),"ambiguous historical identity cannot be acquired");
+  assert(refuses(()=>resolveAnchoredClaim([claim,{id:"target"}],"target")),"malformed duplicate historical ID cannot be bypassed");
+  const checkpointKey=generateKeyPairSync("ed25519"),cpObjects=new Map(),artifactObjects=new Map();
+  let cpVersion=0,cpClock=t1,denyAdvance=false;
+  const cpStorage={
+    async read(path){const x=cpObjects.get(path);return x?structuredClone(x):null;},
+    async create(path,value){if(cpObjects.has(path))throw Error("exists");cpObjects.set(path,{value:structuredClone(value),etag:String(++cpVersion)});},
+    async publish(path,value,etag){if((cpObjects.get(path)?.etag??null)!==etag)throw Error("CAS conflict");cpObjects.set(path,{value:structuredClone(value),etag:String(++cpVersion)});}
+  };
+  const artifactPort={
+    async create(digest,bytes){if(artifactObjects.has(digest))throw Error("exists");artifactObjects.set(digest,Uint8Array.from(bytes));},
+    async read(digest){const bytes=artifactObjects.get(digest);return bytes?Uint8Array.from(bytes):null;}
+  };
+  const makeCheckpoint=(sequence,digest)=>{
+    const u={schema:"brain-cognitive-checkpoint-v1",rootDigest,legacyHead:initialAnchor.digest,sequence,digest,observedAt:cpClock};
+    return {...u,signature:sig(checkpointSigningMessage(u),checkpointKey)};
+  };
+  let signedCheckpoint=makeCheckpoint(0,initialAnchor.digest);
+  const checkpointPort={
+    async read(){return structuredClone(signedCheckpoint);},
+    async advance(expected,candidate){
+      if(denyAdvance)throw Error("independent checkpoint service unavailable");
+      if(historicalDigest(expected)!==historicalDigest(signedCheckpoint)||candidate.sequence<=expected.sequence)throw Error("checkpoint CAS");
+      signedCheckpoint=makeCheckpoint(candidate.sequence,candidate.digest);
+    }
+  };
+  const makeExecutive=()=>anchoredCognitiveExecution(cpStorage,artifactPort,checkpointPort,pem(checkpointKey),rootState,rootDigest,legacy,initialAnchor.digest,()=>cpClock);
+  const executive=makeExecutive();
+  const opened=await executive.run(authority,trust(t1),async selected=>{
+    assert(selected.id===task.id,"anchored executive selects actual queued historical task");
+    return {action:open,bundle:null,artifacts:[]};
+  },task.id);
+  assert(opened.status==="anchored"&&signedCheckpoint.sequence===1,"executive open committed and independently signed");
+  const raw1=Buffer.from("independent source artifact one"),raw2=Buffer.from("independent source artifact two");
+  const d1=createHash("sha256").update(raw1).digest("hex"),d2=createHash("sha256").update(raw2).digest("hex");
+  const actualBundle=signedBundle({...body,evidence:[capture("s1",s1,d1,"supports"),capture("s2",s2,d2,"supports")]});
+  const actualAction={...action,receiptDigest:historicalDigest(actualBundle)};
+  const artifacts=[{digest:d1,bytes:raw1},{digest:d2,bytes:raw2}];
+  cpClock=t2;refused=false;
+  try{await executive.execute(authority,trust(t2),actualAction,actualBundle,[{digest:d1,bytes:raw2},artifacts[1]]);}catch{refused=true;}
+  assert(refused&&artifactObjects.size===0,"invalid actual artifact bytes rejected before writes");
+  denyAdvance=true;
+  const pending=await executive.run(authority,trust(t2),async()=>({action:actualAction,bundle:actualBundle,artifacts}),task.id);
+  assert(pending.status==="committed_checkpoint_pending"&&pending.learning.length===0,"committed review not exposed as learning before checkpoint");
+  const pendingState=await makeExecutive().state(authority,trust(t2));
+  assert(pendingState.checkpointPending&&pendingState.learning[0].status==="awaiting_checkpoint"&&signedCheckpoint.sequence===1,"restart sees unanchored commit explicitly");
+  refused=false;
+  try{await executive.select(authority,trust(t2));}catch{refused=true;}
+  assert(refused,"pending checkpoint blocks next cognitive execution");
+  denyAdvance=false;
+  const learned=await makeExecutive().advance(authority,trust(t2));
+  assert(learned.learning[0].status==="reviewed_evidence"&&learned.beliefAssessments[0].status==="supported_by_review"&&signedCheckpoint.sequence===2,"checkpoint reconciliation publishes deterministic qualitative learning");
+  assert(learned.beliefAssessments[0].calibratedConfidence===null&&JSON.stringify(rootState)===before,"learning preserves historical confidence and memory");
+  const priorArtifact=artifactObjects.get(d1);artifactObjects.delete(d1);
+  assert((await makeExecutive().state(authority,trust(t2))).beliefAssessments[0].status==="artifact_unavailable","missing actual artifact suppresses active assessment");
+  artifactObjects.set(d1,priorArtifact);
+  const cpSaved=signedCheckpoint;signedCheckpoint={...cpSaved,digest:"f".repeat(64)};refused=false;
+  try{await makeExecutive().state(authority,trust(t2));}catch{refused=true;}
+  assert(refused,"tampered independent checkpoint refused");signedCheckpoint=cpSaved;
+  refused=false;
+  cpClock=t3;try{await makeExecutive().state(authority,trust(t3));}catch{refused=true;}
+  assert(refused,"stale checkpoint refuses execution");cpClock=t2;
+  const cpHeadPath=[...cpObjects.keys()].find(p=>p.endsWith("/head.json")),cpHead=cpObjects.get(cpHeadPath);
+  cpObjects.delete(cpHeadPath);refused=false;
+  try{await makeExecutive().state(authority,trust(t2));}catch{refused=true;}
+  assert(refused,"independently anchored memory cannot reset on head deletion");
+  cpObjects.set(cpHeadPath,cpHead);
+  const retried=await makeExecutive().execute(authority,trust(t2),actualAction,actualBundle,artifacts);
+  assert(retried.status==="anchored"&&retried.committed.status==="already_committed"&&retried.learning.length===1,"anchored execution retries without duplicate learning");
+  // Service-side signer independently replays from its separately retained CAS pointer.
+  const {independentCheckpointService}=await import(moduleUrl("independent-checkpoint-service",["historical-memory","segmented-investigations","authority-history","anchored-cognitive-execution"]));
+  let serviceAnchor={sequence:1,digest:opened.committed.event.digest};
+  const repo={async read(){return serviceAnchor?{...serviceAnchor}:null;},
+    async compareAndSet(expected,next){if(historicalDigest(expected)!==historicalDigest(serviceAnchor))return false;serviceAnchor={...next};return true;}};
+  const service=independentCheckpointService({repository:repo,reader:cpStorage,captures:artifactPort,root:rootState,rootDigest,legacy,legacyHead:initialAnchor.digest,
+    privateKeyPem:checkpointKey.privateKey.export({type:"pkcs8",format:"pem"}),loadAuthority:async()=>({authority,trust:trust(cpClock)}),clock:()=>cpClock});
+  const servicePrior=await service.read();
+  refused=false;
+  try{await service.advance(servicePrior,{sequence:2,digest:"f".repeat(64)});}catch{refused=true;}
+  assert(refused&&serviceAnchor.sequence===1,"independent signer rejects a fabricated proposed memory head");
+  artifactObjects.delete(d1);refused=false;
+  try{await service.advance(servicePrior,{sequence:2,digest:retried.committed.event.digest});}catch{refused=true;}
+  assert(refused&&serviceAnchor.sequence===1,"independent signer rejects publication when artifact bytes are missing");
+  artifactObjects.set(d1,priorArtifact);
+  await service.advance(servicePrior,{sequence:2,digest:retried.committed.event.digest});
+  assert((await service.read()).sequence===2&&serviceAnchor.digest===retried.committed.event.digest,"independent service replays, verifies artifacts and advances separate CAS anchor");
+  refused=false;
+  try{await service.advance(servicePrior,{sequence:2,digest:retried.committed.event.digest});}catch{refused=true;}
+  assert(refused,"independent signer rejects stale checkpoint CAS");
+  const serviceExecutive=anchoredCognitiveExecution(cpStorage,artifactPort,service,pem(checkpointKey),rootState,rootDigest,legacy,initialAnchor.digest,()=>cpClock);
+  assert((await serviceExecutive.state(authority,trust(t2))).beliefAssessments[0].status==="supported_by_review","executive consumes actual independently verified service checkpoint");
+  const savedServiceAnchor=serviceAnchor;serviceAnchor=null;refused=false;
+  try{await service.read();}catch{refused=true;}
+  assert(refused,"missing independent repository cannot silently bootstrap");serviceAnchor=savedServiceAnchor;
+  const {remoteCheckpointPort,independentCheckpointHandler}=await import(moduleUrl("checkpoint-transport"));
+  const handler=independentCheckpointHandler(service,request=>request.headers.get("authorization")==="Bearer fixture-only");
+  const transport=remoteCheckpointPort("https://checkpoint.invalid/anchor","fixture-only",async(url,init)=>handler(new Request(url,init)));
+  assert((await transport.read()).sequence===2,"authenticated checkpoint transport reads verified signed anchor");
+  const unauthorized=await handler(new Request("https://checkpoint.invalid/anchor"));
+  assert(unauthorized.status===401&&unauthorized.headers.get("cache-control")==="no-store","checkpoint transport refuses unauthenticated requests");
+  assert(refuses(()=>remoteCheckpointPort("http://checkpoint.invalid/anchor","fixture-only")),"checkpoint transport refuses insecure endpoint");
+  const remoteExecutive=anchoredCognitiveExecution(cpStorage,artifactPort,transport,pem(checkpointKey),rootState,rootDigest,legacy,initialAnchor.digest,()=>cpClock);
+  assert((await remoteExecutive.state(authority,trust(t2))).learning[0].status==="reviewed_evidence","executive consumes independently served signed checkpoint over transport");
+  change({kind:"retire",keyId:"s1"},t3);
+  assert(replay(t3).reappraisal.length===0,"integrated prospective retirement preserves historical replay");
+  change({kind:"compromise",keyId:"s2",affectedFrom:t2},t3);
+  assert(replay(t3).reappraisal.length===1,"integrated historical compromise flags reappraisal without deleting event");
+  assert(JSON.stringify(rootState)===before&&legacy.cycles.length===1,"integrated original root and legacy retained");
 }
 
 const integritySrc = fs.readFileSync(path.join(root, "src/lib/integrity.ts"), "utf8");

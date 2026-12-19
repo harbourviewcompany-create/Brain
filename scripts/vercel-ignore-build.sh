@@ -12,6 +12,12 @@ current="${VERCEL_GIT_COMMIT_SHA:-HEAD}"
 previous="${VERCEL_GIT_PREVIOUS_SHA:-}"
 
 # Vercel ignored-build contract: exit 0 = skip deployment, exit 1 = build.
+# Only the explicitly named release-certification preview may build outside main.
+# It never receives production-only runtime settings or the production cron.
+if [[ "${ref}" == "preview/brain22-activation" ]]; then
+  echo "Building explicitly authorized Brain activation certification preview."
+  exit 1
+fi
 if [[ "${ref}" != "main" ]]; then
   echo "Skipping Vercel build: branch '${ref:-unknown}' is not main."
   exit 0
