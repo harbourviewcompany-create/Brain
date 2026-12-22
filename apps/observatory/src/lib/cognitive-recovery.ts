@@ -16,11 +16,19 @@ export function projectLegacyContradiction(row:Record<string,unknown>,known:Read
   return {...row,belief_ids:[left,right],relationship_projection:"historical_left_right"};
 }
 export function commandExecutionMessage(receiptId:string,result:unknown):string{
-  const value=result as {status?:unknown;latest?:{commandBatch?:Array<{id?:unknown;sequence?:unknown}>;decision?:unknown;learningResult?:{kind?:unknown}};state?:{commandCursor?:unknown}}|null;
+  const value=result as {status?:unknown;latest?:{commandBatch?:Array<{id?:unknown;sequence?:unknown}>;decision?:unknown;learningResult?:{kind?:unknown}};state?:{commandCursor?:unknown;investigationPlan?:{commandId?:unknown;status?:unknown;request?:{checks?:unknown[]};results?:Record<string,unknown>;conclusion?:{verdict?:unknown}}}}|null;
   if(!value||!["committed","committed_reconciled","concurrent_attempt_committed","already_attempted"].includes(String(value.status)))return "Command recorded durably; executive completion unconfirmed.";
+  const plan=value.state?.investigationPlan;
+  if(plan?.commandId===receiptId){
+    const done=Object.keys(plan.results??{}).length,total=plan.request?.checks?.length??0;
+    if(plan.status==="resolved")return `Task completed: ${done}/${total} evidence-backed checks; conclusion ${String(plan.conclusion?.verdict??"unavailable")}. Result retained in the executive ledger.`;
+    if(plan.status==="blocked")return `Task blocked: ${done}/${total} checks resolved; remaining evidence unavailable. Recorded results retained.`;
+    if(plan.status==="active")return `Task accepted: ${done}/${total} evidence-backed checks complete. Remaining checks are queued for subsequent executive cycles.`;
+  }
   const batch=value.latest?.commandBatch;
   // The selected supported command is the final item of a verified command batch.
   const selected=Array.isArray(batch)?batch[batch.length-1]:undefined;
+  if(value.latest && "commandProtocol" in value.latest && value.latest.commandProtocol===2 && batch?.some(ref=>ref.id===receiptId))return "Command retained, but no supported task was compiled for it. No task completion is claimed.";
   if(selected?.id!==receiptId)return value.status==="already_attempted"?"Command recorded; hourly execution budget already used.":"Command recorded; a different investigation was executed. This command remains unconfirmed.";
   const decision=value.latest?.decision;
   if(decision==="abstain")return "Investigation recorded and executed; insufficient evidence, no knowledge revision.";
