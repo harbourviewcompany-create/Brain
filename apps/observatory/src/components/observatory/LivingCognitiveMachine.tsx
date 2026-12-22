@@ -160,7 +160,7 @@ export function LivingCognitiveMachine({ snapshot, history, scene, loading, poll
           <span className={styles.brainMark} aria-hidden="true"><i /><i /><i /><i /><i /></span>
           <div><strong>BRAIN</strong><small>LIVING COGNITIVE MACHINE</small></div>
         </div>
-        <div className={styles.liveMetrics} aria-label="Brain observation status">
+        <div className={styles.liveMetrics} aria-label={historical ? "Historical checkpoint read status" : "Live Brain status"}>
           <span><small>{historical ? "CHECKPOINT READ" : "STATE"}</small><b>{loading ? "SYNC" : !snapshot && pollError ? "UNAVAILABLE" : model.state.toUpperCase()}</b></span>
           <span><small>{historical ? "CHECKPOINT CYCLES" : "CYCLES"}</small><b>{typeof snapshot?.runner?.ticks === "number" && Number.isFinite(snapshot.runner.ticks) ? snapshot.runner.ticks : typeof snapshot?.health?.heartbeat?.ticks === "number" && Number.isFinite(snapshot.health.heartbeat.ticks) ? snapshot.health.heartbeat.ticks : "—"}</b></span>
         </div>
