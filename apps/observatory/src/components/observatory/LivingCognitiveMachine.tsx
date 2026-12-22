@@ -4,6 +4,7 @@ import { FormEvent, useEffect, useMemo, useState, type CSSProperties } from "rea
 import { submitBrainCommand } from "@/lib/api";
 import { commandExecutionMessage } from "@/lib/cognitive-recovery";
 import { CognitiveExecutivePanel } from "./CognitiveExecutivePanel";
+import { CommandTaskReceipt } from "./CommandTaskReceipt";
 import { buildLivingBrainModel } from "@/lib/living-brain";
 import { readMotionPreference, writeMotionPreference, type MotionMode } from "@/lib/motion-preference";
 import type { BrainCommandMode } from "@/types/living-brain";
@@ -76,6 +77,7 @@ function payloadSummary(payload: Record<string, unknown>): string {
 
 export function LivingCognitiveMachine({ snapshot, history, scene, loading, pollError, onOpenGraph }: Props) {
   const model = useMemo(() => buildLivingBrainModel(snapshot, scene), [snapshot, scene]);
+  const [taskId,setTaskId]=useState<string|null>(null);
   const [command, setCommand] = useState("");
   const [mode, setMode] = useState<BrainCommandMode>("solve");
   const [submitting, setSubmitting] = useState(false);
@@ -121,6 +123,7 @@ export function LivingCognitiveMachine({ snapshot, history, scene, loading, poll
           const execution=await fetch("/api/brain/executive",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({next_cycle:true})});
           setCommandStatus(commandExecutionMessage(id,execution.ok?await execution.json():null));
         }catch{setCommandStatus(commandExecutionMessage(id,null));}
+        if(/^op2?-[a-f0-9]{64}$/.test(id))setTaskId(id);
       }else setCommandStatus(action ? `Recorded and investigated: ${action}` : id ? `Accepted into durable cognition · ${id}` : "Accepted into durable cognition");
     } catch (error) {
       setCommandStatus(null);
@@ -204,11 +207,12 @@ export function LivingCognitiveMachine({ snapshot, history, scene, loading, poll
         <details className={styles.historyDrawer}>
           <summary>Command history <b>{model.commandHistory.length}</b></summary>
           {model.commandHistory.length ? model.commandHistory.map((item) => (
-            <button key={item.id} type="button" onClick={() => setCommand(item.content)}>
+            <button key={item.id} type="button" onClick={() => {setCommand(item.content);if(/^op2?-[a-f0-9]{64}$/.test(item.id))setTaskId(item.id);}}>
               <span>{item.mode.toUpperCase()}</span><strong>{short(item.content, 110)}</strong><small>{displayDate(item.createdAt)} · attention {reportedNumber(item.attention)}</small>
             </button>
           )) : <p>No operator commands are present in the durable signal stream.</p>}
         </details>
+        {taskId&&<CommandTaskReceipt commandId={taskId}/>}
       </section>
 
       {snapshot?.health?.status === "historical_read_only" && <CognitiveExecutivePanel />}
