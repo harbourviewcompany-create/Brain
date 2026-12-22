@@ -102,11 +102,12 @@ for (const [name, engine, viewport] of [
           modeVisible: controls.every(el => rect(el).left >= 0 && rect(el).right <= innerWidth && rect(el).height >= 44),
           minimumFont: parseFloat(getComputedStyle(document.querySelector("#brain-command")).fontSize),
           cardFits: cards.every(el => rect(el).left >= 0 && rect(el).right <= innerWidth),
-          runtimeFits: !runtime || runtime.scrollWidth <= runtime.clientWidth + 2,
+          runtimeFits: !!runtime && runtime.scrollWidth <= runtime.clientWidth + 2,
+          pageFits: document.documentElement.scrollWidth <= innerWidth + 2,
         };
       });
       assert.equal(layout.modeCount, 6);
-      assert(layout.modeVisible && layout.cardFits && layout.runtimeFits, JSON.stringify(layout));
+      assert(layout.modeVisible && layout.cardFits && layout.runtimeFits && layout.pageFits, JSON.stringify(layout));
       assert(layout.minimumFont >= 16, "mobile input below iOS zoom-safe font size");
       entry.checks.push("all six command modes fit, mobile cards wrap and input is iOS zoom-safe");
     }
@@ -132,8 +133,11 @@ for (const [name, engine, viewport] of [
     fault = "malformed";
     await page.waitForResponse(response => response.url().endsWith("/api/brain/contradictions"), { timeout: 30000 });
     await page.getByText("READ DEGRADATION", { exact: true }).waitFor();
-    const sourceCount = await page.locator('[data-observation-source]:is([data-observation-status="degraded"],[data-observation-status="stale"],[data-observation-status="unavailable"])').count();
-    await page.getByText(new RegExp(sourceCount + " of 21 sources affected")).waitFor();
+    await page.waitForFunction(() => {
+      const rows = [...document.querySelectorAll("[data-observation-source]")];
+      const affected = rows.filter(row => ["degraded", "stale", "unavailable"].includes(row.getAttribute("data-observation-status"))).length;
+      return rows.length > 0 && document.body.textContent.includes(`${affected} of ${rows.length} sources affected`);
+    });
     await page.locator('[data-observation-source="contradictions"][data-observation-status="stale"]').waitFor({ timeout: 30000 });
     assert.equal(await healthRow.getAttribute("data-observation-status"), "fresh");
     entry.checks.push("malformed envelope reported");
