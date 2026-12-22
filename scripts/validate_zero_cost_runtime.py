@@ -122,6 +122,10 @@ def validate_rescue_workflow() -> None:
     require("verify_event_replay_equivalence.py" in text, "rescue must verify canonical replay")
     lowered = text.lower()
     forbidden = (
+        "railway up",
+        "railway deploy",
+        "railway redeploy",
+        "fly deploy",
         "railway volume delete",
         "railway volume files delete",
         "railway volume files upload",
