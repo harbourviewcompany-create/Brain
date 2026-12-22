@@ -7,6 +7,7 @@ import { isObjective } from "@/lib/executive-model";
 import {compileObjective,createPlan,type PlanRequest} from "@/lib/investigation-planner";
 import { solvePropositions } from "@/lib/propositional-reasoning";
 import { factsAsPremises } from "@/lib/cognitive-workspace";
+import { readBoundedJson } from "@/lib/bounded-json";
 export const dynamic="force-dynamic";
 export const runtime="nodejs";
 export const maxDuration=30;
@@ -86,7 +87,7 @@ export async function POST(request:Request) {
   if(params.get("reason")==="1"){
     // Conditional logical analysis only; no acquisition, execution or memory write.
     let value:{premises:unknown;query:unknown;includeLatestFacts?:boolean};
-    try{const body=await request.text();if(Buffer.byteLength(body)>8192)throw Error("size");value=JSON.parse(body);
+    try{value=await readBoundedJson(request,8192) as typeof value;
       if(!value||!Array.isArray(value.premises)||(value.includeLatestFacts!==undefined&&typeof value.includeLatestFacts!=="boolean"))throw Error("shape");
       solvePropositions(value.premises,value.query);
     }catch{return jsonError("invalid_or_over_budget_reasoning_problem",400,{mode});}
@@ -102,19 +103,16 @@ export async function POST(request:Request) {
   }
   if(new URL(request.url).searchParams.get("plan")==="1"){
     let plan:PlanRequest;
-    try{const body=await request.text();if(Buffer.byteLength(body)>8192)throw Error("size");const input=JSON.parse(body);plan=typeof input?.goal==="string"&&input.checks===undefined&&input.query===undefined?compileObjective(input.goal):createPlan(input).request;}catch{return jsonError("invalid_or_unsupported_plan",400,{mode});}
+    try{const input=await readBoundedJson(request,8192) as PlanRequest;plan=typeof input?.goal==="string"&&input.checks===undefined&&input.query===undefined?compileObjective(input.goal):createPlan(input).request;}catch{return jsonError("invalid_or_unsupported_plan",400,{mode});}
     try{const result=await executeExecutive("operator",undefined,plan);return Response.json({...result,mode},{status:result.status==="already_attempted"?429:200,headers});}catch(error){return jsonError("plan_commit_unconfirmed",503,{...executiveFailure(error),mode});}
   }
   let objective:unknown,taskId:unknown;
   let nextCycle=false;
   try{
-    const reader=request.body?.getReader();if(!reader)throw Error("missing body");
-    const chunks:Uint8Array[]=[];let size=0;
-    try{while(true){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>512){await reader.cancel();throw Error("size");}chunks.push(value);}}
-    finally{reader.releaseLock();}
-    const value=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(Buffer.concat(chunks)));
+    const value=await readBoundedJson(request,512);
     if(!value||typeof value!=="object"||Array.isArray(value)||Object.keys(value).some(k=>!["objective","next_cycle","task_id"].includes(k)))throw Error("invalid");
-    objective=value.objective;nextCycle=value.next_cycle===true;taskId=value.task_id;
+    const fields=value as Record<string,unknown>;
+    objective=fields.objective;nextCycle=fields.next_cycle===true;taskId=fields.task_id;
   }catch{return jsonError("invalid_investigation",400,{mode});}
   try{
     if(mode==="legacy"?(taskId!==undefined||(nextCycle?objective!==undefined:!isObjective(objective))):
