@@ -288,8 +288,10 @@ export function buildLivingBrainModel(snapshot: ObservatorySnapshot | null, scen
   if (snapshot.outcomes.some((outcome) => typeof outcome.value_created !== "number" || !Number.isFinite(outcome.value_created) || typeof outcome.prediction_accuracy !== "number" || !Number.isFinite(outcome.prediction_accuracy))) {
     warnings.push({ label: "OUTCOME ATTRIBUTION INCOMPLETE", detail: "The runtime did not report value or accuracy for every observed outcome", severity: "warning" });
   }
-  const affectedSources = Object.values(snapshot.sourceObservations).filter(source => ["degraded", "stale", "unavailable"].includes(source.status)).length;
-  if (snapshot.errors.length || affectedSources) warnings.push({ label: "READ DEGRADATION", detail: `${affectedSources} of ${Object.keys(snapshot.sourceObservations).length} sources affected · ${snapshot.errors.length} diagnostic issues. See source integrity for details.`, severity: "danger" });
+  const observations = snapshot.sourceObservations;
+  const affectedSources = Object.values(observations ?? {}).filter(source => ["degraded", "stale", "unavailable"].includes(source.status)).length;
+  if (!observations) warnings.push({ label: "SOURCE INTEGRITY UNKNOWN", detail: "Source observation metadata is unavailable; affected-source count cannot be verified.", severity: "warning" });
+  if (snapshot.errors.length || affectedSources) warnings.push({ label: "READ DEGRADATION", detail: `${observations ? `${affectedSources} of ${Object.keys(observations).length} sources affected` : "Affected-source count unknown"} · ${snapshot.errors.length} diagnostic issues. See source integrity for details.`, severity: "danger" });
   if ((workingMemoryPressure ?? 0) >= 0.75) warnings.push({ label: "MEMORY PRESSURE", detail: `${Math.round((workingMemoryPressure ?? 0) * 100)}% reported by ${snapshot.runner?.historical_read_only ? "checkpoint" : "current"} self-state`, severity: "warning" });
   const contradictionLoad = numberOrNull(snapshot.selfState?.contradiction_load);
   if ((contradictionLoad ?? 0) >= 0.5) warnings.push({ label: "CONFLICT", detail: `${Math.round((contradictionLoad ?? 0) * 100)}% contradiction load`, severity: "warning" });
