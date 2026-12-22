@@ -1,6 +1,6 @@
 import { put } from "@vercel/blob";
 import { executiveStage } from "./cognitive-recovery";
-import {classifyCommandPlan,type PlanRequest} from "./investigation-planner";
+import {classifyCommandPlan,commandTaskReceipt,type PlanRequest} from "./investigation-planner";
 import { readJournal, rootContext, readOperatorCommandBatch, readContinuation } from "./continuation-store";
 import { MAX_JOURNAL_BYTES } from "./cognitive-continuation";
 import { executiveLedger, type ExecutiveStorage } from "./executive-ledger";
@@ -53,6 +53,13 @@ export async function auditLatestExecutiveMemory(){
   if(!selection||selection.rawSha256!==rootDigest)throw Error("memory_root_selection_changed");
   const authority=executiveLedger(storage,rootDigest,`sovereign/continuations/v1/${rootDigest}/executive-v1`);
   return authority.auditLatestMemory(async (history,before,extended)=>prepareMemoryContext(buildUnifiedMemory(root,selection.sha256,history),before,history.headDigest,extended));
+}
+
+/** Read only from the canonical verified executive chain, never from an orphan. */
+export async function readCommandTask(commandId:string){
+  const history=await (await ledger()).history(16);
+  return {...commandTaskReceipt(history.events,commandId,history.complete),headSequence:history.headSequence,
+    verificationScope:history.verificationScope,independentRollbackAnchor:false as const};
 }
 
 export async function auditExecutive(anchor?:{sequence:number;digest:string},limit=16) {
