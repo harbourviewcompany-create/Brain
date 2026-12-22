@@ -18,7 +18,7 @@ async function signOut() {
   window.location.href = "/login";
 }
 
-export function RouteFrame({ children }: { children: React.ReactNode }) {
+export function RouteFrame({ children, showOperatorSignOut }: { children: React.ReactNode; showOperatorSignOut: boolean }) {
   const pathname = usePathname();
   if (pathname === "/login") return <>{children}</>;
   if (pathname === "/" || pathname === "/atlas") return <>{children}</>;
@@ -34,9 +34,9 @@ export function RouteFrame({ children }: { children: React.ReactNode }) {
         <nav aria-label="Brain detail surfaces">
           {sections.map(([href, label]) => <Link key={href} href={href} className={pathname.startsWith(href) ? "is-active" : ""}>{label}</Link>)}
         </nav>
-        <button type="button" onClick={signOut} className="detail-shell__signout">
+        {showOperatorSignOut && <button type="button" onClick={signOut} className="detail-shell__signout">
           Sign out
-        </button>
+        </button>}
       </header>
       <main className="detail-shell__main">{children}</main>
     </div>

@@ -1,12 +1,15 @@
 import { proxyToBrain } from "@/lib/brain-upstream";
-import { historicalOperatorRequired, operatorCookieFromHeader, operatorSessionConfig, verifySession } from "@/lib/operator-session";
+import { hostedOperatorAccess, hostedOperatorOriginAllowed, historicalOperatorRequired, operatorCookieFromHeader, operatorSessionConfig, verifySession } from "@/lib/operator-session";
 
 export const dynamic = "force-dynamic";
 
 type Ctx = { params: Promise<{ path: string[] }> };
 
 async function handle(request: Request, context: Ctx) {
-  if (historicalOperatorRequired()) {
+  if (hostedOperatorAccess() && !hostedOperatorOriginAllowed(request)) {
+    return Response.json({ detail: "origin_required" }, { status: 403, headers: { "cache-control": "no-store" } });
+  }
+  if (!hostedOperatorAccess() && historicalOperatorRequired()) {
     const config = operatorSessionConfig();
     const headers = { "cache-control": "no-store" };
     if (!config) return Response.json({ detail: "operator_auth_not_configured" }, { status: 503, headers });

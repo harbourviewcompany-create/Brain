@@ -50,6 +50,8 @@ const {
   deviceLinkMatches,
   accessKeyMatches,
   historicalOperatorRequired,
+  hostedOperatorAccess,
+  hostedOperatorOriginAllowed,
   operatorCookieFromHeader,
   issueSession,
   operatorSessionConfig,
@@ -68,6 +70,31 @@ assert.equal(operatorSessionConfig(), null, "half-configured must still fail clo
 
 process.env.OBSERVATORY_SESSION_SECRET = "s";
 assert.deepEqual(operatorSessionConfig(), { accessKey: "k", sessionSecret: "s" });
+
+// --- no custom key behind explicitly delegated hosting perimeter ---
+const hosted = {
+  OBSERVATORY_OPERATOR_AUTHORITY: "vercel-deployment-protection",
+  VERCEL: "1",
+  VERCEL_ENV: "production",
+};
+assert.equal(hostedOperatorAccess(hosted), true, "keyless mode is explicit and production-only");
+assert.equal(hostedOperatorAccess({}), false);
+assert.equal(hostedOperatorAccess({ ...hosted, OBSERVATORY_OPERATOR_AUTHORITY: undefined }), false);
+assert.equal(hostedOperatorAccess({ ...hosted, OBSERVATORY_OPERATOR_AUTHORITY: "true" }), false);
+assert.equal(hostedOperatorAccess({ ...hosted, VERCEL: undefined }), false);
+assert.equal(hostedOperatorAccess({ ...hosted, VERCEL_ENV: "preview" }), false);
+assert.equal(hostedOperatorAccess({ ...hosted, VERCEL_ENV: "development" }), false);
+assert.equal(hostedOperatorAccess({ ...hosted, VERCEL_ENV: undefined }), false);
+const brainUrl = "https://brain-seven-puce.vercel.app/api/brain/executive";
+for (const method of ["GET", "HEAD", "OPTIONS"]) {
+  assert.equal(hostedOperatorOriginAllowed(new Request(brainUrl, { method })), true);
+}
+for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
+  assert.equal(hostedOperatorOriginAllowed(new Request(brainUrl, { method })), false);
+  assert.equal(hostedOperatorOriginAllowed(new Request(brainUrl, { method, headers: { origin: "https://attacker.example" } })), false);
+  assert.equal(hostedOperatorOriginAllowed(new Request(brainUrl, { method, headers: { origin: "null" } })), false);
+  assert.equal(hostedOperatorOriginAllowed(new Request(brainUrl, { method, headers: { origin: "https://brain-seven-puce.vercel.app" } })), true);
+}
 
 // --- access key ---
 assert.equal(await accessKeyMatches(config, "correct-horse"), true);

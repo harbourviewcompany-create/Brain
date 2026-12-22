@@ -41,6 +41,25 @@ export function operatorSessionConfig(): SessionConfig | null {
   return { accessKey, sessionSecret };
 }
 
+/**
+ * Explicit delegation to the hosting perimeter. This is a deployment contract,
+ * NOT authentication inferred from a cookie or a caller-supplied header.
+ * Before setting the server-only variable, verify Vercel Authentication covers
+ * ALL URLs (including production aliases), with no public exceptions.
+ * Keep legacy session verification as the default, including local and preview.
+ */
+export function hostedOperatorAccess(env: Record<string, string | undefined> = process.env): boolean {
+  return env.OBSERVATORY_OPERATOR_AUTHORITY === "vercel-deployment-protection"
+    && env.VERCEL === "1"
+    && env.VERCEL_ENV === "production";
+}
+
+/** A browser's authenticated hosting session must not authorize cross-site mutations. */
+export function hostedOperatorOriginAllowed(request: Request): boolean {
+  if (["GET", "HEAD", "OPTIONS"].includes(request.method)) return true;
+  return request.headers.get("origin") === new URL(request.url).origin;
+}
+
 function base64url(bytes: Uint8Array): string {
   let binary = "";
   for (const byte of bytes) binary += String.fromCharCode(byte);

@@ -3,6 +3,7 @@ import { Inter } from "next/font/google";
 import "./globals.css";
 import "./observatory-refinements.css";
 import { RouteFrame } from "@/components/RouteFrame";
+import { hostedOperatorAccess } from "@/lib/operator-session";
 
 const inter = Inter({
   subsets: ["latin"],
@@ -26,7 +27,7 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
   return (
     <html lang="en" className={inter.variable}>
       <body className={inter.className}>
-        <RouteFrame>{children}</RouteFrame>
+        <RouteFrame showOperatorSignOut={!hostedOperatorAccess()}>{children}</RouteFrame>
       </body>
     </html>
   );
