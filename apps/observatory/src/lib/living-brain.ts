@@ -288,8 +288,9 @@ export function buildLivingBrainModel(snapshot: ObservatorySnapshot | null, scen
   if (snapshot.outcomes.some((outcome) => typeof outcome.value_created !== "number" || !Number.isFinite(outcome.value_created) || typeof outcome.prediction_accuracy !== "number" || !Number.isFinite(outcome.prediction_accuracy))) {
     warnings.push({ label: "OUTCOME ATTRIBUTION INCOMPLETE", detail: "The runtime did not report value or accuracy for every observed outcome", severity: "warning" });
   }
-  if (snapshot.errors.length) warnings.push({ label: "READ DEGRADATION", detail: `${snapshot.errors.length} live surface${snapshot.errors.length === 1 ? "" : "s"} degraded`, severity: "danger" });
-  if ((workingMemoryPressure ?? 0) >= 0.75) warnings.push({ label: "MEMORY PRESSURE", detail: `${Math.round((workingMemoryPressure ?? 0) * 100)}% reported by self-state`, severity: "warning" });
+  const affectedSources = Object.values(snapshot.sourceObservations).filter(source => ["degraded", "stale", "unavailable"].includes(source.status)).length;
+  if (snapshot.errors.length || affectedSources) warnings.push({ label: "READ DEGRADATION", detail: `${affectedSources} of ${Object.keys(snapshot.sourceObservations).length} sources affected · ${snapshot.errors.length} diagnostic issues. See source integrity for details.`, severity: "danger" });
+  if ((workingMemoryPressure ?? 0) >= 0.75) warnings.push({ label: "MEMORY PRESSURE", detail: `${Math.round((workingMemoryPressure ?? 0) * 100)}% reported by ${snapshot.runner?.historical_read_only ? "checkpoint" : "current"} self-state`, severity: "warning" });
   const contradictionLoad = numberOrNull(snapshot.selfState?.contradiction_load);
   if ((contradictionLoad ?? 0) >= 0.5) warnings.push({ label: "CONFLICT", detail: `${Math.round((contradictionLoad ?? 0) * 100)}% contradiction load`, severity: "warning" });
   if (snapshot.quarantine.length) warnings.push({ label: "QUARANTINE", detail: `${snapshot.quarantine.length} isolated item${snapshot.quarantine.length === 1 ? "" : "s"}`, severity: "danger" });
