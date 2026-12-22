@@ -1,9 +1,13 @@
-import { OPERATOR_COOKIE } from "@/lib/operator-session";
+import { hostedOperatorAccess, OPERATOR_COOKIE } from "@/lib/operator-session";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 export async function POST() {
+  if (hostedOperatorAccess()) return Response.json(
+    { detail: "operator_logout_managed_by_host" },
+    { status: 404, headers: { "cache-control": "no-store" } }
+  );
   const response = Response.json(
     { status: "signed_out" },
     { headers: { "cache-control": "no-store" } }

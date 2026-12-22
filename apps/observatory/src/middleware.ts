@@ -3,6 +3,8 @@ import type { NextRequest } from "next/server";
 
 import {
   historicalOperatorRequired,
+  hostedOperatorAccess,
+  hostedOperatorOriginAllowed,
   operatorCookieFromHeader,
   operatorSessionConfig,
   verifySession,
@@ -54,9 +56,20 @@ function unauthorized(request: NextRequest, reason: string, status: number): Nex
 
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
-  if (isPublic(pathname)) return NextResponse.next();
   // The scheduled worker uses its independent CRON_SECRET at the route boundary.
   if (pathname === "/api/cron/continuation") return NextResponse.next();
+  if (hostedOperatorAccess()) {
+    // Vercel has already authenticated the visitor under the all-deployments policy.
+    // Do not issue or require a second, expiring operator cookie.
+    if (pathname === "/login") return NextResponse.redirect(new URL("/", request.url));
+    if (!hostedOperatorOriginAllowed(request)) {
+      return NextResponse.json({ detail: "origin_required" }, { status: 403, headers: { "cache-control": "no-store" } });
+    }
+    const response = NextResponse.next();
+    response.headers.set("cache-control", "private, no-store");
+    return response;
+  }
+  if (isPublic(pathname)) return NextResponse.next();
 
   const config = operatorSessionConfig();
   if (!config) {
