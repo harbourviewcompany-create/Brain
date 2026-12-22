@@ -1,0 +1,30 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import {fileURLToPath} from "node:url";
+import ts from "typescript";
+const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),"..");
+const source=fs.readFileSync(path.join(root,"src/lib/bounded-json.ts"),"utf8");
+const output=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
+const {readBoundedJson}=await import("data:text/javascript;base64,"+Buffer.from(output).toString("base64"));
+const enc=new TextEncoder();
+function streamed(parts,onCancel=()=>{},headers={}){
+  let i=0;
+  const body=new ReadableStream({pull(controller){if(i<parts.length)controller.enqueue(parts[i++]);else controller.close();},cancel:onCancel},{highWaterMark:0});
+  return new Request("https://example.invalid/exec",{method:"POST",body,duplex:"half",headers});
+}
+const valid=enc.encode('{"goal":"é"}');
+assert.deepEqual(await readBoundedJson(streamed([valid.slice(0,10),valid.slice(10)]),valid.length),{goal:"é"});
+assert.deepEqual(await readBoundedJson(streamed([enc.encode("{}")]),2),{});
+let cancelled=false;
+await assert.rejects(readBoundedJson(streamed([enc.encode("1234"),enc.encode("5678"),enc.encode("9")],()=>{cancelled=true;},{"content-length":"1"}),7),/body_limit/);
+assert.equal(cancelled,true);
+await assert.rejects(readBoundedJson(streamed([new Uint8Array([0xc3,0x28])]),2));
+await assert.rejects(readBoundedJson(streamed([enc.encode("{")]),1));
+await assert.rejects(readBoundedJson(new Request("https://example.invalid"),512),/missing_body/);
+await assert.rejects(readBoundedJson(streamed([enc.encode("{}")]),0),/invalid_body_budget/);
+const route=fs.readFileSync(path.join(root,"src/app/api/brain/executive/route.ts"),"utf8");
+assert.equal((route.match(/readBoundedJson\(request,8192\)/g)||[]).length,2);
+assert.equal((route.match(/readBoundedJson\(request,512\)/g)||[]).length,1);
+assert.equal(route.includes("request.text()"),false);
+console.log("Bounded executive JSON admission: seven cases and all three route paths passed.");
