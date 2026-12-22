@@ -146,6 +146,26 @@ if (!brainRoute.includes("historicalOperatorRequired()") || !brainRoute.includes
   throw new Error("historical API must independently require an authenticated operator");
 }
 
+// Hosted mode must be explicitly selected, including at each independent
+// route boundary; retaining the cookie path preserves the default deny checks.
+for (const file of [
+  "src/middleware.ts",
+  "src/app/api/brain/[...path]/route.ts",
+  "src/app/api/brain/continuation/route.ts",
+  "src/app/api/brain/executive/route.ts",
+  "src/app/api/brain/learning/route.ts",
+  "src/app/api/atlas/[source]/route.ts",
+]) {
+  const content = fs.readFileSync(file, "utf8");
+  if (!content.includes("hostedOperatorAccess()") || !content.includes("verifySession(")) {
+    throw new Error(`both explicit hosting and default session authority must be checked: ${file}`);
+  }
+}
+if (!middleware.includes("hostedOperatorOriginAllowed(request)") ||
+    !brainRoute.includes("hostedOperatorOriginAllowed(request)")) {
+  throw new Error("keyless hosting must retain same-origin mutation checks at both boundaries");
+}
+
 for (const route of [
   "src/app/beliefs/page.tsx",
   "src/app/predictions/page.tsx",

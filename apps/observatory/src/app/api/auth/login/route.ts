@@ -1,5 +1,6 @@
 import {
   OPERATOR_COOKIE,
+  hostedOperatorAccess,
   accessKeyMatches,
   deviceLinkMatches,
   issueSession,
@@ -13,6 +14,10 @@ export const runtime = "nodejs";
 type LoginBody = { access_key?: unknown; device_link?: unknown };
 
 export async function POST(request: Request) {
+  if (hostedOperatorAccess()) return Response.json(
+    { detail: "operator_login_managed_by_host" },
+    { status: 404, headers: { "cache-control": "no-store" } }
+  );
   const config = operatorSessionConfig();
   if (!config) {
     return Response.json(

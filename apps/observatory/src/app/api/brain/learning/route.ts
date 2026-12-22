@@ -1,5 +1,5 @@
 import {randomUUID} from "node:crypto";
-import {operatorCookieFromHeader,operatorSessionConfig,verifySession} from "@/lib/operator-session";
+import {hostedOperatorAccess,operatorCookieFromHeader,operatorSessionConfig,verifySession} from "@/lib/operator-session";
 import {readLearning,publishLearning} from "@/lib/learning-store";
 export const dynamic="force-dynamic";
 export const runtime="nodejs";
@@ -16,6 +16,7 @@ function failure(error:unknown,operation:"read"|"publish"){
   return requestId;
 }
 async function authorized(request:Request){
+  if(hostedOperatorAccess())return true;
   const config=operatorSessionConfig();
   return !!config&&await verifySession(config,operatorCookieFromHeader(request.headers.get("cookie")));
 }

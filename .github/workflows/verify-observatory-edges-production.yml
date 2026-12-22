@@ -10,6 +10,14 @@ on:
           project (prj_Fr14GlGBNeae7coqrnhgXteHC0jA) and no longer resolves.
         required: false
         default: https://brain-harbourview.vercel.app
+      audit_authority:
+        description: Explicit production hosting/operator authentication mode
+        type: choice
+        required: true
+        default: operator-session
+        options:
+          - operator-session
+          - vercel-deployment-protection
 
 permissions:
   contents: read
@@ -27,28 +35,16 @@ jobs:
       - name: Verify all production BFF reads and Railway auth boundary
         shell: bash
         env:
+          APP_BASE_URL: ${{ inputs.app_base_url }}
           OBSERVATORY_ACCESS_KEY: ${{ secrets.OBSERVATORY_ACCESS_KEY }}
+          OBSERVATORY_VERCEL_AUDIT_BYPASS: ${{ secrets.OBSERVATORY_VERCEL_AUDIT_BYPASS }}
+          OBSERVATORY_AUDIT_AUTHORITY: ${{ inputs.audit_authority }}
         run: |
           set -euo pipefail
-          app="${{ inputs.app_base_url }}"
           brain="https://brain-api-live-production.up.railway.app"
           mkdir -p /tmp/brain-bff-envelopes evidence
 
-          # The Observatory requires a signed operator session on every route,
-          # so these probes must sign in first. `curl --fail` exits on the first
-          # HTTP error, so without a session every audit stopped at its first
-          # BFF probe instead of verifying production.
-          if [ -z "${OBSERVATORY_ACCESS_KEY:-}" ]; then
-            echo "OBSERVATORY_ACCESS_KEY is required to audit the protected BFF." >&2
-            echo "Add it as a repository secret and re-run this workflow." >&2
-            exit 1
-          fi
-          curl --silent --show-error --fail \
-            -X POST "$app/api/auth/login" \
-            -H 'content-type: application/json' \
-            -d "{\"access_key\":\"${OBSERVATORY_ACCESS_KEY}\"}" \
-            -c /tmp/operator-cookies.txt -o /dev/null
-          auth=(--cookie /tmp/operator-cookies.txt)
+          source apps/observatory/scripts/production-audit-auth.sh
 
           routes=(
             health
@@ -195,6 +191,9 @@ jobs:
       - name: Verify live desktop and mobile Observatory
         env:
           APP_BASE_URL: ${{ inputs.app_base_url }}
+          OBSERVATORY_ACCESS_KEY: ${{ secrets.OBSERVATORY_ACCESS_KEY }}
+          OBSERVATORY_VERCEL_AUDIT_BYPASS: ${{ secrets.OBSERVATORY_VERCEL_AUDIT_BYPASS }}
+          OBSERVATORY_AUDIT_AUTHORITY: ${{ inputs.audit_authority }}
         shell: bash
         working-directory: apps/observatory
         run: |
@@ -212,7 +211,9 @@ jobs:
               {name: 'desktop', width: 1440, height: 1000},
               {name: 'mobile', width: 390, height: 844},
             ]) {
-              const page = await browser.newPage({ viewport: { width: spec.width, height: spec.height } });
+              const context = await browser.newContext({ viewport: { width: spec.width, height: spec.height } });
+              await require('./scripts/production-audit-auth.cjs').authenticateAuditContext(context);
+              const page = await context.newPage();
               const pageErrors = [];
               const edgeResponses = [];
               const serverErrors = [];
@@ -269,7 +270,7 @@ jobs:
                 obs18: /OBS\s+18\/18/i.test(bodyText),
                 textSample: bodyText.slice(0, 2200),
               });
-              await page.close();
+              await context.close();
             }
             await browser.close();
             fs.writeFileSync('evidence/production-edge-audit.json', JSON.stringify({reports, failures}, null, 2));

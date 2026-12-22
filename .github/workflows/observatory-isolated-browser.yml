@@ -54,6 +54,11 @@ jobs:
           git diff -- package-lock.json
       - name: Verify app and produce production build
         run: npm run verify
+      - name: Verify keyless hosting contract with isolated HTTP requests
+        run: |
+          node scripts/test-hosted-operator-http.mjs
+          node scripts/test-production-audit-auth.mjs
+          bash -n scripts/production-audit-auth.sh
       - name: Install isolated browser tooling
         run: |
           npm install --no-save --no-package-lock playwright@1.55.0

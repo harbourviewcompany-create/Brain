@@ -1,4 +1,4 @@
-import { operatorCookieFromHeader, operatorSessionConfig, verifySession } from "@/lib/operator-session";
+import { hostedOperatorAccess, operatorCookieFromHeader, operatorSessionConfig, verifySession } from "@/lib/operator-session";
 import { continuationEnabled, rootContext, readOperatorCommands } from "@/lib/continuation-store";
 import { continuationBlockers, executiveFailure } from "@/lib/cognitive-recovery";
 import { auditExecutive, auditLatestExecutiveMemory, executeExecutive, readExecutive, readUnifiedMemory, executeConfiguredExecutive, readConfiguredExecutive, executiveMode, readExecutiveActivation } from "@/lib/executive-store";
@@ -16,10 +16,12 @@ function jsonError(detail:string,status:number,extra:Record<string,unknown>={}){
   return Response.json({detail,...extra},{status,headers});
 }
 async function guard(request:Request,readinessOnly=false) {
-  const config=operatorSessionConfig();
-  if(!config)return jsonError("operator_auth_not_configured",503);
-  if(!await verifySession(config,operatorCookieFromHeader(request.headers.get("cookie"))))
-    return jsonError("operator_session_required",401);
+  if(!hostedOperatorAccess()){
+    const config=operatorSessionConfig();
+    if(!config)return jsonError("operator_auth_not_configured",503);
+    if(!await verifySession(config,operatorCookieFromHeader(request.headers.get("cookie"))))
+      return jsonError("operator_session_required",401);
+  }
   if(!readinessOnly&&(process.env.VERCEL_ENV!=="production"||!continuationEnabled()))
     return jsonError("executive_not_enabled",503,{blockers:[...(process.env.VERCEL_ENV!=="production"?["not_production"]:[]),...continuationBlockers(process.env)]});
   return null;

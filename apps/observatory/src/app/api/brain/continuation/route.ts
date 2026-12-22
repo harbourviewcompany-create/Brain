@@ -1,13 +1,15 @@
-import { operatorCookieFromHeader, operatorSessionConfig, verifySession } from "@/lib/operator-session";
+import { hostedOperatorAccess, operatorCookieFromHeader, operatorSessionConfig, verifySession } from "@/lib/operator-session";
 import { continuationEnabled, readContinuation, readOperatorCommands, readOperatorArchive } from "@/lib/continuation-store";
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 const headers = {"cache-control":"no-store"};
 export async function GET(request:Request) {
-  const config = operatorSessionConfig();
-  if (!config) return Response.json({detail:"operator_auth_not_configured"},{status:503,headers});
-  if (!(await verifySession(config,operatorCookieFromHeader(request.headers.get("cookie"))))) {
-    return Response.json({detail:"operator_session_required"},{status:401,headers});
+  if (!hostedOperatorAccess()) {
+    const config = operatorSessionConfig();
+    if (!config) return Response.json({detail:"operator_auth_not_configured"},{status:503,headers});
+    if (!(await verifySession(config,operatorCookieFromHeader(request.headers.get("cookie"))))) {
+      return Response.json({detail:"operator_session_required"},{status:401,headers});
+    }
   }
   if (!continuationEnabled()) return Response.json({detail:"continuation_not_enabled"},{status:503,headers});
   try {

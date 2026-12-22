@@ -1,7 +1,7 @@
 import { cookies } from "next/headers";
 import { get } from "@vercel/blob";
 import { selectAtlasAuthority, projectAtlasArchive, ORIGINAL_BLOB_PATH, MAX_ARCHIVE_BYTES } from "@/lib/atlas-authority";
-import { OPERATOR_COOKIE, operatorSessionConfig, verifySession } from "@/lib/operator-session";
+import { hostedOperatorAccess, OPERATOR_COOKIE, operatorSessionConfig, verifySession } from "@/lib/operator-session";
 import { ATLAS_SOURCES, isAtlasSource, MAX_BYTES, projectObservation } from "@/lib/atlas-contract";
 
 export const dynamic = "force-dynamic";
@@ -27,9 +27,11 @@ async function boundedJson(stream: ReadableStream<Uint8Array>, maxBytes: number)
   }
 }
 export async function GET(request: Request, context: { params: Promise<{ source: string }> }) {
-  const config = operatorSessionConfig();
-  if (!config) return fail(503, "operator_auth_unconfigured");
-  if (!await verifySession(config, (await cookies()).get(OPERATOR_COOKIE)?.value)) return fail(401, "operator_session_required");
+  if (!hostedOperatorAccess()) {
+    const config = operatorSessionConfig();
+    if (!config) return fail(503, "operator_auth_unconfigured");
+    if (!await verifySession(config, (await cookies()).get(OPERATOR_COOKIE)?.value)) return fail(401, "operator_session_required");
+  }
   const { source } = await context.params;
   if (!isAtlasSource(source) || new URL(request.url).search) return fail(404, "source_not_allowed");
   const authority = selectAtlasAuthority(process.env, source);
