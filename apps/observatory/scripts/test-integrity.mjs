@@ -685,6 +685,38 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
   now="2027-05-01T01:00:00.000Z";const extended2=await broad.run("operator",acquireExtended,clock,undefined,undefined,prepareExtended,1,undefined,1);
   assert(extended1.latest.objective==="repository_default_branch"&&extended2.latest.objective==="node_lts_alignment"&&extended2.state.investigationPlan.conclusion.verdict==="entailed","new domains execute and synthesize durable evidence");
   assert((await broad.auditLatestMemory(prepareExtended)).status==="reconstructed","extended memory receipt independently reconstructs");
+  // Real shared command, planner, evidence, memory and immutable CAS paths.
+  const {classifyCommandPlan,compileCommandPlan,commandTaskReceipt}=await import(plannerUrl);
+  const taskLedger=executiveLedger(storage,digest,"fixture/command-task");
+  const taskQueue=[cmd(1,"Verify default branch is main and predict the economy"),cmd(2,"Verify default branch is main and node lts alignment"),cmd(3,"investigate deployment alignment","teach")];
+  const loadTask=async after=>command.takeCommandBatch(after,taskQueue.filter(e=>e.sequence>after),classifyCommandPlan);
+  assert(compileCommandPlan(taskQueue[0].input.content,"inspect")===null,"partial unsupported goals cannot compile");
+  assert(compileCommandPlan("investigate dependency_currency","inspect")?.checks[0]?.objective==="dependency_currency","legacy alias remains supported for new commands");
+  now="2027-06-01T00:00:00.000Z";
+  const accepted=await taskLedger.run("operator",acquireExtended,clock,undefined,loadTask,prepareExtended,1,undefined,1,2);
+  assert(accepted.state.commandCursor===2&&accepted.state.investigationPlan.commandId===taskQueue[1].id&&accepted.state.investigationPlan.status==="active","composite command admission, progress and cursor commit atomically");
+  assert(accepted.latest.commandProtocol===2&&accepted.latest.objective==="repository_default_branch","new command protocol selects first planned evidence acquisition");
+  const during=commandTaskReceipt((await taskLedger.history(16)).events,taskQueue[1].id,true);
+  assert(during.status==="active"&&during.receipt.checks[0].evidence.length===2&&during.receipt.checks[1].result===null,"receipt shows actual checked evidence, not claimed completion");
+  const unsupported=commandTaskReceipt((await taskLedger.history(16)).events,taskQueue[0].id,true);
+  assert(unsupported.status==="unsupported"&&unsupported.receipt===null,"unsupported scanned command never attributed an unrelated investigation");
+  now="2027-06-01T01:00:00.000Z";
+  const restored=executiveLedger(storage,digest,"fixture/command-task");
+  const resolved=await restored.run("operator",acquireExtended,clock,undefined,loadTask,prepareExtended,1,undefined,1,2);
+  assert(resolved.state.commandCursor===2&&resolved.state.investigationPlan.status==="resolved"&&resolved.state.investigationPlan.conclusion.verdict==="entailed","same command resumes after restart and commits composite result");
+  const historyTask=await restored.history(16);
+  const receipt=commandTaskReceipt(historyTask.events,taskQueue[1].id,historyTask.complete);
+  assert(receipt.status==="resolved"&&receipt.receipt.checks.every(x=>x.evidenceInWindow&&x.result.evidenceIds.length===2&&x.evidence.length===2),"completed task receipt contains verified evidence links");
+  assert(commandTaskReceipt(historyTask.events.slice(-1),taskQueue[1].id,false).receipt.checks[0].evidenceInWindow===false,"bounded suffix does not fabricate old evidence");
+  assert(commandTaskReceipt(historyTask.events.slice(-1),taskQueue[0].id,false).status==="not_observed","bounded absence is not unsupported or never submitted");
+  rejected=false;try{m.verifyExecutiveEvent({...accepted.latest,commandProtocol:undefined},digest);}catch{rejected=true;}assert(rejected,"protocol tampering rejected");
+  assert((await restored.auditLatestMemory(prepareExtended)).status==="reconstructed","task result uses verified prior memory");
+  assert(objects.get("fixture/original").value===rootBytes,"task integration cannot overwrite original memory");
+  const {commandExecutionMessage:taskMessage}=await import(recoveryUrl);
+  assert(taskMessage(taskQueue[1].id,accepted).includes("1/2")&&!taskMessage(taskQueue[1].id,accepted).includes("completed:"),"first task check never reported as full completion");
+  assert(taskMessage(taskQueue[1].id,resolved).includes("Task completed: 2/2"),"final evidence-backed completion reported");
+  assert(taskMessage(taskQueue[0].id,accepted).includes("no supported task"),"unsupported command explicitly acknowledged");
+
 
 }
 
