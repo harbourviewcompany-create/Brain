@@ -66,7 +66,7 @@ export function commandTaskReceipt(events:readonly ExecutiveEvent[],commandId:st
   const observations=event?.observations.map(o=>({source:o.source,observedAt:o.observedAt,digest:historicalDigest(o),failure:o.failure}))??[];
   if(event&&result&&!result.evidenceIds.every(id=>observations.some(o=>o.digest===id)))throw Error("task_evidence_mismatch");
   return {id:check.id,objective:check.objective,dependsOn:check.dependsOn,attempts:plan.attempts[check.id]??0,result:result??null,
-   evidence:observations,evidenceInWindow:!!event,statement:event?.revision?.statement??null,learning:event?.learningResult?.kind??null};
+   evidence:observations,evidenceInWindow:!!event,statement:event?.after.knowledge[check.objective]?.statement??null,values:event?.after.knowledge[check.objective]?.values??null,eventDigest:event?.digest??null,learning:event?.learningResult?.kind??null};
  });
  return {status:plan.status,commandId,historyComplete,receipt:{planId:plan.id,goal:plan.request.goal,sequence:latest!.after.sequence,checks,conclusion:plan.conclusion}} as const;
 }
