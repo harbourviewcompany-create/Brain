@@ -1,5 +1,5 @@
 import {historicalDigest} from "./historical-memory";
-import type {Objective,LearningResult} from "./executive-model";
+import type {Objective,LearningResult,ExecutiveEvent} from "./executive-model";
 import {solvePropositions,type Formula} from "./propositional-reasoning";
 export type PlanRequest={goal:string;checks:{id:string;objective:Objective;dependsOn:string[]}[];query:Formula};
 export type PlanState={request:PlanRequest;id:string;commandId?:string;results:Record<string,{value:boolean;sequence:number;evidenceIds:string[]}>;status:"active"|"resolved"|"blocked";attempts:Record<string,number>;conclusion:ReturnType<typeof solvePropositions>|null};
@@ -46,4 +46,27 @@ export function compileCommandPlan(content:string,mode:string):PlanRequest|null 
 }
 export function classifyCommandPlan(content:string,mode:string):Objective|null {
  return compileCommandPlan(content,mode)?.checks[0]?.objective??null;
+}
+
+/** Bounded, read-only task lookup over a verified committed history window.
+ * A missing task in a suffix is not evidence that it never existed. */
+export function commandTaskReceipt(events:readonly ExecutiveEvent[],commandId:string,historyComplete:boolean){
+ if(!/^op2?-[a-f0-9]{64}$/.test(commandId))throw Error("invalid_command_task_id");
+ const latest=[...events].reverse().find(e=>e.after.investigationPlan?.commandId===commandId);
+ const plan=latest?.after.investigationPlan;
+ if(!plan){
+  const scanned=events.find(e=>e.commandProtocol===2&&e.commandBatch?.some(c=>c.id===commandId));
+  return {status:scanned?"unsupported":"not_observed",commandId,historyComplete,receipt:null} as const;
+ }
+ const checks=plan.request.checks.map(check=>{
+  const result=plan.results[check.id];
+  const event=result?events.find(e=>e.after.sequence===result.sequence&&e.after.investigationPlan?.commandId===commandId):undefined;
+  // All result digests must resolve to the event bytes, when that event is
+  // within the verified window. Older evidence is explicitly out of window.
+  const observations=event?.observations.map(o=>({source:o.source,observedAt:o.observedAt,digest:historicalDigest(o),failure:o.failure}))??[];
+  if(event&&result&&!result.evidenceIds.every(id=>observations.some(o=>o.digest===id)))throw Error("task_evidence_mismatch");
+  return {id:check.id,objective:check.objective,dependsOn:check.dependsOn,attempts:plan.attempts[check.id]??0,result:result??null,
+   evidence:observations,evidenceInWindow:!!event,statement:event?.revision?.statement??null,learning:event?.learningResult?.kind??null};
+ });
+ return {status:plan.status,commandId,historyComplete,receipt:{planId:plan.id,goal:plan.request.goal,sequence:latest!.after.sequence,checks,conclusion:plan.conclusion}} as const;
 }
