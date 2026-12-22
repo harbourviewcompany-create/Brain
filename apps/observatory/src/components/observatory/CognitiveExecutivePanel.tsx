@@ -7,6 +7,24 @@ type AnchoredView={mode:"anchored";status:string;sequence:number;anchored_sequen
   assessments:{beliefId:string;status:string;revisionEventDigest:string|null}[]};
 type View=LegacyView|AnchoredView;
 const titles:Record<Objective,string>={deployment_alignment:"Deployment alignment",dependency_currency:"Dependency currency",repository_default_branch:"Repository default branch",node_lts_alignment:"Node.js LTS alignment"};
+function record(value:unknown): value is Record<string,unknown> {return typeof value==="object"&&value!==null&&!Array.isArray(value);}
+function count(value:unknown):boolean{return typeof value==="number"&&Number.isSafeInteger(value)&&value>=0;}
+function validView(value:unknown): value is View {
+  if(!record(value))return false;
+  if(value.mode==="anchored")return typeof value.status==="string"&&count(value.sequence)&&count(value.anchored_sequence)&&count(value.reviewed)&&typeof value.checkpoint_pending==="boolean"&&Array.isArray(value.tasks)&&value.tasks.every(t=>record(t)&&typeof t.id==="string"&&typeof t.kind==="string"&&typeof t.beliefId==="string"&&typeof t.status==="string"&&count(t.round))&&Array.isArray(value.assessments)&&value.assessments.every(a=>record(a)&&typeof a.beliefId==="string"&&typeof a.status==="string");
+  if(value.mode!==undefined&&value.mode!=="legacy")return false;
+  const s=value.state;
+  if(!record(s)||!count(s.completed)||!count(s.sequence)||!record(s.knowledge)||!Object.values(s.knowledge).every(k=>record(k)&&typeof k.objective==="string"&&count(k.revision)&&typeof k.statement==="string"&&typeof k.observedAt==="string"))return false;
+  if(s.workspace!=null){const w=s.workspace;if(!record(w)||!Array.isArray(w.slots)||!count(w.capacity)||!count(w.sequence)||typeof w.focus!=="string"||!record(w.tasks)||!Object.values(w.tasks).every(t=>record(t)&&typeof t.status==="string"))return false;}
+  if(s.investigationPlan!=null){const p=s.investigationPlan;if(!record(p)||!record(p.request)||typeof p.request.goal!=="string"||!Array.isArray(p.request.checks)||!record(p.results)||typeof p.status!=="string")return false;}
+  const l=value.latest;
+  if(l===null)return true;
+  if(!record(l)||typeof l.objective!=="string"||typeof l.decision!=="string"||typeof l.completedAt!=="string")return false;
+  if(l.learningResult!=null&&(!record(l.learningResult)||typeof l.learningResult.kind!=="string"))return false;
+  if(l.reasoning!=null&&(!record(l.reasoning)||!record(l.reasoning.result)||typeof l.reasoning.result.verdict!=="string"||!Array.isArray(l.reasoning.facts)))return false;
+  if(l.memoryContext!=null){const m=l.memoryContext;if(!record(m)||!record(m.objectives))return false;const o=m.objectives[l.objective];if(!record(o)||!Array.isArray(o.references))return false;}
+  return true;
+}
 export function CognitiveExecutivePanel() {
   const [data,setData]=useState<View|null>(null);
   const [readAt,setReadAt]=useState<string|null>(null);
@@ -26,7 +44,7 @@ export function CognitiveExecutivePanel() {
       const current=()=>!controller.signal.aborted&&!active.current&&generation===epoch.current&&request===newest;
       try{const r=await fetch("/api/brain/executive?diagnostics=1",{cache:"no-store",signal:controller.signal});
         if(!r.ok){const body=await r.json().catch(()=>null);throw Error(typeof body?.detail==="string"?body.detail:"Executive history unavailable");}
-        const v=await r.json() as View;if(current()){setData(v);setReadAt(new Date().toISOString());setReadError(null);}}
+        const v:unknown=await r.json();if(!validView(v))throw Error("Invalid executive ledger response");if(current()){setData(v);setReadAt(new Date().toISOString());setReadError(null);}}
       catch(e){if(current())setReadError(e instanceof Error?e.message:"Executive history unavailable");}
     }
     void load();
@@ -48,8 +66,8 @@ export function CognitiveExecutivePanel() {
           :"Investigation not confirmed"+stage+". Checking the recorded state; no automatic retry.");
         return;
       }
-      if(!body?.state&&body?.mode!=="anchored")throw Error("invalid_response");
-      setData(body as View);setReadError(null);
+      if(!validView(body))throw Error("invalid_response");
+      setData(body);setReadAt(new Date().toISOString());setReadError(null);
       if(submittedGoal&&(body.status==="committed"||body.status==="committed_reconciled"))setGoal(previous=>previous.trim()===submittedGoal?"":previous);
       setActionMessage(body.mode==="anchored"?(body.checkpoint_pending?"Checkpoint reconciliation required.":"Anchored executive state read back: "+String(body.status).replaceAll("_"," ")):body.status==="already_attempted"?"Operator investigation already attempted this hour.":body.status==="concurrent_attempt_committed"?"A concurrent investigation was committed.": "Executive result recorded and read back.");
     }catch{setActionMessage("Investigation response unavailable. Checking the recorded state; no automatic retry.");}
