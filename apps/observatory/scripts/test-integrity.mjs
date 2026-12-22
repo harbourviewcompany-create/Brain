@@ -711,6 +711,9 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
   assert(commandTaskReceipt(historyTask.events.slice(-1),taskQueue[0].id,false).status==="not_observed","bounded absence is not unsupported or never submitted");
   rejected=false;try{m.verifyExecutiveEvent({...accepted.latest,commandProtocol:undefined},digest);}catch{rejected=true;}assert(rejected,"protocol tampering rejected");
   assert((await restored.auditLatestMemory(prepareExtended)).status==="reconstructed","task result uses verified prior memory");
+  now="2027-06-01T02:00:00.000Z";let downgradeAcquired=false;
+  rejected=false;try{await restored.run("operator",async o=>{downgradeAcquired=true;return acquireExtended(o);},clock,undefined,loadTask,prepareExtended,1,undefined,1);}catch{rejected=true;}
+  assert(rejected&&!downgradeAcquired&&(await restored.read()).state.sequence===2,"protocol downgrade blocked before acquisition or publication");
   assert(objects.get("fixture/original").value===rootBytes,"task integration cannot overwrite original memory");
   const {commandExecutionMessage:taskMessage}=await import(recoveryUrl);
   assert(taskMessage(taskQueue[1].id,accepted).includes("1/2")&&!taskMessage(taskQueue[1].id,accepted).includes("completed:"),"first task check never reported as full completion");
