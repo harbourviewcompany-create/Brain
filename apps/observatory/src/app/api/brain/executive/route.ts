@@ -37,7 +37,12 @@ export async function GET(request:Request) {
     if(commandTask!==null){
       if(!/^op2?-[a-f0-9]{64}$/.test(commandTask))return jsonError("invalid_command_task_id",400,{mode});
       if(mode==="anchored")return jsonError("legacy_command_task_unavailable",409,{mode});
-      return Response.json(await readCommandTask(commandTask),{headers});
+      try{return Response.json(await readCommandTask(commandTask,params.get("cursor")),{headers});}
+      catch(error){
+        if(error instanceof Error&&error.message==="task_history_cursor_invalid")return jsonError("task_history_cursor_invalid_or_expired",400,{mode});
+        if(error instanceof Error&&error.message==="task_history_root_changed")return jsonError("task_history_root_changed",409,{mode});
+        return jsonError("executive_history_unverified",503,{mode});
+      }
     }
     if(mode==="anchored"){
       if(["audit","memory","memory_context_audit"].some(key=>params.get(key)==="1"))

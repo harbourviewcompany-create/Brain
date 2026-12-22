@@ -1,3 +1,4 @@
+import {createTaskHistoryCursor,readTaskHistoryCursor} from "./task-history-cursor";
 import { put } from "@vercel/blob";
 import { executiveStage } from "./cognitive-recovery";
 import {classifyCommandPlan,commandTaskReceipt,type PlanRequest} from "./investigation-planner";
@@ -60,10 +61,23 @@ export async function auditLatestExecutiveMemory(){
 }
 
 /** Read only from the canonical verified executive chain, never from an orphan. */
-export async function readCommandTask(commandId:string){
-  const history=await (await ledger()).history(16);
-  return {...commandTaskReceipt(history.events,commandId,history.complete),headSequence:history.headSequence,
-    verificationScope:history.verificationScope,independentRollbackAnchor:false as const};
+export async function readCommandTask(commandId:string,token:string|null=null){
+  // The existing private storage credential is mandatory for this ledger;
+  // derive a domain-separated signing key, never expose or reuse the raw token.
+  const secret=process.env.BLOB_READ_WRITE_TOKEN?.trim();
+  if(token!==null&&!secret)throw Error("task_history_cursor_unavailable");
+  const cursor=token!==null?readTaskHistoryCursor(token,commandId,secret!):null;
+  const authority=await ledger();
+  const history=cursor?await authority.historyPage(cursor.nextDigest,cursor.nextSequence,cursor.rootDigest,16):await authority.history(16);
+  const headSequence=cursor?.headSequence??history.headSequence;
+  const headDigest=cursor?.headDigest??history.headDigest;
+  const nextCursor=secret&&headDigest&&history.nextDigest?createTaskHistoryCursor({
+    commandId,rootDigest:history.rootDigest,headSequence,headDigest,nextDigest:history.nextDigest,
+    nextSequence:history.headSequence-history.events.length
+  },secret,Date.now(),cursor?.expires):null;
+  return {...commandTaskReceipt(history.events,commandId,!cursor&&history.complete),headSequence,
+    pageSequence:history.headSequence,scanReachedGenesis:history.complete,nextCursor,
+    pagingAvailable:!!secret,verificationScope:cursor?"verified_pinned_ancestor_page":history.verificationScope,independentRollbackAnchor:false as const};
 }
 
 export async function auditExecutive(anchor?:{sequence:number;digest:string},limit=16) {

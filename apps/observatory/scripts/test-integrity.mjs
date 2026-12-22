@@ -709,6 +709,19 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
   assert(receipt.status==="resolved"&&receipt.receipt.checks.every(x=>x.evidenceInWindow&&x.result.evidenceIds.length===2&&x.evidence.length===2),"completed task receipt contains verified evidence links");
   assert(commandTaskReceipt(historyTask.events.slice(-1),taskQueue[1].id,false).receipt.checks[0].evidenceInWindow===false,"bounded suffix does not fabricate old evidence");
   assert(commandTaskReceipt(historyTask.events.slice(-1),taskQueue[0].id,false).status==="not_observed","bounded absence is not unsupported or never submitted");
+  const {createTaskHistoryCursor,readTaskHistoryCursor}=await import(await compile("src/lib/task-history-cursor.ts"));
+  const firstPage=await restored.history(1), secret="fixture-only-secret", time=Date.parse(now);
+  const cursorInput={commandId:taskQueue[1].id,rootDigest:digest,headSequence:firstPage.headSequence,headDigest:firstPage.headDigest,nextDigest:firstPage.nextDigest,nextSequence:1};
+  const signed=createTaskHistoryCursor(cursorInput,secret,time);
+  const decoded=readTaskHistoryCursor(signed,taskQueue[1].id,secret,time);
+  const earlier=await restored.historyPage(decoded.nextDigest,decoded.nextSequence,decoded.rootDigest,1);
+  assert(earlier.complete&&earlier.headSequence===1&&earlier.events[0].digest===accepted.latest.digest,"pinned predecessor page reaches genesis");
+  assert(commandTaskReceipt(earlier.events,taskQueue[1].id,false).receipt.checks[0].evidenceInWindow,"older committed evidence retrievable");
+  for(const [bad,task,key,at] of [[signed.slice(0,-1)+(signed.endsWith("A")?"B":"A"),taskQueue[1].id,secret,time],[signed,taskQueue[0].id,secret,time],[signed,taskQueue[1].id,"wrong",time],[signed,taskQueue[1].id,secret,time+900000]]){
+    rejected=false;try{readTaskHistoryCursor(bad,task,key,at);}catch{rejected=true;}assert(rejected,"invalid, cross-task, wrong-key or expired cursor rejected");
+  }
+  rejected=false;try{await restored.historyPage(decoded.nextDigest,2,decoded.rootDigest,1);}catch{rejected=true;}assert(rejected,"cursor sequence must match stored event");
+  rejected=false;try{await restored.historyPage(decoded.nextDigest,1,"b".repeat(64),1);}catch{rejected=true;}assert(rejected,"cursor cannot cross memory roots");
   rejected=false;try{m.verifyExecutiveEvent({...accepted.latest,commandProtocol:undefined},digest);}catch{rejected=true;}assert(rejected,"protocol tampering rejected");
   assert((await restored.auditLatestMemory(prepareExtended)).status==="reconstructed","task result uses verified prior memory");
   now="2027-06-01T02:00:00.000Z";let downgradeAcquired=false;

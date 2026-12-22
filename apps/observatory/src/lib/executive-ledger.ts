@@ -133,6 +133,13 @@ export function executiveLedger(storage:ExecutiveStorage,rootDigest:string,prefi
       independentRollbackAnchor:false as const};
   }
   async function history(limit=16):Promise<HistoryWindow>{return historyFrom(await read(),limit);}
+  /** Internal only: caller must authenticate a previously issued ancestry cursor. */
+  async function historyPage(digest:string,sequence:number,expectedRoot:string,limit=16):Promise<HistoryWindow>{
+    if(expectedRoot!==rootDigest)throw Error("task_history_root_changed");
+    const latest=await linked(digest);
+    if(latest.after.sequence!==sequence)throw Error("task_history_sequence_mismatch");
+    return historyFrom({state:latest.after,latest,etag:null},limit);
+  }
   /** Reconstruct the context actually used at the observed head from its
    * predecessor, not from the newer graph. No memory writes or acquisition. */
   async function auditLatestMemory(prepare:(history:HistoryWindow,state:ExecutiveState,extended?:boolean)=>Promise<MemoryContext>){
@@ -146,5 +153,5 @@ export function executiveLedger(storage:ExecutiveStorage,rootDigest:string,prefi
     return {status:"reconstructed" as const,headDigest:latest.digest,headSequence:current.state.sequence,contextDigest:historicalDigest(rebuilt),
       graphDigest:rebuilt.graphDigest,historyComplete:rebuilt.historyComplete,independentRollbackAnchor:false as const};
   }
-  return {read,run,linked,audit,history,auditLatestMemory};
+  return {read,run,linked,audit,history,historyPage,auditLatestMemory};
 }
