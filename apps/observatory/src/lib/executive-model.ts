@@ -186,6 +186,7 @@ export function verifyExecutiveEvent(value:unknown,rootDigest:string):ExecutiveE
   return rebuilt;
 }
 export function verifyExecutiveLink(event:ExecutiveEvent,prior:ExecutiveEvent|null) {
+  if(prior?.commandProtocol===2&&event.commandProtocol!==2)throw Error("command_protocol_downgrade");
   if(event.previousDigest!==(prior?.digest??null)||historicalDigest(event.before)!==historicalDigest(prior?.after??initialExecutive(event.rootDigest)))throw Error("executive_history_link_invalid");
 }
 
