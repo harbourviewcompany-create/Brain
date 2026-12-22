@@ -14,7 +14,7 @@ export function investigationObjective(content:string,mode:string):Objective|nul
 export function commandReference(event:CommandEvent):CommandReference {
   return {sequence:event.sequence,id:event.id,digest:event.digest,content:event.input.content,mode:event.input.mode};
 }
-export function planCommandBatch(after:number,refs:CommandReference[]){
+export function planCommandBatch(after:number,refs:CommandReference[],classify:typeof investigationObjective=investigationObjective){
   if(!Number.isSafeInteger(after)||after<0||!Array.isArray(refs)||refs.length>COMMAND_SCAN_LIMIT)throw Error("command_scan_invalid");
   let cursor=after;let objective:Objective|null=null;let selected:CommandReference|null=null;
   const scanned:CommandReference[]=[];
@@ -23,17 +23,17 @@ export function planCommandBatch(after:number,refs:CommandReference[]){
       typeof ref.content!=="string"||!ref.content.trim()||ref.content.length>4000||!["teach","solve","inspect","challenge","build_capability","explain_change"].includes(ref.mode))throw Error("command_reference_invalid");
     if(selected)throw Error("command_batch_after_selection");
     scanned.push(ref);cursor=ref.sequence;
-    objective=investigationObjective(ref.content,ref.mode);
+    objective=classify(ref.content,ref.mode);
     if(objective)selected=ref;
   }
   return {cursor,objective,selected,scanned};
 }
-export function takeCommandBatch(after:number,events:CommandEvent[]):CommandReference[]{
+export function takeCommandBatch(after:number,events:CommandEvent[],classify:typeof investigationObjective=investigationObjective):CommandReference[]{
   const refs:CommandReference[]=[];
   for(const event of events.slice(0,COMMAND_SCAN_LIMIT)){
     const ref=commandReference(event);refs.push(ref);
-    if(investigationObjective(ref.content,ref.mode))break;
+    if(classify(ref.content,ref.mode))break;
   }
-  planCommandBatch(after,refs);
+  planCommandBatch(after,refs,classify);
   return refs;
 }
