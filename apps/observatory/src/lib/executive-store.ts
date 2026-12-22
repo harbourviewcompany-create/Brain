@@ -41,9 +41,13 @@ export async function executeExecutive(trigger:Trigger,objective?:Objective,plan
     return {root,rootDigest,selection};
   });
   const authority=executiveLedger(storage,rootDigest,`sovereign/continuations/v1/${rootDigest}/executive-v1`);
+  // Deploy the compatible reader first; new event publication requires explicit activation.
+  const configuredProtocol=process.env.BRAIN_COMMAND_TASK_PROTOCOL;
+  if(configuredProtocol!==undefined&&configuredProtocol!==""&&configuredProtocol!=="2")throw Error("command_protocol_configuration_invalid");
+  const commandProtocol=configuredProtocol==="2"?2 as const:undefined;
   const {status,state,latest}=await authority.run(trigger,acquireObservations,()=>new Date().toISOString(),objective,
-    async after=>takeCommandBatch(after,await readOperatorCommandBatch(after),classifyCommandPlan),
-    async (history,before)=>prepareMemoryContext(buildUnifiedMemory(root,selection.sha256,history),before,history.headDigest,true),1,planRequest,1,2);
+    async after=>takeCommandBatch(after,await readOperatorCommandBatch(after),commandProtocol===2?classifyCommandPlan:undefined),
+    async (history,before)=>prepareMemoryContext(buildUnifiedMemory(root,selection.sha256,history),before,history.headDigest,true),1,planRequest,1,commandProtocol);
   return {status,state,latest,verification_scope:"head_and_immediate_predecessor",continuous_daemon:false};
 }
 
