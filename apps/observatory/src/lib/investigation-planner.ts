@@ -2,7 +2,7 @@ import {historicalDigest} from "./historical-memory";
 import type {Objective,LearningResult} from "./executive-model";
 import {solvePropositions,type Formula} from "./propositional-reasoning";
 export type PlanRequest={goal:string;checks:{id:string;objective:Objective;dependsOn:string[]}[];query:Formula};
-export type PlanState={request:PlanRequest;id:string;results:Record<string,{value:boolean;sequence:number;evidenceIds:string[]}>;status:"active"|"resolved"|"blocked";attempts:Record<string,number>;conclusion:ReturnType<typeof solvePropositions>|null};
+export type PlanState={request:PlanRequest;id:string;commandId?:string;results:Record<string,{value:boolean;sequence:number;evidenceIds:string[]}>;status:"active"|"resolved"|"blocked";attempts:Record<string,number>;conclusion:ReturnType<typeof solvePropositions>|null};
 export function createPlan(input:PlanRequest):PlanState{
  if(!input||typeof input.goal!=="string"||!input.goal.trim()||input.goal.length>240||!Array.isArray(input.checks)||input.checks.length<1||input.checks.length>8)throw Error("plan_invalid");
  const seen=new Set<string>();
@@ -32,4 +32,18 @@ export function compileObjective(goal:string):PlanRequest{
  if(new Set(checks.map(c=>c.objective)).size!==checks.length)throw Error("duplicate_objective");
  const atoms=checks.map(c=>({atom:c.id}));
  return createPlan({goal,checks,query:atoms.length===1?atoms[0]:{and:atoms}}).request;
+}
+
+/** Protocol 2 admits complete supported goals from the durable command stream.
+ * Keep this compiler stable for replay; future grammar versions need a new
+ * protocol number. The entire goal must compile, never only a known fragment. */
+export function compileCommandPlan(content:string,mode:string):PlanRequest|null {
+ if(mode!=="inspect"&&mode!=="solve")return null;
+ const normalized=content.trim().toLowerCase().replace(/\s+/g," ");
+ // Preserve the two originally supported underscore aliases.
+ const aliases:Record<string,string>={"investigate deployment_alignment":"investigate deployment alignment","investigate dependency_currency":"investigate dependency currency"};
+ try{return compileObjective(aliases[normalized]??content);}catch{return null;}
+}
+export function classifyCommandPlan(content:string,mode:string):Objective|null {
+ return compileCommandPlan(content,mode)?.checks[0]?.objective??null;
 }
