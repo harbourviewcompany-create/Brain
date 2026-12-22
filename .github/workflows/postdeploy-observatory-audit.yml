@@ -7,6 +7,14 @@ on:
         description: Canonical deployed Brain Observatory base URL
         required: false
         default: https://brain-harbourview.vercel.app
+      audit_authority:
+        description: Explicit production hosting/operator authentication mode
+        type: choice
+        required: true
+        default: operator-session
+        options:
+          - operator-session
+          - vercel-deployment-protection
 
 permissions:
   contents: read
@@ -24,26 +32,18 @@ jobs:
       - name: Verify Turso-backed production BFF contracts
         shell: bash
         env:
+          APP_BASE_URL: ${{ inputs.app_base_url }}
           OBSERVATORY_ACCESS_KEY: ${{ secrets.OBSERVATORY_ACCESS_KEY }}
+          OBSERVATORY_VERCEL_AUDIT_BYPASS: ${{ secrets.OBSERVATORY_VERCEL_AUDIT_BYPASS }}
+          OBSERVATORY_AUDIT_AUTHORITY: ${{ inputs.audit_authority }}
         run: |
           set -euo pipefail
-          app="${{ inputs.app_base_url }}"
           mkdir -p apps/observatory/evidence
 
-          if [ -z "${OBSERVATORY_ACCESS_KEY:-}" ]; then
-            echo "OBSERVATORY_ACCESS_KEY is required to audit the protected Observatory." >&2
-            exit 1
-          fi
-
-          curl --silent --show-error --fail --max-time 20 \
-            -X POST "$app/api/auth/login" \
-            -H 'content-type: application/json' \
-            -d "{\"access_key\":\"${OBSERVATORY_ACCESS_KEY}\"}" \
-            -c /tmp/operator-cookies.txt -o /dev/null
-          auth=(--cookie /tmp/operator-cookies.txt)
+          source apps/observatory/scripts/production-audit-auth.sh
 
           curl --retry 3 --retry-all-errors --retry-delay 2 --max-time 20 --fail --silent --show-error \
-            "$app/" -o /tmp/root.html
+            "${auth[@]}" "$app/" -o /tmp/root.html
           curl --retry 3 --retry-all-errors --retry-delay 2 --max-time 20 --fail --silent --show-error \
             "${auth[@]}" "$app/api/brain/health" -o /tmp/health.json
           curl --retry 3 --retry-all-errors --retry-delay 2 --max-time 20 --fail --silent --show-error \
@@ -113,6 +113,8 @@ jobs:
         env:
           APP_BASE_URL: ${{ inputs.app_base_url }}
           OBSERVATORY_ACCESS_KEY: ${{ secrets.OBSERVATORY_ACCESS_KEY }}
+          OBSERVATORY_VERCEL_AUDIT_BYPASS: ${{ secrets.OBSERVATORY_VERCEL_AUDIT_BYPASS }}
+          OBSERVATORY_AUDIT_AUTHORITY: ${{ inputs.audit_authority }}
         shell: bash
         working-directory: apps/observatory
         run: |
@@ -134,15 +136,7 @@ jobs:
 
             for (const spec of specs) {
               const context = await browser.newContext({ viewport: { width: spec.width, height: spec.height } });
-              const login = await context.request.post(process.env.APP_BASE_URL + '/api/auth/login', {
-                data: { access_key: process.env.OBSERVATORY_ACCESS_KEY },
-                timeout: 20000,
-              });
-              if (!login.ok()) {
-                failures.push(`${spec.name}: operator login status ${login.status()}`);
-                await context.close();
-                continue;
-              }
+              await require('./scripts/production-audit-auth.cjs').authenticateAuditContext(context);
 
               const page = await context.newPage();
               const consoleErrors = [];
