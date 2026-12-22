@@ -1,7 +1,7 @@
 import { hostedOperatorAccess, operatorCookieFromHeader, operatorSessionConfig, verifySession } from "@/lib/operator-session";
 import { continuationEnabled, rootContext, readOperatorCommands } from "@/lib/continuation-store";
 import { continuationBlockers, executiveFailure } from "@/lib/cognitive-recovery";
-import { auditExecutive, auditLatestExecutiveMemory, executeExecutive, readExecutive, readUnifiedMemory, executeConfiguredExecutive, readConfiguredExecutive, executiveMode, readExecutiveActivation } from "@/lib/executive-store";
+import { auditExecutive, auditLatestExecutiveMemory, executeExecutive, readExecutive, readUnifiedMemory, executeConfiguredExecutive, readConfiguredExecutive, executiveMode, readExecutiveActivation, readCommandTask } from "@/lib/executive-store";
 import { queryUnifiedMemory } from "@/lib/unified-memory";
 import { isObjective } from "@/lib/executive-model";
 import {compileObjective,createPlan,type PlanRequest} from "@/lib/investigation-planner";
@@ -33,6 +33,12 @@ export async function GET(request:Request) {
     if(params.get("activation")==="1")return Response.json(await readExecutiveActivation(),{headers});
     let mode:ReturnType<typeof executiveMode>;
     try{mode=executiveMode();}catch{return jsonError("executive_mode_invalid",503);}
+    const commandTask=params.get("command_task");
+    if(commandTask!==null){
+      if(!/^op2?-[a-f0-9]{64}$/.test(commandTask))return jsonError("invalid_command_task_id",400,{mode});
+      if(mode==="anchored")return jsonError("legacy_command_task_unavailable",409,{mode});
+      return Response.json(await readCommandTask(commandTask),{headers});
+    }
     if(mode==="anchored"){
       if(["audit","memory","memory_context_audit"].some(key=>params.get(key)==="1"))
         return jsonError("use_anchored_state_for_current_execution",409,{mode:"anchored",reason:"legacy_read_path_unsupported"});
