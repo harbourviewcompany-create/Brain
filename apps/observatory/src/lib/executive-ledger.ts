@@ -37,6 +37,7 @@ export function executiveLedger(storage:ExecutiveStorage,rootDigest:string,prefi
   async function run(trigger:Trigger,acquire:(objective:Objective)=>Promise<Observation[]>,clock:()=>string,requested?:Objective,loadCommands?:(after:number)=>Promise<CommandReference[]>,prepareMemory?:(history:HistoryWindow,state:ExecutiveState)=>Promise<MemoryContext>,workspaceProtocol?:1,planRequest?:PlanRequest,planProtocol?:1,commandProtocol?:2) {
     if(commandProtocol!==undefined&&(commandProtocol!==2||planProtocol!==1))throw Error("command_protocol_invalid");
     const current=await executiveStage("executive_read",read);
+    if(current.latest?.commandProtocol===2&&commandProtocol!==2)throw Error("command_protocol_downgrade");
     const startedAt=clock();
     if(!canRun(current.state,trigger,startedAt))return {status:"already_attempted" as const,...current};
     const {batch,plan,task}=await executiveStage("command_scan",async()=>{
