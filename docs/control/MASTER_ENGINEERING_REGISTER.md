@@ -621,3 +621,23 @@ GO isolated engineering; HOLD production deployment, protocol activation, anchor
 | BR30-12 | P0 continuous | Exact-head evidence and dependency register; physical iPhone, provider and production gates remain separate. | Active |
 
 No arbitrary research or learning capability is claimed from the existing four-domain deterministic planner. No production writes or release authorization inferred.
+
+## Integration stabilization checkpoint (2026-12-23)
+
+Scope: PR #263 then #264. Main baseline 109de786d0f84c592c8e5d7e24c462cda9e5b82f; last inspected corrective heads #263 f6ec8b7c6e181964f85b4e7c7369c03df7103421 and #264 772b63c1418877242b6e4c6c885fd1f0314a9eba. Re-fetch exact heads before work. No certification inferred from earlier CI.
+
+| Finding | Required acceptance evidence | State |
+|---|---|---|
+| BR-INT-001 | Single writer enforced across entry points and migration; competing writer rejected | Open |
+| BR-INT-002 | Malformed objective and head records rejected before scheduling; regression fixtures | Source corrections dd4876d, 772b63c; unverified |
+| BR-INT-003 | Durable operation identity and acknowledgement recovery after later head advancement; concurrent CAS fault tests | Open; first implementation priority |
+| BR-INT-004 | Bounded active capacity with immutable terminal history and idempotent archival | Open; depends on 003 |
+| BR-INT-005 | Nested receipt and diagnostic response validation, malformed-response fixtures | Source corrections 9ffdc92, f6ec8b7; unverified |
+| BR-INT-006 | Reconcile both PRs without loss of mobile, provenance or task functionality; eight exact-head workflows | Open |
+| BR-INT-007 | Explicit anchored receipt compatibility or documented release gate | Open |
+| BR-INT-008 | Bounded receipt request duration and cleanup tests | Source correction 9ffdc92; unverified |
+| BR-INT-009 | Independent rollback anchor and actual provider conditional-write certification | Open; external verification required |
+| BR-INT-010 | Complete ancestry verification with bounded resource use and corruption tests | Open; head reference validation alone insufficient |
+| BR-INT-011 | Retain last verified result on refresh failure with explicit stale status | Source correction 9ffdc92; unverified |
+
+Execution order: finish #263 validation and exact-head certification; implement 003 then 004, 001, 009/010; add adversarial tests including concurrent admission, lost acknowledgement, cancellation/completion races, lease expiry, storage exhaustion and historical replay; reconcile #264 against certified main. Reuse this register as checkpoint and certification matrix rather than creating competing documents. Each session must record actual commit, test command/result, exact workflow head and remaining blockers. No production activation, protocol cutover, memory writes, or deployment; preserve existing release gates and zero-cost infrastructure. Physical iPhone and independent storage verification remain separate gates. No findings certified by this checkpoint.
