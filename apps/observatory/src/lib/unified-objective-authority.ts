@@ -1,0 +1,81 @@
+/** Isolated unified commit candidate. Never use alongside the legacy writer.
+ * One CAS head binds the objective index and verified executive event.
+ * Immutable event objects written before publication are not authoritative.
+ */
+import {historicalDigest} from "./historical-memory";
+import {transitionObjective,type ObjectiveRecord,type Action} from "./objective-authority";
+import {validateCapabilityPlan,type PlanRequest} from "./investigation-planner";
+import {initialExecutive,verifyExecutiveEvent,verifyExecutiveLink,type ExecutiveEvent} from "./executive-model";
+import type {ExecutiveStorage} from "./executive-ledger";
+type Head={format:"brain-unified-head-v1";rootDigest:string;revision:number;eventDigest:string|null;objectives:ObjectiveRecord[]};
+const hex=/^[a-f0-9]{64}$/;
+const MAX_OBJECTIVES=64;
+export function unifiedObjectiveAuthority(storage:ExecutiveStorage,rootDigest:string,prefix:string){
+ if(!hex.test(rootDigest))throw Error("unified_root_invalid");
+ const headPath=prefix+"/unified-v1/head.json";
+ const eventPath=(digest:string)=>prefix+"/unified-v1/events/"+digest+".json";
+ async function event(digest:string){
+  if(!hex.test(digest))throw Error("unified_digest_invalid");
+  const saved=await storage.read(eventPath(digest));if(!saved)throw Error("unified_event_missing");
+  const verified=verifyExecutiveEvent(saved.value,rootDigest);
+  if(verified.digest!==digest)throw Error("unified_event_address");
+  return verified;
+ }
+ async function read(){
+  const saved=await storage.read(headPath);
+  const head:Head=saved?saved.value as Head:{format:"brain-unified-head-v1",rootDigest,revision:0,eventDigest:null,objectives:[]};
+  if(!head||head.format!=="brain-unified-head-v1"||head.rootDigest!==rootDigest||!Number.isSafeInteger(head.revision)||head.revision<0||!Array.isArray(head.objectives)||head.objectives.length>MAX_OBJECTIVES||new Set(head.objectives.map(o=>o.id)).size!==head.objectives.length)throw Error("unified_head_invalid");
+  for(const o of head.objectives){if(o.rootDigest!==rootDigest||!hex.test(o.id)||o.format!=="brain-objective-v1")throw Error("unified_objective_invalid");validateCapabilityPlan(1,o.request);}
+  const latest=head.eventDigest?await event(head.eventDigest):null;
+  if(latest)verifyExecutiveLink(latest,latest.previousDigest?await event(latest.previousDigest):null);
+  return {head,latest,etag:saved?.etag??null};
+ }
+ async function publish(current:Awaited<ReturnType<typeof read>>,next:Head){
+  if(!Number.isSafeInteger(next.revision)||next.revision!==current.head.revision+1)throw Error("unified_revision_invalid");
+  try{await storage.publish(headPath,next,current.etag);}catch{/* reconcile lost acknowledgement */}
+  const actual=await read();
+  if(historicalDigest(actual.head)!==historicalDigest(next))throw Error("unified_commit_unconfirmed");
+  return actual.head;
+ }
+ async function admit(request:PlanRequest,key:string,now:number){
+  if(!hex.test(key)||!Number.isSafeInteger(now)||now<0)throw Error("unified_admission_invalid");
+  const plan=validateCapabilityPlan(1,request).plan;
+  const current=await read(),id=historicalDigest({rootDigest,key});
+  const existing=current.head.objectives.find(o=>o.id===id);
+  if(existing){if(historicalDigest(existing.request)!==historicalDigest(plan.request))throw Error("unified_admission_conflict");return existing;}
+  if(current.head.objectives.length>=MAX_OBJECTIVES)throw Error("unified_index_full");
+  const record:ObjectiveRecord={format:"brain-objective-v1",id,rootDigest,request:plan.request,revision:0,status:"queued",lease:null,updatedAt:now,completion:null};
+  await publish(current,{...current.head,revision:current.head.revision+1,objectives:[...current.head.objectives,record]});
+  return record;
+ }
+ async function apply(id:string,revision:number,action:Exclude<Action,{kind:"complete"}>,now:number){
+  if((action as Action).kind==="complete")throw Error("unified_completion_requires_event");
+  const current=await read(),record=current.head.objectives.find(o=>o.id===id);
+  if(!record)throw Error("unified_objective_missing");
+  const next=transitionObjective(record,revision,action,now);
+  await publish(current,{...current.head,revision:current.head.revision+1,objectives:current.head.objectives.map(o=>o.id===id?next:o)});
+  return next;
+ }
+ async function discover(now:number){
+  if(!Number.isSafeInteger(now)||now<0)throw Error("unified_clock_invalid");
+  const {head}=await read();
+  return head.objectives.filter(o=>o.status==="queued"||(o.status==="running"&&o.lease&&o.lease.expiresAt<=now)).sort((a,b)=>a.updatedAt-b.updatedAt||a.id.localeCompare(b.id));
+ }
+ async function complete(id:string,revision:number,worker:string,fence:number,candidate:ExecutiveEvent,now:number){
+  const current=await read(),record=current.head.objectives.find(o=>o.id===id);
+  if(!record)throw Error("unified_objective_missing");
+  const verified=verifyExecutiveEvent(candidate,rootDigest);
+  if(record.status==="completed"&&record.completion===verified.digest)return record;
+  verifyExecutiveLink(verified,current.latest);
+  if(historicalDigest(verified.before)!==historicalDigest(current.latest?.after??initialExecutive(rootDigest)))throw Error("unified_event_predecessor");
+  const plan=verified.after.investigationPlan;
+  if(!plan||plan.commandId!==id||plan.status!=="resolved"||historicalDigest(plan.request)!==historicalDigest(record.request)||!plan.conclusion||!plan.request.checks.every(c=>plan.results[c.id]?.evidenceIds.length===2))throw Error("unified_completion_evidence");
+  const next=transitionObjective(record,revision,{kind:"complete",worker,fence,receiptDigest:verified.digest},now);
+  try{await storage.create(eventPath(verified.digest),verified);}catch{/* reconcile immutable bytes */}
+  const persisted=await event(verified.digest);
+  verifyExecutiveLink(persisted,current.latest);
+  await publish(current,{...current.head,revision:current.head.revision+1,eventDigest:persisted.digest,objectives:current.head.objectives.map(o=>o.id===id?next:o)});
+  return next;
+ }
+ return {read,admit,apply,discover,complete};
+}
