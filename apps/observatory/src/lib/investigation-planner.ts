@@ -1,5 +1,5 @@
 import {historicalDigest} from "./historical-memory";
-import {CAPABILITIES,type Objective,type LearningResult,type ExecutiveEvent} from "./executive-model";
+import {CAPABILITIES,CAPABILITY_PROTOCOL,resolveCapability,type Objective,type LearningResult,type ExecutiveEvent} from "./executive-model";
 import {solvePropositions,type Formula} from "./propositional-reasoning";
 export type PlanRequest={goal:string;checks:{id:string;objective:Objective;dependsOn:string[]}[];query:Formula};
 export type PlanState={request:PlanRequest;id:string;commandId?:string;results:Record<string,{value:boolean;sequence:number;evidenceIds:string[]}>;status:"active"|"resolved"|"blocked";attempts:Record<string,number>;conclusion:ReturnType<typeof solvePropositions>|null};
@@ -9,6 +9,16 @@ export function createPlan(input:PlanRequest):PlanState{
  const checks=input.checks.map(c=>{if(!c||typeof c.id!=="string"||!/^[a-z][a-z0-9_]{0,47}$/.test(c.id)||seen.has(c.id)||typeof c.objective!=="string"||!Object.hasOwn(CAPABILITIES,c.objective)||!Array.isArray(c.dependsOn)||new Set(c.dependsOn).size!==c.dependsOn.length||c.dependsOn.some(d=>!seen.has(d)))throw Error("plan_dependency_invalid");seen.add(c.id);return {id:c.id,objective:c.objective,dependsOn:c.dependsOn};});
  const proof=solvePropositions([],input.query);if(proof.atoms.some(a=>!seen.has(a)))throw Error("plan_query_unbound");
  const request={goal:input.goal,checks,query:input.query};return {request,id:historicalDigest(request),results:{},attempts:{},status:"active",conclusion:null};
+}
+/** Versioned admission boundary for externally proposed structured plans.
+ * Legacy protocol-2 command replay continues to use createPlan unchanged.
+ * This validates structure and capability identity, not semantic goal coverage.
+ */
+export function validateCapabilityPlan(protocol:unknown,input:PlanRequest){
+ if(protocol!==CAPABILITY_PROTOCOL)throw Error("capability_protocol_unsupported");
+ const plan=createPlan(input);
+ const capabilities=plan.request.checks.map(check=>({checkId:check.id,contract:resolveCapability(protocol,check.objective)}));
+ return {protocol:CAPABILITY_PROTOCOL,plan,capabilities};
 }
 /** Read-only workspace projection. Never changes the versioned planner or replay. */
 export function investigationWorkspace(plan:PlanState){
