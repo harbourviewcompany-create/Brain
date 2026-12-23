@@ -708,6 +708,15 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
   const receipt=commandTaskReceipt(historyTask.events,taskQueue[1].id,historyTask.complete);
   assert(receipt.status==="resolved"&&receipt.receipt.checks.every(x=>x.evidenceInWindow&&x.result.evidenceIds.length===2&&x.evidence.length===2),"completed task receipt contains verified evidence links");
   assert(commandTaskReceipt(historyTask.events.slice(-1),taskQueue[1].id,false).receipt.checks[0].evidenceInWindow===false,"bounded suffix does not fabricate old evidence");
+  for(const check of receipt.receipt.checks){
+    const committed=historyTask.events.find(event=>event.after.sequence===check.result.sequence);
+    assert(!!committed&&check.eventDigest===committed.digest,"task result identifies its exact committed event");
+    assert(!!committed&&check.learning===(committed.learningResult?.kind??null),"task learning provenance matches committed outcome");
+    assert(check.result.evidenceIds.every(id=>check.evidence.some(e=>e.digest===id)),"all result evidence identifiers resolve to observed evidence");
+  }
+  const suffixReceipt=commandTaskReceipt(historyTask.events.slice(-1),taskQueue[1].id,false).receipt.checks[0];
+  assert(suffixReceipt.learning===null&&suffixReceipt.eventDigest===null&&suffixReceipt.evidence.length===0,"out-of-window learning and event provenance remain unknown");
+  assert(JSON.stringify(suffixReceipt.result.evidenceIds)===JSON.stringify(receipt.receipt.checks[0].result.evidenceIds),"bounded history retains durable evidence references");
   assert(commandTaskReceipt(historyTask.events.slice(-1),taskQueue[0].id,false).status==="not_observed","bounded absence is not unsupported or never submitted");
   const {createTaskHistoryCursor,readTaskHistoryCursor}=await import(await compile("src/lib/task-history-cursor.ts"));
   const firstPage=await restored.history(1), secret="fixture-only-secret", time=Date.parse(now);
