@@ -106,3 +106,30 @@ export function objectiveExecutionStatus(plan:PlanState,committedSequence:number
   status:plan.status,completed:workspace.completed,total:workspace.total,
   next:next?{checkId:next.id,capability:resolveCapability(CAPABILITY_PROTOCOL,next.objective),attempt:(plan.attempts[next.id]??0)+1}:null};
 }
+
+/** Versioned acquisition boundary for future providers. Provider reliability is
+ * externally assessed, never accepted as a self-reported observation property.
+ * This is a validation contract, not a network adapter or execution authority.
+ */
+export type EvidenceProviderContractV1=Readonly<{
+ protocol:1;providerId:string;source:import("./executive-model").Source;
+ maxAgeMs:number;maxBytes:number;timeoutMs:number;reliability:number;
+}>;
+export type ProviderEvidenceV1=Readonly<{
+ providerId:string;source:import("./executive-model").Source;
+ observedAt:string;retrievedAt:string;provenance:string;raw:string;
+}>;
+export function validateProviderEvidence(contract:EvidenceProviderContractV1,evidence:ProviderEvidenceV1,nowMs:number){
+ if(contract.protocol!==1||! /^[a-z][a-z0-9_-]{0,63}$/.test(contract.providerId)||
+ !Number.isSafeInteger(contract.maxAgeMs)||contract.maxAgeMs<1||
+ !Number.isSafeInteger(contract.maxBytes)||contract.maxBytes<1||contract.maxBytes>1048576||
+ !Number.isSafeInteger(contract.timeoutMs)||contract.timeoutMs<1||contract.timeoutMs>60000||
+ !Number.isFinite(contract.reliability)||contract.reliability<0||contract.reliability>1)throw Error("provider_contract_invalid");
+ if(!Number.isSafeInteger(nowMs)||evidence.providerId!==contract.providerId||evidence.source!==contract.source||
+ !Object.values(CAPABILITIES).some(c=>c.sources.some(s=>s===contract.source)))throw Error("provider_identity_invalid");
+ const observed=Date.parse(evidence.observedAt),retrieved=Date.parse(evidence.retrievedAt);
+ if(!Number.isFinite(observed)||!Number.isFinite(retrieved)||observed>retrieved||retrieved>nowMs||nowMs-observed>contract.maxAgeMs)throw Error("provider_evidence_stale");
+ if(typeof evidence.raw!=="string"||!evidence.raw.length||new TextEncoder().encode(evidence.raw).length>contract.maxBytes)throw Error("provider_payload_budget");
+ if(typeof evidence.provenance!=="string"||!evidence.provenance.trim()||evidence.provenance.length>2048)throw Error("provider_provenance_invalid");
+ return Object.freeze({protocol:1 as const,providerId:contract.providerId,source:contract.source,observedAt:evidence.observedAt,retrievedAt:evidence.retrievedAt,provenance:evidence.provenance,raw:evidence.raw,reliability:contract.reliability,digest:historicalDigest(evidence)});
+}
