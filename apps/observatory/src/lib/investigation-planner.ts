@@ -10,6 +10,17 @@ export function createPlan(input:PlanRequest):PlanState{
  const proof=solvePropositions([],input.query);if(proof.atoms.some(a=>!seen.has(a)))throw Error("plan_query_unbound");
  const request={goal:input.goal,checks,query:input.query};return {request,id:historicalDigest(request),results:{},attempts:{},status:"active",conclusion:null};
 }
+/** Read-only workspace projection. Never changes the versioned planner or replay. */
+export function investigationWorkspace(plan:PlanState){
+ const checks=plan.request.checks.map(check=>{
+  const result=plan.results[check.id];
+  const attempts=plan.attempts[check.id]??0;
+  const waitingFor=check.dependsOn.filter(id=>!Object.hasOwn(plan.results,id));
+  const state=result?"completed":attempts>=3?"exhausted":waitingFor.length?"waiting":plan.status==="active"?"ready":"blocked";
+  return {id:check.id,objective:check.objective,state,attempts,waitingFor};
+ });
+ return {planId:plan.id,status:plan.status,completed:checks.filter(c=>c.state==="completed").length,total:checks.length,checks};
+}
 export function nextCheck(plan:PlanState|undefined){return plan?.status==="active"?plan.request.checks.find(c=>!Object.hasOwn(plan.results,c.id)&&(plan.attempts[c.id]??0)<3&&c.dependsOn.every(d=>Object.hasOwn(plan.results,d))):undefined;}
 export function advancePlan(plan:PlanState,objective:Objective,sequence:number,decision:"match"|"difference"|"abstain",learning:LearningResult):PlanState{
  const task=nextCheck(plan);if(!task||task.objective!==objective)throw Error("plan_task_mismatch");
@@ -68,5 +79,5 @@ export function commandTaskReceipt(events:readonly ExecutiveEvent[],commandId:st
   return {id:check.id,objective:check.objective,dependsOn:check.dependsOn,attempts:plan.attempts[check.id]??0,result:result??null,
    evidence:observations,evidenceInWindow:!!event,statement:event?.after.knowledge[check.objective]?.statement??null,values:event?.after.knowledge[check.objective]?.values??null,eventDigest:event?.digest??null,learning:event?.learningResult?.kind??null};
  });
- return {status:plan.status,commandId,historyComplete,receipt:{planId:plan.id,goal:plan.request.goal,sequence:latest!.after.sequence,checks,conclusion:plan.conclusion}} as const;
+ return {status:plan.status,commandId,historyComplete,receipt:{planId:plan.id,goal:plan.request.goal,sequence:latest!.after.sequence,checks,workspace:investigationWorkspace(plan),conclusion:plan.conclusion}} as const;
 }
