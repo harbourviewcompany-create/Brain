@@ -20,7 +20,15 @@ export type Observation={source:Source;observedAt:string;raw:string|null;failure
 export type Knowledge={objective:Objective;revision:number;verdict:"match"|"difference";statement:string;values:[string,string];evidenceIds:string[];observedAt:string;supersedes:string|null;digest:string};
 export type ExecutiveState={format:"brain-executive-state-v1";rootDigest:string;sequence:number;completed:number;lastScheduledDay:string|null;lastOperatorHour:string|null;attempts:Partial<Record<Objective,string>>;knowledge:Partial<Record<Objective,Knowledge>>;commandCursor?:number;workspace?:CognitiveWorkspace;investigationPlan?:PlanState};
 export type ExecutiveEvent={format:"brain-executive-event-v1";rootDigest:string;previousDigest:string|null;trigger:Trigger;objective:Objective;startedAt:string;completedAt:string;observations:Observation[];hypotheses:[string,string];decision:"match"|"difference"|"abstain";revision:Knowledge|null;before:ExecutiveState;after:ExecutiveState;digest:string;commandBatch?:CommandReference[];memoryContext?:MemoryContext;learningResult?:LearningResult;workspaceProtocol?:1;reasoning?:ReasoningReceipt;evictedAttention?:WorkspaceSlot[];planRequest?:PlanRequest;planProtocol?:1;commandProtocol?:2};
-export const SOURCES:Record<Objective,readonly [Source,Source]>={deployment_alignment:["deployment_metadata","github_main"],dependency_currency:["installed_next","npm_next_tags"],repository_default_branch:["expected_default_branch","github_repository"],node_lts_alignment:["installed_node","node_release_schedule"]};
+/** Frozen protocol-1 capability semantics; new semantics require a new replay protocol. */
+export const CAPABILITY_PROTOCOL=1 as const;
+export const CAPABILITIES: Readonly<Record<Objective,{readonly sources:readonly [Source,Source];readonly hypotheses:readonly [string,string]}>>=Object.freeze({
+  deployment_alignment:Object.freeze({sources:Object.freeze(["deployment_metadata","github_main"] as const),hypotheses:Object.freeze(["This deployment reports the same commit as GitHub main.","This deployment reports a different commit from GitHub main."] as const)}),
+  dependency_currency:Object.freeze({sources:Object.freeze(["installed_next","npm_next_tags"] as const),hypotheses:Object.freeze(["Installed Next.js equals the registry latest tag.","Installed Next.js differs from the registry latest tag."] as const)}),
+  repository_default_branch:Object.freeze({sources:Object.freeze(["expected_default_branch","github_repository"] as const),hypotheses:Object.freeze(["The repository default branch equals the expected main branch.","The repository default branch differs from the expected main branch."] as const)}),
+  node_lts_alignment:Object.freeze({sources:Object.freeze(["installed_node","node_release_schedule"] as const),hypotheses:Object.freeze(["The running Node.js major equals the newest active LTS major in the release schedule.","The running Node.js major differs from the newest active LTS major in the release schedule."] as const)})
+});
+export const SOURCES:Record<Objective,readonly [Source,Source]>={deployment_alignment:CAPABILITIES.deployment_alignment.sources,dependency_currency:CAPABILITIES.dependency_currency.sources,repository_default_branch:CAPABILITIES.repository_default_branch.sources,node_lts_alignment:CAPABILITIES.node_lts_alignment.sources};
 export function isObjective(x:unknown):x is Objective {return typeof x==="string"&&OBJECTIVES.includes(x as Objective);}
 export function initialExecutive(rootDigest:string):ExecutiveState {
   if(!DIGEST.test(rootDigest))throw Error("executive_root_invalid");
@@ -117,12 +125,7 @@ export function observationValue(o:Observation):string|null {
   }
   return typeof value==="string"&&(o.source==="github_main"||o.source==="deployment_metadata"?SHA:VERSION).test(value)?value:null;
 }
-const questions:Record<Objective,[string,string]>={
-  deployment_alignment:["This deployment reports the same commit as GitHub main.","This deployment reports a different commit from GitHub main."],
-  dependency_currency:["Installed Next.js equals the registry latest tag.","Installed Next.js differs from the registry latest tag."],
-  repository_default_branch:["The repository default branch equals the expected main branch.","The repository default branch differs from the expected main branch."],
-  node_lts_alignment:["The running Node.js major equals the newest active LTS major in the release schedule.","The running Node.js major differs from the newest active LTS major in the release schedule."]
-};
+const questions:Record<Objective,[string,string]>={deployment_alignment:[...CAPABILITIES.deployment_alignment.hypotheses],dependency_currency:[...CAPABILITIES.dependency_currency.hypotheses],repository_default_branch:[...CAPABILITIES.repository_default_branch.hypotheses],node_lts_alignment:[...CAPABILITIES.node_lts_alignment.hypotheses]};
 export function buildExecutiveEvent(before:ExecutiveState,previousDigest:string|null,trigger:Trigger,objective:Objective,startedAt:string,completedAt:string,observations:Observation[],commandBatch?:CommandReference[],memoryContext?:MemoryContext,workspaceProtocol?:1,planRequest?:PlanRequest,planProtocol?:1,commandProtocol?:2):ExecutiveEvent {
   if(!isObjective(objective)||!["scheduled","operator"].includes(trigger)||!iso(startedAt)||!iso(completedAt)||completedAt<startedAt||
     Date.parse(completedAt)-Date.parse(startedAt)>120000||!canRun(before,trigger,startedAt)||
