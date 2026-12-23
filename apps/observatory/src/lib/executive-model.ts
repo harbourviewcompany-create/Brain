@@ -19,7 +19,7 @@ const iso=(x:unknown):x is string=>typeof x==="string"&&Number.isFinite(Date.par
 export type Observation={source:Source;observedAt:string;raw:string|null;failure:"unavailable"|"invalid_payload"|null};
 export type Knowledge={objective:Objective;revision:number;verdict:"match"|"difference";statement:string;values:[string,string];evidenceIds:string[];observedAt:string;supersedes:string|null;digest:string};
 export type ExecutiveState={format:"brain-executive-state-v1";rootDigest:string;sequence:number;completed:number;lastScheduledDay:string|null;lastOperatorHour:string|null;attempts:Partial<Record<Objective,string>>;knowledge:Partial<Record<Objective,Knowledge>>;commandCursor?:number;workspace?:CognitiveWorkspace;investigationPlan?:PlanState};
-export type ExecutiveEvent={format:"brain-executive-event-v1";rootDigest:string;previousDigest:string|null;trigger:Trigger;objective:Objective;startedAt:string;completedAt:string;observations:Observation[];hypotheses:[string,string];decision:"match"|"difference"|"abstain";revision:Knowledge|null;before:ExecutiveState;after:ExecutiveState;digest:string;commandBatch?:CommandReference[];memoryContext?:MemoryContext;learningResult?:LearningResult;workspaceProtocol?:1;reasoning?:ReasoningReceipt;evictedAttention?:WorkspaceSlot[];planRequest?:PlanRequest;planProtocol?:1;commandProtocol?:2};
+export type ExecutiveEvent={format:"brain-executive-event-v1";rootDigest:string;previousDigest:string|null;trigger:Trigger;objective:Objective;startedAt:string;completedAt:string;observations:Observation[];hypotheses:[string,string];decision:"match"|"difference"|"abstain";revision:Knowledge|null;before:ExecutiveState;after:ExecutiveState;digest:string;commandBatch?:CommandReference[];memoryContext?:MemoryContext;learningResult?:LearningResult;workspaceProtocol?:1;reasoning?:ReasoningReceipt;evictedAttention?:WorkspaceSlot[];planRequest?:PlanRequest;planProtocol?:1;commandProtocol?:2;objectiveBinding?:string};
 /** Frozen protocol-1 capability semantics; new semantics require a new replay protocol. */
 export const CAPABILITY_PROTOCOL=1 as const;
 export const CAPABILITIES: Readonly<Record<Objective,{readonly sources:readonly [Source,Source];readonly hypotheses:readonly [string,string];readonly memoryRelevance:RegExp}>>=Object.freeze({
@@ -148,7 +148,7 @@ export function observationValue(o:Observation):string|null {
   return typeof value==="string"&&(o.source==="github_main"||o.source==="deployment_metadata"?SHA:VERSION).test(value)?value:null;
 }
 const questions:Record<Objective,[string,string]>={deployment_alignment:[...CAPABILITIES.deployment_alignment.hypotheses],dependency_currency:[...CAPABILITIES.dependency_currency.hypotheses],repository_default_branch:[...CAPABILITIES.repository_default_branch.hypotheses],node_lts_alignment:[...CAPABILITIES.node_lts_alignment.hypotheses]};
-export function buildExecutiveEvent(before:ExecutiveState,previousDigest:string|null,trigger:Trigger,objective:Objective,startedAt:string,completedAt:string,observations:Observation[],commandBatch?:CommandReference[],memoryContext?:MemoryContext,workspaceProtocol?:1,planRequest?:PlanRequest,planProtocol?:1,commandProtocol?:2):ExecutiveEvent {
+export function buildExecutiveEvent(before:ExecutiveState,previousDigest:string|null,trigger:Trigger,objective:Objective,startedAt:string,completedAt:string,observations:Observation[],commandBatch?:CommandReference[],memoryContext?:MemoryContext,workspaceProtocol?:1,planRequest?:PlanRequest,planProtocol?:1,commandProtocol?:2,objectiveBinding?:string):ExecutiveEvent {
   if(!isObjective(objective)||!["scheduled","operator"].includes(trigger)||!iso(startedAt)||!iso(completedAt)||completedAt<startedAt||
     Date.parse(completedAt)-Date.parse(startedAt)>120000||!canRun(before,trigger,startedAt)||
     (before.sequence===0?previousDigest!==null:typeof previousDigest!=="string"||!DIGEST.test(previousDigest)))throw Error("executive_transition_invalid");
@@ -163,7 +163,8 @@ export function buildExecutiveEvent(before:ExecutiveState,previousDigest:string|
   if((workspaceProtocol!==undefined&&workspaceProtocol!==1)||(before.workspace&&workspaceProtocol!==1)||(workspaceProtocol===1&&!context))throw Error("workspace_protocol_invalid");
   if((planProtocol!==undefined&&planProtocol!==1)||(before.investigationPlan&&planProtocol!==1)||(planRequest&&planProtocol!==1)||(planProtocol===1&&workspaceProtocol!==1))throw Error("plan_protocol_invalid");
   if(planRequest&&before.investigationPlan?.status==="active")throw Error("plan_already_active");
-  const activePlan=planRequest?validateCapabilityPlan(CAPABILITY_PROTOCOL,planRequest).plan:commandRequest&&selected?{...validateCapabilityPlan(CAPABILITY_PROTOCOL,commandRequest).plan,commandId:selected.id}:before.investigationPlan;
+  if(objectiveBinding!==undefined&&(!/^[a-f0-9]{64}$/.test(objectiveBinding)||!planRequest||commandBatch||planProtocol!==1))throw Error("objective_binding_invalid");
+  const activePlan=planRequest?{...validateCapabilityPlan(CAPABILITY_PROTOCOL,planRequest).plan,...(objectiveBinding?{commandId:objectiveBinding}:{})}:commandRequest&&selected?{...validateCapabilityPlan(CAPABILITY_PROTOCOL,commandRequest).plan,commandId:selected.id}:before.investigationPlan;
   const task=nextCheck(activePlan);
   if(!CORE_OBJECTIVES.some(o=>o===objective)&&context?.format!=="brain-memory-context-v2")throw Error("extended_context_required");
   if(task&&objective!==task.objective)throw Error("plan_task_mismatch");
@@ -199,14 +200,14 @@ export function buildExecutiveEvent(before:ExecutiveState,previousDigest:string|
     knowledge:{...before.knowledge,...(revision?{[objective]:revision}:{})},...(commandPlan?{commandCursor:commandPlan.cursor}:{}),...(workspace?{workspace:workspace.state}:{}),...(activePlan?{investigationPlan:task&&learningResult?advancePlan(activePlan,objective,before.sequence+1,decision,learningResult):activePlan}:{})};
   if(!Number.isSafeInteger(after.sequence))throw Error("executive_sequence_overflow");
   const event:Omit<ExecutiveEvent,"digest">={format:"brain-executive-event-v1",rootDigest:before.rootDigest,previousDigest,trigger,objective,startedAt,completedAt,
-    observations,hypotheses:questions[objective],decision,revision,before,after,...(commandBatch?{commandBatch}:{}),...(context?{memoryContext:context,learningResult}:{}),...(workspace?{workspaceProtocol:1 as const,reasoning,evictedAttention:workspace.evicted}:{}),...(planProtocol===1?{planProtocol:1 as const,...(planRequest?{planRequest}:{})}:{}),...(commandProtocol===2?{commandProtocol:2 as const}:{})};
+    observations,hypotheses:questions[objective],decision,revision,before,after,...(commandBatch?{commandBatch}:{}),...(context?{memoryContext:context,learningResult}:{}),...(workspace?{workspaceProtocol:1 as const,reasoning,evictedAttention:workspace.evicted}:{}),...(planProtocol===1?{planProtocol:1 as const,...(planRequest?{planRequest}:{})}:{}),...(commandProtocol===2?{commandProtocol:2 as const}:{}),...(objectiveBinding?{objectiveBinding}:{})};
   return {...event,digest:historicalDigest(event)};
 }
 export function verifyExecutiveEvent(value:unknown,rootDigest:string):ExecutiveEvent {
   if(!record(value)||!record(value.before)||value.rootDigest!==rootDigest||value.before.rootDigest!==rootDigest||
     !Array.isArray(value.observations)||!isObjective(value.objective))throw Error("executive_event_invalid");
   const e=value as unknown as ExecutiveEvent;
-  const rebuilt=buildExecutiveEvent(e.before,e.previousDigest,e.trigger,e.objective,e.startedAt,e.completedAt,e.observations,e.commandBatch,e.memoryContext,e.workspaceProtocol,e.planRequest,e.planProtocol,e.commandProtocol);
+  const rebuilt=buildExecutiveEvent(e.before,e.previousDigest,e.trigger,e.objective,e.startedAt,e.completedAt,e.observations,e.commandBatch,e.memoryContext,e.workspaceProtocol,e.planRequest,e.planProtocol,e.commandProtocol,e.objectiveBinding);
   if(historicalDigest(value)!==historicalDigest(rebuilt))throw Error("executive_event_tampered");
   return rebuilt;
 }
