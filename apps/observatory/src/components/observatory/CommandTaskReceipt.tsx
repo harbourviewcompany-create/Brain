@@ -9,16 +9,24 @@ export function CommandTaskReceipt({commandId}:{commandId:string}){
  const [view,setView]=useState<{id:string;refresh:number;cursor:string|null;data:Receipt|null;error:boolean}|null>(null);
  useEffect(()=>{
   const controller=new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let failures=0;
   const load=async()=>{
+   if(controller.signal.aborted)return;
+   if(document.visibilityState==="hidden"){timer=setTimeout(load,15000);return;}
+   let repeat=false;
    try{
     const response=await fetch("/api/brain/executive?command_task="+encodeURIComponent(commandId)+(cursor?"&cursor="+encodeURIComponent(cursor):""),{cache:"no-store",signal:controller.signal});
     if(!response.ok)throw Error("task_unavailable");
     const data=await response.json() as Receipt;
     if(data.commandId!==commandId||!["active","resolved","blocked","unsupported","not_observed"].includes(data.status))throw Error("invalid_receipt");
+    failures=0;
+    repeat=!cursor&&(data.status==="active"||data.status==="not_observed");
     if(!controller.signal.aborted)setView({id:commandId,refresh,cursor,data,error:false});
-   }catch{if(!controller.signal.aborted)setView({id:commandId,refresh,cursor,data:null,error:true});}
+   }catch{failures++;repeat=!cursor;if(!controller.signal.aborted)setView({id:commandId,refresh,cursor,data:null,error:true});}
+   finally{if(repeat&&!controller.signal.aborted)timer=setTimeout(load,Math.min(60000,15000*2**Math.min(failures,2)));}
   };
-  void load();return()=>controller.abort();
+  void load();return()=>{controller.abort();if(timer!==undefined)clearTimeout(timer);};
  },[commandId,refresh,cursor]);
  const current=view?.id===commandId&&view.refresh===refresh&&view.cursor===cursor?view:null;
  const receipt=current?.data?.receipt;
@@ -27,7 +35,7 @@ export function CommandTaskReceipt({commandId}:{commandId:string}){
     <h3 className="font-semibold">Task result</h3>
     <button type="button" className="min-h-11 rounded border border-cockpit-border px-3 py-2" onClick={()=>{setPage(null);setRefresh(n=>n+1);}}>Refresh result</button>
    </header>
-   <p role="status">{!current?"Reading committed task…":current.error?"Task ledger unavailable; no result confirmed.":current.data?.status==="not_observed"?"No task observed in the verified history window. It may be queued or outside the window.":current.data?.status==="unsupported"?"Command retained; no supported plan was compiled.":current.data?.status==="active"?"Investigation in progress":current.data?.status==="blocked"?"Investigation blocked by missing evidence":"Investigation resolved"}</p>
+   <p role="status">{!current?"Reading committed task…":current.error?"Task ledger unavailable; no result confirmed.":current.data?.status==="not_observed"?"No task observed in the verified history window. It may be queued or outside the window.":current.data?.status==="unsupported"?"Command retained; no supported plan was compiled.":current.data?.status==="active"?"Investigation recorded as active (automatic read refresh)":current.data?.status==="blocked"?"Investigation blocked by missing evidence":"Investigation resolved"}</p>
    {current?.data&&<p className="text-xs">Verified history through sequence {current.data.pageSequence}{cursor?" · earlier page of observed head "+current.data.headSequence:""}{current.data.scanReachedGenesis?" · reached beginning of ledger":""}.</p>}
    {receipt&&<>
     <strong>{receipt.goal}</strong>
