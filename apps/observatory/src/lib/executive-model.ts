@@ -18,7 +18,7 @@ const record=(x:unknown):x is Record<string,unknown>=>x!==null&&typeof x==="obje
 const iso=(x:unknown):x is string=>typeof x==="string"&&Number.isFinite(Date.parse(x))&&new Date(x).toISOString()===x;
 export type Observation={source:Source;observedAt:string;raw:string|null;failure:"unavailable"|"invalid_payload"|null};
 export type Knowledge={objective:Objective;revision:number;verdict:"match"|"difference";statement:string;values:[string,string];evidenceIds:string[];observedAt:string;supersedes:string|null;digest:string};
-export type ExecutiveState={format:"brain-executive-state-v1";rootDigest:string;sequence:number;completed:number;lastScheduledDay:string|null;lastOperatorHour:string|null;attempts:Partial<Record<Objective,string>>;knowledge:Partial<Record<Objective,Knowledge>>;commandCursor?:number;workspace?:CognitiveWorkspace;investigationPlan?:PlanState};
+export type ExecutiveState={format:"brain-executive-state-v1";rootDigest:string;sequence:number;completed:number;lastScheduledDay:string|null;lastOperatorHour:string|null;attempts:Partial<Record<Objective,string>>;knowledge:Partial<Record<Objective,Knowledge>>;commandCursor?:number;workspace?:CognitiveWorkspace;investigationPlan?:PlanState;objectivePlans?:Record<string,PlanState>};
 export type ExecutiveEvent={format:"brain-executive-event-v1";rootDigest:string;previousDigest:string|null;trigger:Trigger;objective:Objective;startedAt:string;completedAt:string;observations:Observation[];hypotheses:[string,string];decision:"match"|"difference"|"abstain";revision:Knowledge|null;before:ExecutiveState;after:ExecutiveState;digest:string;commandBatch?:CommandReference[];memoryContext?:MemoryContext;learningResult?:LearningResult;workspaceProtocol?:1;reasoning?:ReasoningReceipt;evictedAttention?:WorkspaceSlot[];planRequest?:PlanRequest;planProtocol?:1;commandProtocol?:2;objectiveBinding?:string};
 /** Frozen protocol-1 capability semantics; new semantics require a new replay protocol. */
 export const CAPABILITY_PROTOCOL=1 as const;
@@ -162,9 +162,13 @@ export function buildExecutiveEvent(before:ExecutiveState,previousDigest:string|
   const context=memoryContext===undefined?undefined:validateMemoryContext(memoryContext,before,previousDigest);
   if((workspaceProtocol!==undefined&&workspaceProtocol!==1)||(before.workspace&&workspaceProtocol!==1)||(workspaceProtocol===1&&!context))throw Error("workspace_protocol_invalid");
   if((planProtocol!==undefined&&planProtocol!==1)||(before.investigationPlan&&planProtocol!==1)||(planRequest&&planProtocol!==1)||(planProtocol===1&&workspaceProtocol!==1))throw Error("plan_protocol_invalid");
-  if(planRequest&&before.investigationPlan?.status==="active")throw Error("plan_already_active");
-  if(objectiveBinding!==undefined&&(!/^[a-f0-9]{64}$/.test(objectiveBinding)||!planRequest||commandBatch||planProtocol!==1))throw Error("objective_binding_invalid");
-  const activePlan=planRequest?{...validateCapabilityPlan(CAPABILITY_PROTOCOL,planRequest).plan,...(objectiveBinding?{commandId:objectiveBinding}:{})}:commandRequest&&selected?{...validateCapabilityPlan(CAPABILITY_PROTOCOL,commandRequest).plan,commandId:selected.id}:before.investigationPlan;
+  if(planRequest&&objectiveBinding===undefined&&before.investigationPlan?.status==="active")throw Error("plan_already_active");
+  if(objectiveBinding!==undefined&&(!/^[a-f0-9]{64}$/.test(objectiveBinding)||commandBatch||planProtocol!==1))throw Error("objective_binding_invalid");
+  if(before.objectivePlans&&objectiveBinding===undefined)throw Error("objective_protocol_downgrade");
+  const existingBound=objectiveBinding?before.objectivePlans?.[objectiveBinding]:undefined;
+  if(objectiveBinding&&((!!existingBound===!!planRequest)||(!existingBound&&Object.keys(before.objectivePlans??{}).length>=64)))throw Error("objective_plan_admission_invalid");
+  if(objectiveBinding&&existingBound?.status!=="active"&&existingBound)throw Error("objective_plan_terminal");
+  const activePlan=objectiveBinding?(existingBound??{...validateCapabilityPlan(CAPABILITY_PROTOCOL,planRequest!).plan,commandId:objectiveBinding}):planRequest?validateCapabilityPlan(CAPABILITY_PROTOCOL,planRequest).plan:commandRequest&&selected?{...validateCapabilityPlan(CAPABILITY_PROTOCOL,commandRequest).plan,commandId:selected.id}:before.investigationPlan;
   const task=nextCheck(activePlan);
   if(!CORE_OBJECTIVES.some(o=>o===objective)&&context?.format!=="brain-memory-context-v2")throw Error("extended_context_required");
   if(task&&objective!==task.objective)throw Error("plan_task_mismatch");
@@ -198,6 +202,7 @@ export function buildExecutiveEvent(before:ExecutiveState,previousDigest:string|
     lastOperatorHour:trigger==="operator"?startedAt.slice(0,13):before.lastOperatorHour,
     attempts:{...before.attempts,[objective]:completedAt},
     knowledge:{...before.knowledge,...(revision?{[objective]:revision}:{})},...(commandPlan?{commandCursor:commandPlan.cursor}:{}),...(workspace?{workspace:workspace.state}:{}),...(activePlan?{investigationPlan:task&&learningResult?advancePlan(activePlan,objective,before.sequence+1,decision,learningResult):activePlan}:{})};
+  if(objectiveBinding&&after.investigationPlan)after.objectivePlans={...before.objectivePlans,[objectiveBinding]:after.investigationPlan};
   if(!Number.isSafeInteger(after.sequence))throw Error("executive_sequence_overflow");
   const event:Omit<ExecutiveEvent,"digest">={format:"brain-executive-event-v1",rootDigest:before.rootDigest,previousDigest,trigger,objective,startedAt,completedAt,
     observations,hypotheses:questions[objective],decision,revision,before,after,...(commandBatch?{commandBatch}:{}),...(context?{memoryContext:context,learningResult}:{}),...(workspace?{workspaceProtocol:1 as const,reasoning,evictedAttention:workspace.evicted}:{}),...(planProtocol===1?{planProtocol:1 as const,...(planRequest?{planRequest}:{})}:{}),...(commandProtocol===2?{commandProtocol:2 as const}:{}),...(objectiveBinding?{objectiveBinding}:{})};
