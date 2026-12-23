@@ -45,7 +45,11 @@ export function CommandTaskReceipt({commandId}:{commandId:string}){
       <p>{check.result===null?"Evidence pending":check.result.value?"Match":"Difference"} · {check.attempts} attempts</p>
       {check.statement&&<p>{check.statement}</p>}
       {check.values&&<p className="break-all">Compared values: {check.values.join(" / ")}</p>}
+      {check.dependsOn.length>0&&<p>Prerequisites: {check.dependsOn.join(", ")}</p>}
+      {check.result&&<p>Committed result sequence: {check.result.sequence}</p>}
+      {check.learning&&<p>Recorded learning outcome: {check.learning.replaceAll("_"," ")}. This is a ledger outcome, not proof of improved future performance.</p>}
       {check.result&&!check.evidenceInWindow&&<p>Evidence identifiers retained; original observation outside this read window.</p>}
+      {check.result&&<details><summary>Result evidence identifiers</summary>{check.result.evidenceIds.map(id=><code key={id} className="block break-all">{id}</code>)}</details>}
       {check.evidence.length>0&&<details><summary>Evidence ({check.evidence.length})</summary>
        {check.evidence.map(e=><div key={e.digest} className="mt-2"><p>{e.source.replaceAll("_"," ")} · {e.observedAt}</p><code className="break-all">{e.digest}</code></div>)}
        {check.eventDigest&&<p className="break-all">Committed event: {check.eventDigest}</p>}
