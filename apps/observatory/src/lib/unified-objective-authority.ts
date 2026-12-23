@@ -24,7 +24,7 @@ export function unifiedObjectiveAuthority(storage:ExecutiveStorage,rootDigest:st
  async function read(){
   const saved=await storage.read(headPath);
   const head:Head=saved?saved.value as Head:{format:"brain-unified-head-v1",rootDigest,revision:0,eventDigest:null,objectives:[]};
-  if(!head||head.format!=="brain-unified-head-v1"||head.rootDigest!==rootDigest||!Number.isSafeInteger(head.revision)||head.revision<0||!Array.isArray(head.objectives)||head.objectives.length>MAX_OBJECTIVES||new Set(head.objectives.map(o=>o.id)).size!==head.objectives.length)throw Error("unified_head_invalid");
+  if(!head||head.format!=="brain-unified-head-v1"||head.rootDigest!==rootDigest||!Number.isSafeInteger(head.revision)||head.revision<0||!Array.isArray(head.objectives)||head.objectives.length>MAX_OBJECTIVES||new Set(head.objectives.map(o=>o?.id)).size!==head.objectives.length)throw Error("unified_head_invalid");
   for(const o of head.objectives){
    if(!o||o.rootDigest!==rootDigest||typeof o.id!=="string"||!hex.test(o.id)||o.format!=="brain-objective-v1"||
     !Number.isSafeInteger(o.revision)||o.revision<0||!Number.isSafeInteger(o.updatedAt)||o.updatedAt<0||
@@ -38,6 +38,7 @@ export function unifiedObjectiveAuthority(storage:ExecutiveStorage,rootDigest:st
    }else if(o.completion!==null)throw Error("unified_completion_invalid");
    validateCapabilityPlan(1,o.request);
   }
+  if(head.eventDigest!==null&&(typeof head.eventDigest!=="string"||!hex.test(head.eventDigest)))throw Error("unified_head_digest_invalid");
   const latest=head.eventDigest?await event(head.eventDigest):null;
   if(latest)verifyExecutiveLink(latest,latest.previousDigest?await event(latest.previousDigest):null);
   return {head,latest,etag:saved?.etag??null};
