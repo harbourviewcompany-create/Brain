@@ -710,6 +710,35 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
   const compiled=compileObjective("Verify default branch is main and node lts alignment");
   const {validateCapabilityPlan}=await import(plannerUrl);
   const validated=validateCapabilityPlan(1,compiled);
+  const {objectiveAuthority}=await import(await compile("src/lib/objective-authority.ts"));
+  const objectiveRecords=new Map();
+  let objectiveEtag=0;
+  const objectiveStorage={
+    async read(path){const row=objectiveRecords.get(path);return row?structuredClone(row):null;},
+    async create(path,value){if(objectiveRecords.has(path))throw Error("exists");objectiveRecords.set(path,{value:structuredClone(value),etag:String(++objectiveEtag)});},
+    async publish(path,value,etag){if(objectiveRecords.get(path)?.etag!==etag)throw Error("cas");objectiveRecords.set(path,{value:structuredClone(value),etag:String(++objectiveEtag)});}
+  };
+  const oa=objectiveAuthority(objectiveStorage,"a".repeat(64),"isolated");
+  const admitted=await oa.admit(compiled,"b".repeat(64),1000);
+  assert((await oa.admit(compiled,"b".repeat(64),1001)).id===admitted.id,"admission idempotent");
+  const race=await Promise.allSettled([oa.apply(admitted.id,0,{kind:"claim",worker:"a",durationMs:1000},1001),oa.apply(admitted.id,0,{kind:"claim",worker:"b",durationMs:1000},1001)]);
+  assert(race.filter(r=>r.status==="fulfilled").length===1,"only one concurrent lease wins");
+  const restarted=objectiveAuthority(objectiveStorage,"a".repeat(64),"isolated");
+  const running=(await restarted.read(admitted.id)).record;
+  const recovered=await restarted.apply(admitted.id,running.revision,{kind:"claim",worker:"recovery",durationMs:1000},2001);
+  let fenced=false;try{await restarted.apply(admitted.id,recovered.revision,{kind:"complete",worker:running.lease.worker,fence:running.lease.fence,receiptDigest:"c".repeat(64)},2002);}catch{fenced=true;}
+  assert(fenced,"expired worker cannot complete reclaimed objective");
+  const paused=await restarted.apply(admitted.id,recovered.revision,{kind:"pause"},2002);
+  const resumed=await restarted.apply(admitted.id,paused.revision,{kind:"resume"},2003);
+  const leased=await restarted.apply(admitted.id,resumed.revision,{kind:"claim",worker:"new",durationMs:1000},2004);
+  const completed=await restarted.apply(admitted.id,leased.revision,{kind:"complete",worker:"new",fence:leased.lease.fence,receiptDigest:"d".repeat(64)},2005);
+  assert((await restarted.apply(admitted.id,leased.revision,{kind:"complete",worker:"new",fence:leased.lease.fence,receiptDigest:"d".repeat(64)},2006)).revision===completed.revision,"completion retry is idempotent");
+  const other=await restarted.admit(compiled,"e".repeat(64),3000);
+  const otherLease=await restarted.apply(other.id,0,{kind:"claim",worker:"old",durationMs:1000},3001);
+  const cancelled=await restarted.apply(other.id,otherLease.revision,{kind:"cancel"},3002);
+  let cancelledFence=false;try{await restarted.apply(other.id,cancelled.revision,{kind:"complete",worker:"old",fence:otherLease.lease.fence,receiptDigest:"f".repeat(64)},3003);}catch{cancelledFence=true;}
+  assert(cancelledFence,"cancellation fences stale completion");
+
   const {objectiveExecutionStatus}=await import(plannerUrl);
   const scheduled=objectiveExecutionStatus(validated.plan,0);
   assert(scheduled.objectiveId===validated.plan.id&&scheduled.next.checkId===compiled.checks[0].id&&scheduled.next.attempt===1,"scheduler derives first eligible check from validated plan");
