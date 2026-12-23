@@ -8,7 +8,7 @@ import type {ExecutiveStorage} from "./executive-ledger";
 type Status="queued"|"running"|"paused"|"cancelled"|"completed";
 type Lease={worker:string;fence:number;expiresAt:number};
 export type ObjectiveRecord={format:"brain-objective-v1";id:string;rootDigest:string;request:PlanRequest;revision:number;status:Status;lease:Lease|null;updatedAt:number;completion:string|null};
-type Action={kind:"claim";worker:string;durationMs:number}|{kind:"pause"|"cancel"|"resume"}|{kind:"complete";worker:string;fence:number;receiptDigest:string};
+export type Action={kind:"claim";worker:string;durationMs:number}|{kind:"renew";worker:string;fence:number;durationMs:number}|{kind:"pause"|"cancel"|"resume"}|{kind:"complete";worker:string;fence:number;receiptDigest:string};
 const hex=/^[a-f0-9]{64}$/;
 const workerId=/^[a-zA-Z0-9_-]{1,80}$/;
 function time(n:number){if(!Number.isSafeInteger(n)||n<0)throw Error("objective_clock_invalid");}
@@ -23,6 +23,10 @@ export function transitionObjective(record:ObjectiveRecord,expectedRevision:numb
  case "claim":
   if(record.status!=="queued"&&!(record.status==="running"&&record.lease&&record.lease.expiresAt<=now))throw Error("objective_not_claimable");
   if(!workerId.test(action.worker)||!Number.isSafeInteger(action.durationMs)||action.durationMs<1000||action.durationMs>300000||!Number.isSafeInteger(now+action.durationMs))throw Error("objective_lease_invalid");
+  return {...next,status:"running",lease:{worker:action.worker,fence:next.revision,expiresAt:now+action.durationMs}};
+ case "renew":
+  if(record.status!=="running"||!record.lease||record.lease.worker!==action.worker||record.lease.fence!==action.fence||record.lease.expiresAt<=now)throw Error("objective_renewal_fenced");
+  if(!Number.isSafeInteger(action.durationMs)||action.durationMs<1000||action.durationMs>300000||!Number.isSafeInteger(now+action.durationMs)||now+action.durationMs<=record.lease.expiresAt)throw Error("objective_lease_invalid");
   return {...next,status:"running",lease:{worker:action.worker,fence:next.revision,expiresAt:now+action.durationMs}};
  case "pause":
   if(record.status!=="running"&&record.status!=="queued")throw Error("objective_not_pausable");
