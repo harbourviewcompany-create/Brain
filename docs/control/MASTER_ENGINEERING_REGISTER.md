@@ -600,3 +600,24 @@ SOURCE: Owner request to make Brain accept meaningful tasks, investigate, return
 - Defect: the 16-event receipt suffix can omit older committed task observations despite durable event retention. Prior PR #264 exact head 1a126003d8ed86348d1c8e7144fd5433988728bd passed all eight workflows.
 - Correction: read-only, 16-event pages pinned to the originally observed head and memory root, with expiring task-bound HMAC continuation derived from the existing private Blob storage credential. Every page verifies event digest, predecessor links and sequence; no raw untrusted event pointer accepted at the API. Earlier pages explicitly report their historical sequence, never current task state or independent rollback protection. Missing or rotated credential requires refresh; no new infrastructure, event protocol, or runtime writes.
 - Acceptance: valid older evidence retrievable; modified, expired, cross-task and wrong-key cursors rejected; root/sequence mismatch fails closed; historical memory immutable. Exact-head CI and production release remain separately gated.
+
+
+## BRAIN 30.0 — unified cognitive architecture execution register
+GO isolated engineering; HOLD production deployment, protocol activation, anchored execution and live memory writes. Preserve historical root, existing event semantics, zero-cost constraints and all release gates.
+
+| ID | Priority / dependencies | Required correction and acceptance evidence | Status |
+|---|---|---|---|
+| BR30-01 | P0 | Repair executive test module resolution; all exact-head workflows pass without removed assertions. Three prior workflows failed with ERR_UNSUPPORTED_RESOLVE_REQUEST for ./executive-model. Filesystem ESM graph correction: 430ee168374791a1c14cbe53eb8ea3d5e909b3bc. | Implemented; CI pending |
+| BR30-02 | P0 / 01 | Reconcile #263 and #204 against authoritative main; preserve unique changes, certify combined candidate. | Open |
+| BR30-03 | P1 / 01 | Durable objective lifecycle, concurrency, cancellation and recovery; crash/restart and CAS tests. | Open |
+| BR30-04 | P1 / 03 | Versioned capability and evidence contracts; legacy replay equivalence and unknown-version rejection. | Open |
+| BR30-05 | P1 / 04 | Validated semantic decomposition; unfamiliar tasks and unsupported capability rejection. | Open |
+| BR30-06 | P1 / 04,05 | Adaptive evidence acquisition, competing hypotheses, bounded replanning; independently verified outcomes. | Open |
+| BR30-07 | P1 / 03,04 | Persistent workspace and unified memory; transactional recovery and provenance checks. | Open |
+| BR30-08 | P1 / 06,07 | Verified knowledge and skill consolidation; duplicate, contradiction and rollback tests. | Open |
+| BR30-09 | P1 / 08 | Held-out learning and transfer benchmarks; accuracy, calibration and resource measurements. | Open |
+| BR30-10 | P0 parallel | Independent memory anchor, historical recovery and restore equivalence; real provider evidence required. | Blocked pending independent authority certification |
+| BR30-11 | P2 / 03,06,07 | Observatory projection of committed execution, evidence and learning; no fabricated liveness. | Open |
+| BR30-12 | P0 continuous | Exact-head evidence and dependency register; physical iPhone, provider and production gates remain separate. | Active |
+
+No arbitrary research or learning capability is claimed from the existing four-domain deterministic planner. No production writes or release authorization inferred.
