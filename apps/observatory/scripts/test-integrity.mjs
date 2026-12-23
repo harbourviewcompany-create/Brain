@@ -708,6 +708,16 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
   rejected=false;try{(await import(plannerUrl)).createPlan({...request,checks:[{...request.checks[0],dependsOn:["b"]},request.checks[1]]});}catch{rejected=true;}assert(rejected,"forward dependency rejected");
   const {compileObjective}=await import(plannerUrl);
   const compiled=compileObjective("Verify default branch is main and node lts alignment");
+  const {validateCapabilityPlan}=await import(plannerUrl);
+  const validated=validateCapabilityPlan(1,compiled);
+  assert(validated.protocol===1&&validated.capabilities.length===compiled.checks.length,"structured proposal resolves every capability");
+  assert(validated.capabilities.every((entry,i)=>entry.checkId===compiled.checks[i].id&&entry.contract.objective===compiled.checks[i].objective),"capability bindings preserve check identity");
+  assert(validated.plan.id=== (await import(plannerUrl)).createPlan(compiled).id,"versioned validation preserves legacy plan identity");
+  for(const [version,proposal] of [[2,compiled],[1,{...compiled,checks:[{...compiled.checks[0],objective:"unknown"}]}],[1,{...compiled,query:{atom:"unbound"}}]]){
+    let denied=false;try{validateCapabilityPlan(version,proposal);}catch{denied=true;}
+    assert(denied,"structured admission rejects unknown versions, capabilities and unbound queries");
+  }
+
   assert(compiled.checks.length===2&&compiled.checks[1].objective==="node_lts_alignment","automatic multi-domain decomposition");
   rejected=false;try{compileObjective("Verify default branch is main and predict the economy");}catch{rejected=true;}assert(rejected,"unsupported clause never silently ignored");
   const broad=executiveLedger(storage,digest,"fixture/broad-plan");
