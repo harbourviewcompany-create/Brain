@@ -77,6 +77,7 @@ function payloadSummary(payload: Record<string, unknown>): string {
 export function LivingCognitiveMachine({ snapshot, history, scene, loading, pollError, onOpenGraph }: Props) {
   const model = useMemo(() => buildLivingBrainModel(snapshot, scene), [snapshot, scene]);
   const historical = snapshot?.health?.status === "historical_read_only" || snapshot?.runner?.historical_read_only === true;
+  const observationDegraded = Boolean(pollError) || Boolean(snapshot && Object.values(snapshot.sourceObservations).some(observation => observation.retained || observation.issues.length > 0));
   const [command, setCommand] = useState("");
   const [mode, setMode] = useState<BrainCommandMode>("solve");
   const [submitting, setSubmitting] = useState(false);
@@ -160,15 +161,16 @@ export function LivingCognitiveMachine({ snapshot, history, scene, loading, poll
           <span className={styles.brainMark} aria-hidden="true"><i /><i /><i /><i /><i /></span>
           <div><strong>BRAIN</strong><small>LIVING COGNITIVE MACHINE</small></div>
         </div>
-        <div className={styles.liveMetrics} aria-label={historical ? "Historical checkpoint read status" : "Live Brain status"}>
-          <span><small>{historical ? "CHECKPOINT READ" : "STATE"}</small><b>{loading ? "SYNC" : !snapshot && pollError ? "UNAVAILABLE" : model.state.toUpperCase()}</b></span>
+        <div className={styles.liveMetrics} aria-label={historical ? "Historical checkpoint read status" : "Observed Brain status"}>
+          <span><small>{historical ? "CHECKPOINT READ" : "STATE"}</small><b>{!snapshot ? (loading ? "SYNC" : "UNAVAILABLE") : observationDegraded ? "DEGRADED" : loading ? "SYNC" : model.state.toUpperCase()}</b></span>
           <span><small>{historical ? "CHECKPOINT CYCLES" : "CYCLES"}</small><b>{typeof snapshot?.runner?.ticks === "number" && Number.isFinite(snapshot.runner.ticks) ? snapshot.runner.ticks : typeof snapshot?.health?.heartbeat?.ticks === "number" && Number.isFinite(snapshot.health.heartbeat.ticks) ? snapshot.health.heartbeat.ticks : "—"}</b></span>
         </div>
         <button className={styles.graphButton} type="button" onClick={onOpenGraph}>Graph</button>
       </header>
 
       {historical && <p className={styles.checkpointNotice} role="note">Recovered memory is read-only. Current investigations and commands are tracked separately below; the checkpoint does not represent live cognition.</p>}
-      {pollError && <p role="alert">Observation unavailable: {short(pollError, 240)}</p>}
+      {pollError && <p role="alert">Observation unavailable: {short(pollError, 240)}{snapshot ? " Previously received data remains visible." : ""}</p>}
+      {snapshot && <p className={styles.checkpointNotice} role="note">{observationDegraded ? "Observation degraded: some displayed data may be retained or incomplete. " : ""}Observation received {displayDate(snapshot.capturedAt)}. A successful read does not independently prove current cognitive execution.</p>}
 
       <section className={styles.commandIntake} aria-labelledby="command-intake-title">
         <div className={styles.conduitLabel} id="command-intake-title">COMMAND INTAKE</div>
@@ -301,7 +303,7 @@ export function LivingCognitiveMachine({ snapshot, history, scene, loading, poll
 
         <section className={styles.systemConditions} aria-label="Cognitive conditions">
           <h2>COGNITIVE CONDITIONS</h2>
-          {!snapshot ? <div data-severity="warning"><b>NOT OBSERVED</b><span>No runtime observation is available.</span></div> : model.warnings.length ? model.warnings.map((warning) => (
+          {!snapshot ? <div data-severity="warning"><b>NOT OBSERVED</b><span>No runtime observation is available.</span></div> : observationDegraded && !model.warnings.length ? <div data-severity="warning"><b>DEGRADED OBSERVATION</b><span>Read errors or retained source data prevent a nominal assessment.</span></div> : model.warnings.length ? model.warnings.map((warning) => (
             <div key={`${warning.label}:${warning.detail}`} data-severity={warning.severity}><b>{warning.label}</b><span>{warning.detail}</span></div>
           )) : <div data-severity="ok"><b>NOMINAL</b><span>No degraded condition is reported by current read surfaces.</span></div>}
         </section>
