@@ -716,7 +716,7 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
   const objectiveStorage={
     async read(path){const row=objectiveRecords.get(path);return row?structuredClone(row):null;},
     async create(path,value){if(objectiveRecords.has(path))throw Error("exists");objectiveRecords.set(path,{value:structuredClone(value),etag:String(++objectiveEtag)});},
-    async publish(path,value,etag){if(objectiveRecords.get(path)?.etag!==etag)throw Error("cas");objectiveRecords.set(path,{value:structuredClone(value),etag:String(++objectiveEtag)});}
+    async publish(path,value,etag){if((objectiveRecords.get(path)?.etag??null)!==etag)throw Error("cas");objectiveRecords.set(path,{value:structuredClone(value),etag:String(++objectiveEtag)});}
   };
   const oa=objectiveAuthority(objectiveStorage,"a".repeat(64),"isolated");
   const admitted=await oa.admit(compiled,"b".repeat(64),1000);
