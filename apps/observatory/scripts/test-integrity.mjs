@@ -420,18 +420,36 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
 }
 
 {
-  const compile = async (file,replacements={})=>{
-    let code=ts.transpileModule(fs.readFileSync(path.join(root,file),"utf8"),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
-    for(const [specifier,url] of Object.entries(replacements))code=code.replace('from "'+specifier+'"','from '+JSON.stringify(url));
-    return "data:text/javascript;base64,"+Buffer.from(code).toString("base64");
+  // Compile the actual executive dependency graph to isolated filesystem modules.
+  // ESM cycles (planner <-> model) cannot be represented by nested data URLs.
+  const {mkdtempSync,writeFileSync,rmSync}=fs;
+  const {tmpdir}=await import("node:os");
+  const {pathToFileURL}=await import("node:url");
+  const moduleDir=mkdtempSync(path.join(tmpdir(),"brain-executive-test-"));
+  process.once("exit",()=>rmSync(moduleDir,{recursive:true,force:true}));
+  const compiledFiles=new Set();
+  const compile=async (file)=>{
+    const absolute=path.resolve(root,file);
+    const target=path.join(moduleDir,path.basename(file,".ts")+".mjs");
+    if(compiledFiles.has(absolute))return pathToFileURL(target).href;
+    compiledFiles.add(absolute);
+    const code=ts.transpileModule(fs.readFileSync(absolute,"utf8"),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
+    const dependencies=[];
+    const rewritten=code.replace(/(from\s+|import\s+)(["'])(\.\/[^"']+)\2/g,(_match,prefix,quote,specifier)=>{
+      const dependency=path.resolve(path.dirname(absolute),specifier+".ts");
+      dependencies.push(dependency);
+      return prefix+quote+"./"+path.basename(dependency,".ts")+".mjs"+quote;
+    });
+    writeFileSync(target,rewritten);
+    for(const dependency of dependencies)await compile(dependency);
+    return pathToFileURL(target).href;
   };
   const hist=await compile("src/lib/historical-memory.ts");
   const commandUrl=await compile("src/lib/executive-command.ts");
   const command=await import(commandUrl);
   const reasoningUrl=await compile("src/lib/propositional-reasoning.ts");
-  const workspaceUrl=await compile("src/lib/cognitive-workspace.ts",{"./propositional-reasoning":reasoningUrl});
-  const plannerUrl=await compile("src/lib/investigation-planner.ts",{"./historical-memory":hist,"./propositional-reasoning":reasoningUrl});
-  const modelUrl=await compile("src/lib/executive-model.ts",{"./historical-memory":hist,"./executive-command":commandUrl,"./cognitive-workspace":workspaceUrl,"./investigation-planner":plannerUrl});
+  const plannerUrl=await compile("src/lib/investigation-planner.ts");
+  const modelUrl=await compile("src/lib/executive-model.ts");
   const m=await import(modelUrl);
   assert(m.executiveMode({})==="legacy","existing production executive remains selected until explicit cutover");
   assert(m.executiveMode({BRAIN_EXECUTIVE_MODE:"anchored"})==="anchored","explicit anchored runtime mode selected");
@@ -444,7 +462,7 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
     !m.executiveActivationReadiness({...configured,BRAIN_EXECUTIVE_MODE:"anchored",VERCEL_ENV:"preview"}).production_enabled,"preview configuration never enables production execution");
   const recoveryUrl=await compile("src/lib/cognitive-recovery.ts");
   const {executiveFailure,executiveStage}=await import(recoveryUrl);
-  const {executiveLedger}=await import(await compile("src/lib/executive-ledger.ts",{"./historical-memory":hist,"./executive-model":modelUrl,"./executive-command":commandUrl,"./cognitive-recovery":recoveryUrl,"./investigation-planner":plannerUrl}));
+  const {executiveLedger}=await import(await compile("src/lib/executive-ledger.ts"));
   const objects=new Map();let etag=0, loseAck=false;
   const storage={read:async p=>objects.has(p)?structuredClone(objects.get(p)):null,
     create:async(p,value)=>{if(objects.has(p))throw Error("exists");objects.set(p,{value:structuredClone(value),etag:String(++etag)});},
@@ -550,7 +568,7 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
   assert(rejected,"altered command references rejected");
   assert(objects.get("fixture/original").value===rootBytes,"command integration preserves immutable root");
 
-  const {buildUnifiedMemory,queryUnifiedMemory}=await import(await compile("src/lib/unified-memory.ts",{"./historical-memory":hist,"./executive-model":modelUrl}));
+  const {buildUnifiedMemory,queryUnifiedMemory}=await import(await compile("src/lib/unified-memory.ts"));
   const {historicalDigest}=await import(hist);
   const memoryRoot={version:"v",ticks:48,processed:48,identityDigest:"original",phase:"wake",focus:null,goals:[],goalLock:null,lastDelta:"original",lastCycle:null,selfPhase:"observing",sleepPressure:0,stress:0,wm:[],
     beliefs:[{id:"b1",statement:"historical claim",confidence:0.5,state:"established",evidence_ids:["e1","absent"],contradiction_ids:["c1"]},{id:"b2",statement:"another claim",confidence:0.3,state:"hypothesis",evidence_ids:[],contradiction_ids:[]}],
