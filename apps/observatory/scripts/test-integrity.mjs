@@ -742,6 +742,25 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
   const cancelled=await restarted.apply(other.id,otherLease.revision,{kind:"cancel"},3002);
   let cancelledFence=false;try{await restarted.apply(other.id,cancelled.revision,{kind:"complete",worker:"old",fence:otherLease.lease.fence,receiptDigest:"f".repeat(64)},3003);}catch{cancelledFence=true;}
   assert(cancelledFence,"cancellation fences stale completion");
+  const {unifiedObjectiveAuthority}=await import(await compile("src/lib/unified-objective-authority.ts"));
+  const ua=unifiedObjectiveAuthority(objectiveStorage,"a".repeat(64),"unified-isolated");
+  const u1=await ua.admit(compiled,"1".repeat(64),1000);
+  const u2=await ua.admit(compiled,"2".repeat(64),1001);
+  assert((await ua.discover(1001)).map(o=>o.id).join(",")===[u1.id,u2.id].join(","),"durable index orders eligible objectives");
+  const claims=await Promise.allSettled([ua.apply(u1.id,0,{kind:"claim",worker:"a",durationMs:1000},1002),ua.apply(u1.id,0,{kind:"claim",worker:"b",durationMs:1000},1002)]);
+  assert(claims.filter(r=>r.status==="fulfilled").length===1,"unified head CAS rejects competing claims");
+  const ur=unifiedObjectiveAuthority(objectiveStorage,"a".repeat(64),"unified-isolated");
+  assert((await ur.discover(1003)).length===1,"restart preserves active lease and queued index");
+  assert((await ur.discover(2002)).length===2,"expired lease is discoverable after restart");
+  const lostAckStorage={...objectiveStorage,async publish(path,value,etag){await objectiveStorage.publish(path,value,etag);throw Error("lost_ack");}};
+  const lostAck=unifiedObjectiveAuthority(lostAckStorage,"a".repeat(64),"unified-isolated");
+  const u2claim=await lostAck.apply(u2.id,0,{kind:"claim",worker:"recover",durationMs:1000},2003);
+  assert(u2claim.status==="running","lost acknowledgement reconciles committed head");
+  const failStorage={...objectiveStorage,async publish(){throw Error("before_commit");}};
+  const failed=unifiedObjectiveAuthority(failStorage,"a".repeat(64),"unified-isolated");
+  let rejectedPublish=false;try{await failed.apply(u2.id,u2claim.revision,{kind:"cancel"},2004);}catch{rejectedPublish=true;}
+  assert(rejectedPublish&&(await ur.read()).head.objectives.find(o=>o.id===u2.id).status==="running","failed publication does not mutate authoritative state");
+
 
   const {objectiveExecutionStatus}=await import(plannerUrl);
   const scheduled=objectiveExecutionStatus(validated.plan,0);
