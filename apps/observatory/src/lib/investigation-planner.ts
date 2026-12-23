@@ -91,3 +91,18 @@ export function commandTaskReceipt(events:readonly ExecutiveEvent[],commandId:st
  });
  return {status:plan.status,commandId,historyComplete,receipt:{planId:plan.id,goal:plan.request.goal,sequence:latest!.after.sequence,checks,workspace:investigationWorkspace(plan),conclusion:plan.conclusion}} as const;
 }
+
+/** Pure scheduler projection over committed plans; no new ledger format or writes.
+ * A caller must still acquire the existing executive CAS before execution.
+ */
+export function objectiveExecutionStatus(plan:PlanState,committedSequence:number){
+ if(!Number.isSafeInteger(committedSequence)||committedSequence<0)throw Error("objective_sequence_invalid");
+ const workspace=investigationWorkspace(plan);
+ for(const result of Object.values(plan.results)){
+  if(!Number.isSafeInteger(result.sequence)||result.sequence<1||result.sequence>committedSequence)throw Error("objective_result_uncommitted");
+ }
+ const next=nextCheck(plan);
+ return {objectiveId:plan.commandId??plan.id,planId:plan.id,revision:committedSequence,
+  status:plan.status,completed:workspace.completed,total:workspace.total,
+  next:next?{checkId:next.id,capability:resolveCapability(CAPABILITY_PROTOCOL,next.objective),attempt:(plan.attempts[next.id]??0)+1}:null};
+}
