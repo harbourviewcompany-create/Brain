@@ -698,6 +698,8 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
   assert(accepted.latest.commandProtocol===2&&accepted.latest.objective==="repository_default_branch","new command protocol selects first planned evidence acquisition");
   const during=commandTaskReceipt((await taskLedger.history(16)).events,taskQueue[1].id,true);
   assert(during.status==="active"&&during.receipt.checks[0].evidence.length===2&&during.receipt.checks[1].result===null,"receipt shows actual checked evidence, not claimed completion");
+  assert(during.receipt.workspace.completed===1&&during.receipt.workspace.total===2,"workspace progress derived from committed results");
+  assert(during.receipt.workspace.checks[0].state==="completed"&&during.receipt.workspace.checks[1].state==="ready","workspace distinguishes completed and executable checks");
   const unsupported=commandTaskReceipt((await taskLedger.history(16)).events,taskQueue[0].id,true);
   assert(unsupported.status==="unsupported"&&unsupported.receipt===null,"unsupported scanned command never attributed an unrelated investigation");
   now="2027-06-01T01:00:00.000Z";
@@ -708,6 +710,7 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
   const receipt=commandTaskReceipt(historyTask.events,taskQueue[1].id,historyTask.complete);
   assert(receipt.status==="resolved"&&receipt.receipt.checks.every(x=>x.evidenceInWindow&&x.result.evidenceIds.length===2&&x.evidence.length===2),"completed task receipt contains verified evidence links");
   assert(commandTaskReceipt(historyTask.events.slice(-1),taskQueue[1].id,false).receipt.checks[0].evidenceInWindow===false,"bounded suffix does not fabricate old evidence");
+  assert(receipt.receipt.workspace.completed===2&&receipt.receipt.workspace.checks.every(c=>c.state==="completed"),"restored workspace reflects committed completion");
   for(const check of receipt.receipt.checks){
     const committed=historyTask.events.find(event=>event.after.sequence===check.result.sequence);
     assert(!!committed&&check.eventDigest===committed.digest,"task result identifies its exact committed event");
