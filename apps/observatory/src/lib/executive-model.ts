@@ -29,7 +29,30 @@ export const CAPABILITIES: Readonly<Record<Objective,{readonly sources:readonly 
   node_lts_alignment:Object.freeze({sources:Object.freeze(["installed_node","node_release_schedule"] as const),memoryRelevance:/\b(node(?:\.js)?|lts|runtime)\b/i,hypotheses:Object.freeze(["The running Node.js major equals the newest active LTS major in the release schedule.","The running Node.js major differs from the newest active LTS major in the release schedule."] as const)})
 });
 export const SOURCES:Record<Objective,readonly [Source,Source]>={deployment_alignment:CAPABILITIES.deployment_alignment.sources,dependency_currency:CAPABILITIES.dependency_currency.sources,repository_default_branch:CAPABILITIES.repository_default_branch.sources,node_lts_alignment:CAPABILITIES.node_lts_alignment.sources};
-export function isObjective(x:unknown):x is Objective {return typeof x==="string"&&OBJECTIVES.includes(x as Objective);}
+/** Serializable discovery contract for the frozen empirical protocol.
+ * Discovery is not authorization to execute or evidence of provider liveness.
+ * New capability semantics require an explicit protocol and replay migration.
+ */
+export type CapabilityContractV1=Readonly<{
+  protocol:typeof CAPABILITY_PROTOCOL;
+  objective:Objective;
+  sources:readonly [Source,Source];
+  hypotheses:readonly [string,string];
+  minimumEvidence:2;
+  resultKind:"binary_comparison";
+}>;
+export function resolveCapability(protocol:unknown,objective:unknown):CapabilityContractV1 {
+  if(protocol!==CAPABILITY_PROTOCOL)throw Error("capability_protocol_unsupported");
+  if(typeof objective!=="string"||!Object.hasOwn(CAPABILITIES,objective))throw Error("capability_unknown");
+  const id=objective as Objective;
+  const definition=CAPABILITIES[id];
+  return Object.freeze({protocol:CAPABILITY_PROTOCOL,objective:id,sources:definition.sources,hypotheses:definition.hypotheses,minimumEvidence:2,resultKind:"binary_comparison"});
+}
+export function discoverCapabilities(protocol:unknown):readonly CapabilityContractV1[] {
+  if(protocol!==CAPABILITY_PROTOCOL)throw Error("capability_protocol_unsupported");
+  return Object.freeze(OBJECTIVES.map(objective=>resolveCapability(protocol,objective)));
+}
+export function isObjective(x:unknown):x is Objective {return typeof x==="string"&&Object.hasOwn(CAPABILITIES,x);}
 export function initialExecutive(rootDigest:string):ExecutiveState {
   if(!DIGEST.test(rootDigest))throw Error("executive_root_invalid");
   return {format:"brain-executive-state-v1",rootDigest,sequence:0,completed:0,lastScheduledDay:null,lastOperatorHour:null,attempts:{},knowledge:{}};
