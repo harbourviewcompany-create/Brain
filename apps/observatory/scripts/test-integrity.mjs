@@ -451,6 +451,20 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
   const plannerUrl=await compile("src/lib/investigation-planner.ts");
   const modelUrl=await compile("src/lib/executive-model.ts");
   const m=await import(modelUrl);
+  const capabilities=m.discoverCapabilities(1);
+  assert(capabilities.length===4&&Object.isFrozen(capabilities),"protocol one discovers exactly four immutable capability contracts");
+  for(const capability of capabilities){
+    assert(Object.isFrozen(capability)&&Object.isFrozen(capability.sources)&&Object.isFrozen(capability.hypotheses),"capability contract is deeply immutable");
+    assert(JSON.stringify(capability.sources)===JSON.stringify(m.SOURCES[capability.objective])&&capability.minimumEvidence===2,"discovery preserves actual execution evidence requirements");
+    assert(JSON.stringify(m.resolveCapability(1,capability.objective))===JSON.stringify(capability),"discovery and resolution agree");
+  }
+  for(const [protocol,objective] of [[2,"deployment_alignment"],[1,"unknown"],[1,"__proto__"],[1,"constructor"],["1","deployment_alignment"]]){
+    let denied=false;try{m.resolveCapability(protocol,objective);}catch{denied=true;}
+    assert(denied,"unknown capability or protocol rejected");
+  }
+  let unsupportedDiscovery=false;try{m.discoverCapabilities(2);}catch{unsupportedDiscovery=true;}
+  assert(unsupportedDiscovery,"unknown discovery protocol rejected");
+
   assert(m.executiveMode({})==="legacy","existing production executive remains selected until explicit cutover");
   assert(m.executiveMode({BRAIN_EXECUTIVE_MODE:"anchored"})==="anchored","explicit anchored runtime mode selected");
   let invalidMode=false;try{m.executiveMode({BRAIN_EXECUTIVE_MODE:"typo"});}catch{invalidMode=true;}
