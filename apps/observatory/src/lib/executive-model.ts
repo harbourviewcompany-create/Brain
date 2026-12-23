@@ -22,11 +22,11 @@ export type ExecutiveState={format:"brain-executive-state-v1";rootDigest:string;
 export type ExecutiveEvent={format:"brain-executive-event-v1";rootDigest:string;previousDigest:string|null;trigger:Trigger;objective:Objective;startedAt:string;completedAt:string;observations:Observation[];hypotheses:[string,string];decision:"match"|"difference"|"abstain";revision:Knowledge|null;before:ExecutiveState;after:ExecutiveState;digest:string;commandBatch?:CommandReference[];memoryContext?:MemoryContext;learningResult?:LearningResult;workspaceProtocol?:1;reasoning?:ReasoningReceipt;evictedAttention?:WorkspaceSlot[];planRequest?:PlanRequest;planProtocol?:1;commandProtocol?:2};
 /** Frozen protocol-1 capability semantics; new semantics require a new replay protocol. */
 export const CAPABILITY_PROTOCOL=1 as const;
-export const CAPABILITIES: Readonly<Record<Objective,{readonly sources:readonly [Source,Source];readonly hypotheses:readonly [string,string]}>>=Object.freeze({
-  deployment_alignment:Object.freeze({sources:Object.freeze(["deployment_metadata","github_main"] as const),hypotheses:Object.freeze(["This deployment reports the same commit as GitHub main.","This deployment reports a different commit from GitHub main."] as const)}),
-  dependency_currency:Object.freeze({sources:Object.freeze(["installed_next","npm_next_tags"] as const),hypotheses:Object.freeze(["Installed Next.js equals the registry latest tag.","Installed Next.js differs from the registry latest tag."] as const)}),
-  repository_default_branch:Object.freeze({sources:Object.freeze(["expected_default_branch","github_repository"] as const),hypotheses:Object.freeze(["The repository default branch equals the expected main branch.","The repository default branch differs from the expected main branch."] as const)}),
-  node_lts_alignment:Object.freeze({sources:Object.freeze(["installed_node","node_release_schedule"] as const),hypotheses:Object.freeze(["The running Node.js major equals the newest active LTS major in the release schedule.","The running Node.js major differs from the newest active LTS major in the release schedule."] as const)})
+export const CAPABILITIES: Readonly<Record<Objective,{readonly sources:readonly [Source,Source];readonly hypotheses:readonly [string,string];readonly memoryRelevance:RegExp}>>=Object.freeze({
+  deployment_alignment:Object.freeze({sources:Object.freeze(["deployment_metadata","github_main"] as const),memoryRelevance:/\b(deploy(?:ment|ed)?|commit|github|runtime|repository)\b/i,hypotheses:Object.freeze(["This deployment reports the same commit as GitHub main.","This deployment reports a different commit from GitHub main."] as const)}),
+  dependency_currency:Object.freeze({sources:Object.freeze(["installed_next","npm_next_tags"] as const),memoryRelevance:/\b(dependenc(?:y|ies)|next(?:\.js)?|version|package|registry)\b/i,hypotheses:Object.freeze(["Installed Next.js equals the registry latest tag.","Installed Next.js differs from the registry latest tag."] as const)}),
+  repository_default_branch:Object.freeze({sources:Object.freeze(["expected_default_branch","github_repository"] as const),memoryRelevance:/\b(repository|branch|github)\b/i,hypotheses:Object.freeze(["The repository default branch equals the expected main branch.","The repository default branch differs from the expected main branch."] as const)}),
+  node_lts_alignment:Object.freeze({sources:Object.freeze(["installed_node","node_release_schedule"] as const),memoryRelevance:/\b(node(?:\.js)?|lts|runtime)\b/i,hypotheses:Object.freeze(["The running Node.js major equals the newest active LTS major in the release schedule.","The running Node.js major differs from the newest active LTS major in the release schedule."] as const)})
 });
 export const SOURCES:Record<Objective,readonly [Source,Source]>={deployment_alignment:CAPABILITIES.deployment_alignment.sources,dependency_currency:CAPABILITIES.dependency_currency.sources,repository_default_branch:CAPABILITIES.repository_default_branch.sources,node_lts_alignment:CAPABILITIES.node_lts_alignment.sources};
 export function isObjective(x:unknown):x is Objective {return typeof x==="string"&&OBJECTIVES.includes(x as Objective);}
@@ -42,14 +42,13 @@ export type MemoryReference={kind:"belief"|"evidence"|"curiosity"|"contradiction
 export type ObjectiveMemory={priorDigest:string|null;priorInWindow:boolean;references:MemoryReference[];unresolvedReferences:number};
 export type MemoryContext={format:"brain-memory-context-v1"|"brain-memory-context-v2";rootDigest:string;canonicalRootDigest:string;headDigest:string|null;headSequence:number;graphDigest:string;historyComplete:boolean;objectives:Record<Objective,ObjectiveMemory>};
 export type LearningResult={kind:"new_knowledge"|"changed_knowledge"|"confirmed_unchanged"|"insufficient_evidence";priorDigest:string|null;freshEvidenceIds:string[]};
-const relevant:Record<Objective,RegExp>={deployment_alignment:/\b(deploy(?:ment|ed)?|commit|github|runtime|repository)\b/i,dependency_currency:/\b(dependenc(?:y|ies)|next(?:\.js)?|version|package|registry)\b/i,repository_default_branch:/\b(repository|branch|github)\b/i,node_lts_alignment:/\b(node(?:\.js)?|lts|runtime)\b/i};
 const memoryKinds=["belief","evidence","curiosity","contradiction"] as const;
 export function prepareMemoryContext(graph:UnifiedMemory,before:ExecutiveState,previousDigest:string|null,extended=false):MemoryContext{
   if(graph.rawRootDigest!==before.rootDigest||graph.headDigest!==previousDigest||graph.headSequence!==before.sequence)throw Error("memory_context_stale");
   const objectives={} as Record<Objective,ObjectiveMemory>;
   for(const o of extended?OBJECTIVES:CORE_OBJECTIVES){
     const prior=before.knowledge[o]?.digest??null;
-    const matches=graph.nodes.filter(n=>n.authority==="historical"&&memoryKinds.includes(n.kind as MemoryReference["kind"])&&relevant[o].test(n.label))
+    const matches=graph.nodes.filter(n=>n.authority==="historical"&&memoryKinds.includes(n.kind as MemoryReference["kind"])&&CAPABILITIES[o].memoryRelevance.test(n.label))
       .sort((a,b)=>a.sourceDigest.localeCompare(b.sourceDigest)||a.kind.localeCompare(b.kind));
     const unique=new Map<string,MemoryReference>();
     for(const n of matches){const k=n.kind+":"+n.sourceDigest;if(!unique.has(k))unique.set(k,{kind:n.kind as MemoryReference["kind"],digest:n.sourceDigest});}
