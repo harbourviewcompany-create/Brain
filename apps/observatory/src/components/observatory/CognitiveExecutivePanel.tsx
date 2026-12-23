@@ -13,16 +13,23 @@ function validView(value:unknown): value is View {
   if(!record(value))return false;
   if(value.mode==="anchored")return typeof value.status==="string"&&count(value.sequence)&&count(value.anchored_sequence)&&count(value.reviewed)&&typeof value.checkpoint_pending==="boolean"&&Array.isArray(value.tasks)&&value.tasks.every(t=>record(t)&&typeof t.id==="string"&&typeof t.kind==="string"&&typeof t.beliefId==="string"&&typeof t.status==="string"&&count(t.round))&&Array.isArray(value.assessments)&&value.assessments.every(a=>record(a)&&typeof a.beliefId==="string"&&typeof a.status==="string");
   if(value.mode!==undefined&&value.mode!=="legacy")return false;
+  if(value.status!==undefined&&typeof value.status!=="string")return false;
+  if(value.commandCount!==undefined&&!count(value.commandCount))return false;
+  if(value.checkpointTicks!==undefined&&!count(value.checkpointTicks))return false;
   const s=value.state;
   if(!record(s)||!count(s.completed)||!count(s.sequence)||!record(s.knowledge)||!Object.values(s.knowledge).every(k=>record(k)&&typeof k.objective==="string"&&count(k.revision)&&typeof k.statement==="string"&&typeof k.observedAt==="string"))return false;
+  if(s.commandCursor!==undefined&&!count(s.commandCursor))return false;
   if(s.workspace!=null){const w=s.workspace;if(!record(w)||!Array.isArray(w.slots)||!count(w.capacity)||!count(w.sequence)||typeof w.focus!=="string"||!record(w.tasks)||!Object.values(w.tasks).every(t=>record(t)&&typeof t.status==="string"))return false;}
   if(s.investigationPlan!=null){const p=s.investigationPlan;if(!record(p)||!record(p.request)||typeof p.request.goal!=="string"||!Array.isArray(p.request.checks)||!record(p.results)||typeof p.status!=="string")return false;}
   const l=value.latest;
   if(l===null)return true;
   if(!record(l)||typeof l.objective!=="string"||typeof l.decision!=="string"||typeof l.completedAt!=="string")return false;
+  if(l.commandBatch!=null&&!Array.isArray(l.commandBatch))return false;
+  if(l.evictedAttention!=null&&!Array.isArray(l.evictedAttention))return false;
+  if(l.revision!=null&&(!record(l.revision)||typeof l.revision.statement!=="string"))return false;
   if(l.learningResult!=null&&(!record(l.learningResult)||typeof l.learningResult.kind!=="string"))return false;
   if(l.reasoning!=null&&(!record(l.reasoning)||!record(l.reasoning.result)||typeof l.reasoning.result.verdict!=="string"||!Array.isArray(l.reasoning.facts)))return false;
-  if(l.memoryContext!=null){const m=l.memoryContext;if(!record(m)||!record(m.objectives))return false;const o=m.objectives[l.objective];if(!record(o)||!Array.isArray(o.references))return false;}
+  if(l.memoryContext!=null){const m=l.memoryContext;if(!record(m)||!record(m.objectives)||!count(m.headSequence)||typeof m.historyComplete!=="boolean")return false;const o=m.objectives[l.objective];if(!record(o)||!Array.isArray(o.references))return false;}
   return true;
 }
 export function CognitiveExecutivePanel() {
