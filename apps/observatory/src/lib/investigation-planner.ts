@@ -1,12 +1,12 @@
 import {historicalDigest} from "./historical-memory";
-import type {Objective,LearningResult,ExecutiveEvent} from "./executive-model";
+import {CAPABILITIES,type Objective,type LearningResult,type ExecutiveEvent} from "./executive-model";
 import {solvePropositions,type Formula} from "./propositional-reasoning";
 export type PlanRequest={goal:string;checks:{id:string;objective:Objective;dependsOn:string[]}[];query:Formula};
 export type PlanState={request:PlanRequest;id:string;commandId?:string;results:Record<string,{value:boolean;sequence:number;evidenceIds:string[]}>;status:"active"|"resolved"|"blocked";attempts:Record<string,number>;conclusion:ReturnType<typeof solvePropositions>|null};
 export function createPlan(input:PlanRequest):PlanState{
  if(!input||typeof input.goal!=="string"||!input.goal.trim()||input.goal.length>240||!Array.isArray(input.checks)||input.checks.length<1||input.checks.length>8)throw Error("plan_invalid");
  const seen=new Set<string>();
- const checks=input.checks.map(c=>{if(!c||typeof c.id!=="string"||!/^[a-z][a-z0-9_]{0,47}$/.test(c.id)||seen.has(c.id)||!["deployment_alignment","dependency_currency","repository_default_branch","node_lts_alignment"].includes(c.objective)||!Array.isArray(c.dependsOn)||new Set(c.dependsOn).size!==c.dependsOn.length||c.dependsOn.some(d=>!seen.has(d)))throw Error("plan_dependency_invalid");seen.add(c.id);return {id:c.id,objective:c.objective,dependsOn:c.dependsOn};});
+ const checks=input.checks.map(c=>{if(!c||typeof c.id!=="string"||!/^[a-z][a-z0-9_]{0,47}$/.test(c.id)||seen.has(c.id)||typeof c.objective!=="string"||!Object.hasOwn(CAPABILITIES,c.objective)||!Array.isArray(c.dependsOn)||new Set(c.dependsOn).size!==c.dependsOn.length||c.dependsOn.some(d=>!seen.has(d)))throw Error("plan_dependency_invalid");seen.add(c.id);return {id:c.id,objective:c.objective,dependsOn:c.dependsOn};});
  const proof=solvePropositions([],input.query);if(proof.atoms.some(a=>!seen.has(a)))throw Error("plan_query_unbound");
  const request={goal:input.goal,checks,query:input.query};return {request,id:historicalDigest(request),results:{},attempts:{},status:"active",conclusion:null};
 }
