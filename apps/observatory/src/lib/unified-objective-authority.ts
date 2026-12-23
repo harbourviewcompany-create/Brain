@@ -25,7 +25,19 @@ export function unifiedObjectiveAuthority(storage:ExecutiveStorage,rootDigest:st
   const saved=await storage.read(headPath);
   const head:Head=saved?saved.value as Head:{format:"brain-unified-head-v1",rootDigest,revision:0,eventDigest:null,objectives:[]};
   if(!head||head.format!=="brain-unified-head-v1"||head.rootDigest!==rootDigest||!Number.isSafeInteger(head.revision)||head.revision<0||!Array.isArray(head.objectives)||head.objectives.length>MAX_OBJECTIVES||new Set(head.objectives.map(o=>o.id)).size!==head.objectives.length)throw Error("unified_head_invalid");
-  for(const o of head.objectives){if(o.rootDigest!==rootDigest||!hex.test(o.id)||o.format!=="brain-objective-v1")throw Error("unified_objective_invalid");validateCapabilityPlan(1,o.request);}
+  for(const o of head.objectives){
+   if(!o||o.rootDigest!==rootDigest||typeof o.id!=="string"||!hex.test(o.id)||o.format!=="brain-objective-v1"||
+    !Number.isSafeInteger(o.revision)||o.revision<0||!Number.isSafeInteger(o.updatedAt)||o.updatedAt<0||
+    !["queued","running","paused","cancelled","completed"].includes(o.status))throw Error("unified_objective_invalid");
+   if(o.status==="running"){
+    const l=o.lease;
+    if(!l||typeof l.worker!=="string"||! /^[a-zA-Z0-9_-]{1,80}$/.test(l.worker)||l.fence!==o.revision||!Number.isSafeInteger(l.expiresAt)||l.expiresAt<=o.updatedAt)throw Error("unified_lease_invalid");
+   }else if(o.lease!==null)throw Error("unified_lease_invalid");
+   if(o.status==="completed"){
+    if(typeof o.completion!=="string"||!hex.test(o.completion))throw Error("unified_completion_invalid");
+   }else if(o.completion!==null)throw Error("unified_completion_invalid");
+   validateCapabilityPlan(1,o.request);
+  }
   const latest=head.eventDigest?await event(head.eventDigest):null;
   if(latest)verifyExecutiveLink(latest,latest.previousDigest?await event(latest.previousDigest):null);
   return {head,latest,etag:saved?.etag??null};
