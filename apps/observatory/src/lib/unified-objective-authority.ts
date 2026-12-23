@@ -4,8 +4,8 @@
  */
 import {historicalDigest} from "./historical-memory";
 import {transitionObjective,type ObjectiveRecord,type Action} from "./objective-authority";
-import {validateCapabilityPlan,type PlanRequest} from "./investigation-planner";
-import {initialExecutive,verifyExecutiveEvent,verifyExecutiveLink,type ExecutiveEvent} from "./executive-model";
+import {validateCapabilityPlan,nextCheck,type PlanRequest} from "./investigation-planner";
+import {initialExecutive,buildExecutiveEvent,verifyExecutiveEvent,verifyExecutiveLink,type ExecutiveEvent,type Objective,type Observation,type MemoryContext,type ExecutiveState} from "./executive-model";
 import type {ExecutiveStorage} from "./executive-ledger";
 type Head={format:"brain-unified-head-v1";rootDigest:string;revision:number;eventDigest:string|null;objectives:ObjectiveRecord[]};
 const hex=/^[a-f0-9]{64}$/;
@@ -82,5 +82,28 @@ export function unifiedObjectiveAuthority(storage:ExecutiveStorage,rootDigest:st
   await publish(current,{...current.head,revision:current.head.revision+1,eventDigest:persisted.digest,objectives:current.head.objectives.map(o=>o.id===id?next:o)});
   return next;
  }
- return {read,admit,apply,discover,commitProgress};
+ /** One bounded step, using the same verified predecessor for acquisition and
+  * event construction. A changed head or expired lease rejects publication.
+  * The current executive supports only one active investigation at a time.
+  */
+ async function runStep(id:string,revision:number,worker:string,fence:number,
+  acquire:(objective:Objective)=>Promise<Observation[]>,
+  prepare:(before:ExecutiveState,latest:ExecutiveEvent|null)=>Promise<MemoryContext>,
+  clock:()=>number){
+  const current=await read(),record=current.head.objectives.find(o=>o.id===id);
+  const started=clock();
+  if(!record||record.revision!==revision||record.status!=="running"||record.lease?.worker!==worker||record.lease.fence!==fence||record.lease.expiresAt<=started||started<record.updatedAt)throw Error("unified_step_fenced");
+  const before=current.latest?.after??initialExecutive(rootDigest);
+  const active=before.investigationPlan?.status==="active"?before.investigationPlan:null;
+  if(active&&active.commandId!==id)throw Error("unified_other_investigation_active");
+  const plan=active??validateCapabilityPlan(1,record.request).plan;
+  const task=nextCheck(plan);if(!task)throw Error("unified_no_eligible_check");
+  const context=await prepare(before,current.latest);
+  const observations=await acquire(task.objective);
+  const finished=clock();
+  if(!Number.isSafeInteger(finished)||finished<started||finished>=record.lease.expiresAt)throw Error("unified_step_expired");
+  const candidate=buildExecutiveEvent(before,current.latest?.digest??null,"operator",task.objective,new Date(started).toISOString(),new Date(finished).toISOString(),observations,undefined,context,1,active?undefined:record.request,1,current.latest?.commandProtocol,active?undefined:id);
+  return commitProgress(id,revision,worker,fence,candidate,clock());
+ }
+ return {read,admit,apply,discover,commitProgress,runStep};
 }
