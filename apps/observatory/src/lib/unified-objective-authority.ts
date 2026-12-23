@@ -61,7 +61,7 @@ export function unifiedObjectiveAuthority(storage:ExecutiveStorage,rootDigest:st
   const {head}=await read();
   return head.objectives.filter(o=>o.status==="queued"||(o.status==="running"&&o.lease&&o.lease.expiresAt<=now)).sort((a,b)=>a.updatedAt-b.updatedAt||a.id.localeCompare(b.id));
  }
- async function complete(id:string,revision:number,worker:string,fence:number,candidate:ExecutiveEvent,now:number){
+ async function commitProgress(id:string,revision:number,worker:string,fence:number,candidate:ExecutiveEvent,now:number){
   const current=await read(),record=current.head.objectives.find(o=>o.id===id);
   if(!record)throw Error("unified_objective_missing");
   const verified=verifyExecutiveEvent(candidate,rootDigest);
@@ -69,13 +69,18 @@ export function unifiedObjectiveAuthority(storage:ExecutiveStorage,rootDigest:st
   verifyExecutiveLink(verified,current.latest);
   if(historicalDigest(verified.before)!==historicalDigest(current.latest?.after??initialExecutive(rootDigest)))throw Error("unified_event_predecessor");
   const plan=verified.after.investigationPlan;
-  if(!plan||plan.commandId!==id||plan.status!=="resolved"||historicalDigest(plan.request)!==historicalDigest(record.request)||!plan.conclusion||!plan.request.checks.every(c=>plan.results[c.id]?.evidenceIds.length===2))throw Error("unified_completion_evidence");
-  const next=transitionObjective(record,revision,{kind:"complete",worker,fence,receiptDigest:verified.digest},now);
+  if(!plan||plan.commandId!==id||historicalDigest(plan.request)!==historicalDigest(record.request)||!verified.learningResult)throw Error("unified_progress_evidence");
+  if(record.revision!==revision||record.status!=="running"||!record.lease||record.lease.worker!==worker||record.lease.fence!==fence||record.lease.expiresAt<=now||!Number.isSafeInteger(now)||now<record.updatedAt)throw Error("unified_progress_fenced");
+  if(plan.status==="resolved"&&(!plan.conclusion||!plan.request.checks.every(c=>plan.results[c.id]?.evidenceIds.length===2)))throw Error("unified_completion_evidence");
+  const next=plan.status==="resolved"?transitionObjective(record,revision,{kind:"complete",worker,fence,receiptDigest:verified.digest},now):transitionObjective(record,revision,{kind:"pause"},now);
+  // Release the lease after each committed step. Active investigations can be
+  // resumed explicitly; blocked investigations remain paused for review.
+  if(plan.status==="active")next.status="queued";
   try{await storage.create(eventPath(verified.digest),verified);}catch{/* reconcile immutable bytes */}
   const persisted=await event(verified.digest);
   verifyExecutiveLink(persisted,current.latest);
   await publish(current,{...current.head,revision:current.head.revision+1,eventDigest:persisted.digest,objectives:current.head.objectives.map(o=>o.id===id?next:o)});
   return next;
  }
- return {read,admit,apply,discover,complete};
+ return {read,admit,apply,discover,commitProgress};
 }
