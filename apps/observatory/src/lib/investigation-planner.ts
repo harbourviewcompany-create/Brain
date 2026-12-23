@@ -39,7 +39,7 @@ export function compileObjective(goal:string):PlanRequest{
  const normalized=goal.trim().toLowerCase().replace(/[?.!]$/,"").replace(/^(?:verify|check|investigate|determine whether)\s+/,"").replace(/\s+/g," ");
  const parts=normalized.split(/\s+and\s+|\s*;\s*/);
  if(parts.length<1||parts.length>8)throw Error("objective_budget");
- const checks=parts.map((part,i)=>{const objective=(Object.keys(clauses) as Objective[]).find(o=>clauses[o].test(part));if(!objective)throw Error("unsupported_objective_clause");return {id:"check_"+(i+1),objective,dependsOn:[]};});
+ const checks=parts.map((part,i)=>{const objective=(Object.keys(clauses) as Objective[]).find(o=>Object.hasOwn(CAPABILITIES,o)&&clauses[o].test(part));if(!objective)throw Error("unsupported_objective_clause");return {id:"check_"+(i+1),objective,dependsOn:[]};});
  if(new Set(checks.map(c=>c.objective)).size!==checks.length)throw Error("duplicate_objective");
  const atoms=checks.map(c=>({atom:c.id}));
  return createPlan({goal,checks,query:atoms.length===1?atoms[0]:{and:atoms}}).request;
