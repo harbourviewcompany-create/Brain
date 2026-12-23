@@ -2,7 +2,7 @@
  * narrow; source-specific observations are not general intelligence. */
 import { historicalDigest } from "./historical-memory";
 import type { UnifiedMemory } from "./unified-memory";
-import {createPlan,nextCheck,advancePlan,compileCommandPlan,classifyCommandPlan,type PlanRequest,type PlanState} from "./investigation-planner";
+import {validateCapabilityPlan,nextCheck,advancePlan,compileCommandPlan,classifyCommandPlan,type PlanRequest,type PlanState} from "./investigation-planner";
 import { advanceWorkspace, compareObservedValues, type CognitiveWorkspace, type ReasoningReceipt, type WorkspaceSlot } from "./cognitive-workspace";
 import { planCommandBatch, type CommandReference } from "./executive-command";
 export const CORE_OBJECTIVES=["deployment_alignment","dependency_currency"] as const;
@@ -163,7 +163,7 @@ export function buildExecutiveEvent(before:ExecutiveState,previousDigest:string|
   if((workspaceProtocol!==undefined&&workspaceProtocol!==1)||(before.workspace&&workspaceProtocol!==1)||(workspaceProtocol===1&&!context))throw Error("workspace_protocol_invalid");
   if((planProtocol!==undefined&&planProtocol!==1)||(before.investigationPlan&&planProtocol!==1)||(planRequest&&planProtocol!==1)||(planProtocol===1&&workspaceProtocol!==1))throw Error("plan_protocol_invalid");
   if(planRequest&&before.investigationPlan?.status==="active")throw Error("plan_already_active");
-  const activePlan=planRequest?createPlan(planRequest):commandRequest&&selected?{...createPlan(commandRequest),commandId:selected.id}:before.investigationPlan;
+  const activePlan=planRequest?validateCapabilityPlan(CAPABILITY_PROTOCOL,planRequest).plan:commandRequest&&selected?{...validateCapabilityPlan(CAPABILITY_PROTOCOL,commandRequest).plan,commandId:selected.id}:before.investigationPlan;
   const task=nextCheck(activePlan);
   if(!CORE_OBJECTIVES.some(o=>o===objective)&&context?.format!=="brain-memory-context-v2")throw Error("extended_context_required");
   if(task&&objective!==task.objective)throw Error("plan_task_mismatch");
