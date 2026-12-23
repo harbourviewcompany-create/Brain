@@ -731,8 +731,12 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
   const paused=await restarted.apply(admitted.id,recovered.revision,{kind:"pause"},2002);
   const resumed=await restarted.apply(admitted.id,paused.revision,{kind:"resume"},2003);
   const leased=await restarted.apply(admitted.id,resumed.revision,{kind:"claim",worker:"new",durationMs:1000},2004);
-  const completed=await restarted.apply(admitted.id,leased.revision,{kind:"complete",worker:"new",fence:leased.lease.fence,receiptDigest:"d".repeat(64)},2005);
-  assert((await restarted.apply(admitted.id,leased.revision,{kind:"complete",worker:"new",fence:leased.lease.fence,receiptDigest:"d".repeat(64)},2006)).revision===completed.revision,"completion retry is idempotent");
+  const renewed=await restarted.apply(admitted.id,leased.revision,{kind:"renew",worker:"new",fence:leased.lease.fence,durationMs:2000},2005);
+  assert(renewed.lease.fence>leased.lease.fence&&renewed.lease.expiresAt>leased.lease.expiresAt,"heartbeat advances fence and expiration");
+  let oldFence=false;try{await restarted.apply(admitted.id,renewed.revision,{kind:"complete",worker:"new",fence:leased.lease.fence,receiptDigest:"d".repeat(64)},2006);}catch{oldFence=true;}
+  assert(oldFence,"pre-renewal fence cannot complete");
+  const completed=await restarted.apply(admitted.id,renewed.revision,{kind:"complete",worker:"new",fence:renewed.lease.fence,receiptDigest:"d".repeat(64)},2006);
+  assert((await restarted.apply(admitted.id,renewed.revision,{kind:"complete",worker:"new",fence:renewed.lease.fence,receiptDigest:"d".repeat(64)},2007)).revision===completed.revision,"completion retry is idempotent");
   const other=await restarted.admit(compiled,"e".repeat(64),3000);
   const otherLease=await restarted.apply(other.id,0,{kind:"claim",worker:"old",durationMs:1000},3001);
   const cancelled=await restarted.apply(other.id,otherLease.revision,{kind:"cancel"},3002);
