@@ -710,6 +710,14 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
   const compiled=compileObjective("Verify default branch is main and node lts alignment");
   const {validateCapabilityPlan}=await import(plannerUrl);
   const validated=validateCapabilityPlan(1,compiled);
+  const {objectiveExecutionStatus}=await import(plannerUrl);
+  const scheduled=objectiveExecutionStatus(validated.plan,0);
+  assert(scheduled.objectiveId===validated.plan.id&&scheduled.next.checkId===compiled.checks[0].id&&scheduled.next.attempt===1,"scheduler derives first eligible check from validated plan");
+  assert(objectiveExecutionStatus({...validated.plan,status:"blocked"},0).next===null,"blocked objectives cannot schedule work");
+  assert(objectiveExecutionStatus({...validated.plan,status:"resolved"},0).next===null,"resolved objectives cannot schedule work");
+  let uncommitted=false;try{objectiveExecutionStatus({...validated.plan,results:{[compiled.checks[0].id]:{value:true,sequence:2,evidenceIds:[]}}},1);}catch{uncommitted=true;}
+  assert(uncommitted,"scheduler rejects future uncommitted result sequences");
+
   assert(validated.protocol===1&&validated.capabilities.length===compiled.checks.length,"structured proposal resolves every capability");
   assert(validated.capabilities.every((entry,i)=>entry.checkId===compiled.checks[i].id&&entry.contract.objective===compiled.checks[i].objective),"capability bindings preserve check identity");
   assert(validated.plan.id=== (await import(plannerUrl)).createPlan(compiled).id,"versioned validation preserves legacy plan identity");
