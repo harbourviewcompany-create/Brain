@@ -82,7 +82,7 @@ for (const [name, engine, viewport] of [
     assert.equal((await page.goto(base, { waitUntil: "domcontentloaded" }))?.status(), 200);
     phase("root-dom-ready");
     await page.waitForFunction(() => {
-      const text = document.querySelector('[aria-label="Live Brain status"]')?.textContent ?? "";
+      const text = document.querySelector('[aria-label="Observed Brain status"]')?.textContent ?? "";
       return !text.includes("SYNC") && /CYCLES[1-9]/.test(text.replace(/\s/g, ""));
     }, undefined, { timeout: 30000 });
     phase("initial-state-rendered");
@@ -91,6 +91,27 @@ for (const [name, engine, viewport] of [
     await page.getByRole("dialog", { name: "Brain cognitive graph inspector" }).waitFor();
     await page.getByRole("button", { name: "Close cognitive graph inspector" }).click();
     entry.checks.push("real runtime renders and graph opens/closes");
+    if (name === "webkit") {
+      const layout = await page.evaluate(() => {
+        const controls = [...document.querySelectorAll('[aria-label="Command modes"] button')];
+        const cards = [...document.querySelectorAll('main button')];
+        const runtime = [...document.querySelectorAll('section span')].find(el => el.firstElementChild?.textContent === "Runtime")?.querySelector("b");
+        const rect = el => el.getBoundingClientRect();
+        return {
+          modeCount: controls.length,
+          modeVisible: controls.every(el => rect(el).left >= 0 && rect(el).right <= innerWidth && rect(el).height >= 44),
+          minimumFont: parseFloat(getComputedStyle(document.querySelector("#brain-command")).fontSize),
+          cardFits: cards.every(el => rect(el).left >= 0 && rect(el).right <= innerWidth),
+          runtimeFits: !!runtime && runtime.scrollWidth <= runtime.clientWidth + 2,
+          pageFits: document.documentElement.scrollWidth <= innerWidth + 2,
+        };
+      });
+      assert.equal(layout.modeCount, 6);
+      assert(layout.modeVisible && layout.cardFits && layout.runtimeFits && layout.pageFits, JSON.stringify(layout));
+      assert(layout.minimumFont >= 16, "mobile input below iOS zoom-safe font size");
+      entry.checks.push("all six command modes fit, mobile cards wrap and input is iOS zoom-safe");
+    }
+
     await page.screenshot({ path: `${evidenceDir}/${name}-baseline.png`, fullPage: true });
 
     const sourceRow = page.locator('[data-observation-source="contradictions"]');
@@ -112,15 +133,22 @@ for (const [name, engine, viewport] of [
     fault = "malformed";
     await page.waitForResponse(response => response.url().endsWith("/api/brain/contradictions"), { timeout: 30000 });
     await page.getByText("READ DEGRADATION", { exact: true }).waitFor();
+    await page.waitForFunction(() => {
+      const rows = [...document.querySelectorAll("[data-observation-source]")];
+      const affected = rows.filter(row => ["degraded", "stale", "unavailable"].includes(row.getAttribute("data-observation-status"))).length;
+      return rows.length > 0 && document.body.textContent.includes(`${affected} of ${rows.length} sources affected`);
+    });
     await page.locator('[data-observation-source="contradictions"][data-observation-status="stale"]').waitFor({ timeout: 30000 });
     assert.equal(await healthRow.getAttribute("data-observation-status"), "fresh");
-    entry.checks.push("malformed envelope reported");
+    await page.locator('[aria-label="Observed Brain status"]').getByText("DEGRADED", {exact:true}).waitFor({timeout:30000});
+    await page.getByText(/A successful read does not independently prove current cognitive execution/).waitFor();
+    entry.checks.push("malformed envelope reported; retained observation explicitly degraded");
 
     fault = "none";
     const before = reads;
     await page.waitForResponse(response => response.url().endsWith("/api/brain/contradictions"), { timeout: 30000 });
     await page.waitForFunction(() => {
-      const value = document.querySelector('[aria-label="Live Brain status"]')?.textContent ?? "";
+      const value = document.querySelector('[aria-label="Observed Brain status"]')?.textContent ?? "";
       return !value.includes("SYNC") && !value.includes("UNAVAILABLE");
     });
     assert(reads > before, "polling continued after malformed input");
@@ -156,7 +184,7 @@ for (const [name, engine, viewport] of [
       Object.defineProperty(window, "localStorage", { configurable: true, get() { throw new DOMException("CI storage denied", "SecurityError"); } });
     });
     await restricted.goto(base, {waitUntil:"domcontentloaded"});
-    await restricted.waitForFunction(() => /CYCLES[1-9]/.test((document.querySelector('[aria-label="Live Brain status"]')?.textContent ?? "").replace(/\s/g,"")), undefined, {timeout:30000});
+    await restricted.waitForFunction(() => /CYCLES[1-9]/.test((document.querySelector('[aria-label="Observed Brain status"]')?.textContent ?? "").replace(/\s/g,"")), undefined, {timeout:30000});
     await restricted.getByLabel("Motion").selectOption("off");
     assert.equal(await restricted.getByLabel("Motion").inputValue(), "off");
     assert.equal(await restricted.locator("[data-observatory-failure]").count(),0);
@@ -206,7 +234,7 @@ if (report.failures.some(failure => failure.startsWith("webkit:"))) {
       mark("document");
       if (mode.startsWith("root-") && mode !== "root-static") {
         await page.waitForFunction(() => {
-          const value = document.querySelector('[aria-label="Live Brain status"]')?.textContent ?? "";
+          const value = document.querySelector('[aria-label="Observed Brain status"]')?.textContent ?? "";
           return !value.includes("SYNC") && /CYCLES[1-9]/.test(value.replace(/\s/g,""));
         },undefined,{timeout:20000});
       }
@@ -280,7 +308,7 @@ if (report.failures.some(failure => failure.startsWith("webkit:"))) {
       mark("document");
       if(variant.live) {
         await page.waitForFunction(()=>{
-          const value=document.querySelector('[aria-label="Live Brain status"]')?.textContent??"";
+          const value=document.querySelector('[aria-label="Observed Brain status"]')?.textContent??"";
           return !value.includes("SYNC") && /CYCLES[1-9]/.test(value.replace(/\s/g,""));
         },undefined,{timeout:20000});
         mark("hydrated");

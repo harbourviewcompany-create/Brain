@@ -155,6 +155,10 @@ function inboxActive(snapshot: ObservatorySnapshot): number {
   return 0;
 }
 
+export function isHistoricalObservation(snapshot: ObservatorySnapshot | null): boolean {
+  return snapshot?.health?.status === "historical_read_only" || snapshot?.runner?.historical_read_only === true || asRecord(snapshot?.health)?.historical_read_only === true || asRecord(snapshot?.persistence)?.historical_read_only === true;
+}
+
 export function buildLivingBrainModel(snapshot: ObservatorySnapshot | null, scene: CognitiveScene): LivingBrainModel {
   if (!snapshot) {
     return {
@@ -288,13 +292,17 @@ export function buildLivingBrainModel(snapshot: ObservatorySnapshot | null, scen
   if (snapshot.outcomes.some((outcome) => typeof outcome.value_created !== "number" || !Number.isFinite(outcome.value_created) || typeof outcome.prediction_accuracy !== "number" || !Number.isFinite(outcome.prediction_accuracy))) {
     warnings.push({ label: "OUTCOME ATTRIBUTION INCOMPLETE", detail: "The runtime did not report value or accuracy for every observed outcome", severity: "warning" });
   }
-  if (snapshot.errors.length) warnings.push({ label: "READ DEGRADATION", detail: `${snapshot.errors.length} live surface${snapshot.errors.length === 1 ? "" : "s"} degraded`, severity: "danger" });
-  if ((workingMemoryPressure ?? 0) >= 0.75) warnings.push({ label: "MEMORY PRESSURE", detail: `${Math.round((workingMemoryPressure ?? 0) * 100)}% reported by self-state`, severity: "warning" });
+  const historical = isHistoricalObservation(snapshot);
+  const observations = snapshot.sourceObservations;
+  const affectedSources = Object.values(observations ?? {}).filter(source => ["degraded", "stale", "unavailable"].includes(source.status)).length;
+  if (!observations) warnings.push({ label: "SOURCE INTEGRITY UNKNOWN", detail: "Source observation metadata is unavailable; affected-source count cannot be verified.", severity: "warning" });
+  if (snapshot.errors.length || affectedSources) warnings.push({ label: "READ DEGRADATION", detail: `${observations ? `${affectedSources} of ${Object.keys(observations).length} sources affected` : "Affected-source count unknown"} · ${snapshot.errors.length} diagnostic issues. See source integrity for details.`, severity: "danger" });
+  if ((workingMemoryPressure ?? 0) >= 0.75) warnings.push({ label: "MEMORY PRESSURE", detail: `${Math.round((workingMemoryPressure ?? 0) * 100)}% reported by ${historical ? "checkpoint" : "current"} self-state`, severity: "warning" });
   const contradictionLoad = numberOrNull(snapshot.selfState?.contradiction_load);
   if ((contradictionLoad ?? 0) >= 0.5) warnings.push({ label: "CONFLICT", detail: `${Math.round((contradictionLoad ?? 0) * 100)}% contradiction load`, severity: "warning" });
   if (snapshot.quarantine.length) warnings.push({ label: "QUARANTINE", detail: `${snapshot.quarantine.length} isolated item${snapshot.quarantine.length === 1 ? "" : "s"}`, severity: "danger" });
 
-  const historical = snapshot.runner?.historical_read_only === true || asRecord(snapshot.health)?.historical_read_only === true || asRecord(snapshot.persistence)?.historical_read_only === true;
+
   if (historical) warnings.push({ label: "HISTORICAL MEMORY", detail: "Verified recovered checkpoint is immutable. Current execution and new writes are reported separately by the verified cognitive executive.", severity: "warning" });
   const isActive = !historical && (inboxActive(snapshot) > 0 || scene.activity > 0 || Boolean(focus));
   const state: LivingBrainModel["state"] = snapshot.stale || snapshot.errors.length ? "degraded" : isActive ? "active" : "quiet";

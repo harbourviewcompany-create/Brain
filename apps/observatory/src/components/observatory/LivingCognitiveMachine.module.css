@@ -11,3 +11,39 @@
 @media(max-width:1100px){.cognitionGrid{grid-template-columns:1fr 1.25fr}.hypotheses{grid-column:1/-1}.hypotheses .stack{grid-template-columns:repeat(2,minmax(0,1fr))}.predictionGrid,.learningFlow{grid-template-columns:repeat(2,minmax(0,1fr))}.metricGrid{grid-template-columns:repeat(3,minmax(0,1fr))}.inspectList{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:720px){.topbar{grid-template-columns:minmax(0,1fr) auto;min-height:66px;gap:8px;padding:9px}.brainMark{width:40px;height:40px;flex-basis:40px}.identity strong{font-size:18px}.identity small{font-size:7px}.liveMetrics{gap:8px}.liveMetrics span{min-width:44px;padding-left:7px}.liveMetrics small{font-size:6px}.liveMetrics b{font-size:10px}.graphButton{display:none}.commandIntake{top:66px;width:calc(100% - 12px);margin-top:6px;padding:8px;border-radius:18px}.conduitLabel{font-size:7px}.commandForm{grid-template-columns:1fr}.commandForm textarea{min-height:49px;padding-right:54px;font-size:12px}.commandActions{position:absolute;right:12px;top:31px}.commandActions button{width:36px;min-height:36px}.commandActions button:not(.send){display:none}.modeStrip button{min-height:31px;padding:5px 9px;font-size:8px}.commandState{font-size:7px}.brainStage{width:calc(100% - 12px);padding:18px 0 8px}.goalField{width:48%;margin-bottom:8px;padding:7px 8px}.goalList{display:none}.attention{width:67%;padding:9px}.attentionBeam{height:43px}.region{border-radius:16px;padding:9px}.region>strong{font-size:10px}.region>small{font-size:6px;margin-left:30px}.step{width:22px;height:22px;font-size:8px}.cognitionGrid{grid-template-columns:.92fr 1.22fr .92fr;gap:5px}.hypotheses{grid-column:auto}.stack{gap:4px;margin-top:7px}.stack>span{padding:6px;font-size:7px}.stack b{float:none;margin:0;font-size:7px}.stack small{font-size:5.5px}.retrieval .stack>span:nth-child(n+4),.hypotheses .stack>span:nth-child(n+4){display:none}.workspace span:nth-child(n+4){display:none}.predictionGrid{grid-template-columns:repeat(3,minmax(0,1fr));gap:4px}.predictionGrid>span:nth-child(n+4){display:none}.predictionGrid b{font-size:13px}.actionRow{gap:5px}.learningFlow{grid-template-columns:repeat(4,minmax(0,1fr));gap:3px}.learningFlow small{display:none}.systemConditions>div{width:calc(50% - 5px);min-height:45px}.inspector,.evolution{width:calc(100% - 12px);margin-top:6px;border-radius:15px;padding:9px}.inspector nav{gap:3px}.inspector nav button{min-height:31px;padding:4px 8px;font-size:6px}.metricGrid{grid-template-columns:repeat(3,minmax(0,1fr))}.inspectList{grid-template-columns:1fr;max-height:250px}.evolutionTrack button{flex-basis:150px}.footer{width:calc(100% - 12px)}}
 @media(max-width:430px){.cognitionGrid{grid-template-columns:.86fr 1.24fr .86fr}.region{padding:7px 6px}.region>strong{font-size:8px}.region>small{margin-left:27px;font-size:5px}.step{width:20px;height:20px;margin-right:5px}.stack>span{padding:5px 4px;font-size:6px}.stack small{display:none}.activeProblem p{font-size:7px}.workspace span{font-size:5.5px}.goalField{width:50%}.predictionGrid b{font-size:11px}.predictionGrid strong{font-size:6px}.actionRow .region{min-height:84px}}
+
+/* Keep the established visual identity, but do not squeeze desktop columns into phone widths. */
+.machine[data-historical=true] .attentionBeam,.machine[data-historical=true] .liveDot{animation:none;box-shadow:none}
+.machine[data-state=degraded] .liveMetrics b{color:var(--gold)}
+.checkpointNotice{width:min(1180px,calc(100% - 20px));margin:10px auto;padding:10px 14px;border:1px solid rgba(245,189,99,.3);border-radius:12px;background:rgba(30,20,5,.43);color:#efcf91;font-size:13px;line-height:1.5}
+.metricGrid span,.metricGrid b,.region,.stack>span,.liveMetrics span{min-width:0;overflow-wrap:anywhere}
+@media(max-width:720px){
+ .topbar{position:relative;grid-template-columns:minmax(0,1fr) auto;gap:8px;padding:12px}
+ .identity small{white-space:normal;font-size:10px}
+ .liveMetrics{grid-column:1/-1;grid-row:2;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+ .liveMetrics small{font-size:10px}.liveMetrics b{font-size:13px}
+ .graphButton{display:block;grid-column:2;grid-row:1;min-height:44px}
+ .commandIntake{position:relative;top:auto;padding:12px;backdrop-filter:none}
+ .conduitLabel,.commandState,.historyDrawer summary,.historyDrawer p{font-size:12px}
+ .commandForm{grid-template-columns:minmax(0,1fr) auto;align-items:center}
+ .commandForm textarea{font-size:16px;min-height:76px;padding:10px}
+ .commandActions{position:static}.commandActions button{width:44px;min-height:44px}
+ .modeStrip{flex-wrap:wrap;overflow:visible}.modeStrip button{min-height:44px;font-size:12px}
+ .goalField,.attention{width:100%}.goalList{display:flex}.goalField small,.goalList b{font-size:11px}
+ .cognitionGrid{grid-template-columns:minmax(0,1fr);gap:8px}
+ .working{grid-row:1}.hypotheses{grid-column:auto}.hypotheses .stack{grid-template-columns:minmax(0,1fr)}
+ .region{padding:12px}.region>strong{font-size:15px}.region>small{font-size:10px}.step{width:26px;height:26px}
+ .region p,.activeProblem p,.stack>span,.stack b,.workspace span,.predictionGrid strong{font-size:13px;line-height:1.45}
+ .stack b{display:block;margin-bottom:4px}.stack small,.predictionGrid small,.learningFlow small{display:block;font-size:11px}
+ .region em,.activeProblem small,.capacity,.learningFlow b{font-size:11px}
+ .predictionGrid,.learningFlow,.metricGrid{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .retrieval .stack>span:nth-child(n+4),.hypotheses .stack>span:nth-child(n+4),.workspace span:nth-child(n+4),.predictionGrid>span:nth-child(n+4){display:block}
+ .predictionGrid b{font-size:18px}.actionRow{grid-template-columns:minmax(0,1fr)}
+ .systemConditions>div{flex:1 1 100%;width:100%}.systemConditions h2,.systemConditions b,.systemConditions span{font-size:12px}
+ .inspector nav{flex-wrap:wrap;overflow:visible}.inspector nav button{min-height:44px;font-size:11px}
+ .inspector h2,.evolution h2{font-size:16px}.inspector header button{min-height:44px;font-size:12px}
+ .inspectContent h3,.metricGrid b,.traceBox h3{font-size:14px}
+ .inspectContent p,.metricGrid small,.traceBox p,.traceChain span,.traceBox>small,.inspector header small,.evolution header small,.evolution header>span,.evolutionTrack b,.evolutionTrack span,.evolutionTrack small,.footer{font-size:12px}
+ .footer{flex-wrap:wrap;gap:8px}.footer select{font-size:12px;min-height:44px}
+ .checkpointNotice{width:calc(100% - 12px)}
+}
