@@ -155,6 +155,10 @@ function inboxActive(snapshot: ObservatorySnapshot): number {
   return 0;
 }
 
+export function isHistoricalObservation(snapshot: ObservatorySnapshot | null): boolean {
+  return snapshot?.health?.status === "historical_read_only" || snapshot?.runner?.historical_read_only === true || asRecord(snapshot?.health)?.historical_read_only === true || asRecord(snapshot?.persistence)?.historical_read_only === true;
+}
+
 export function buildLivingBrainModel(snapshot: ObservatorySnapshot | null, scene: CognitiveScene): LivingBrainModel {
   if (!snapshot) {
     return {
@@ -288,7 +292,7 @@ export function buildLivingBrainModel(snapshot: ObservatorySnapshot | null, scen
   if (snapshot.outcomes.some((outcome) => typeof outcome.value_created !== "number" || !Number.isFinite(outcome.value_created) || typeof outcome.prediction_accuracy !== "number" || !Number.isFinite(outcome.prediction_accuracy))) {
     warnings.push({ label: "OUTCOME ATTRIBUTION INCOMPLETE", detail: "The runtime did not report value or accuracy for every observed outcome", severity: "warning" });
   }
-  const historical = snapshot.health?.status === "historical_read_only" || snapshot.runner?.historical_read_only === true || asRecord(snapshot.health)?.historical_read_only === true || asRecord(snapshot.persistence)?.historical_read_only === true;
+  const historical = isHistoricalObservation(snapshot);
   const observations = snapshot.sourceObservations;
   const affectedSources = Object.values(observations ?? {}).filter(source => ["degraded", "stale", "unavailable"].includes(source.status)).length;
   if (!observations) warnings.push({ label: "SOURCE INTEGRITY UNKNOWN", detail: "Source observation metadata is unavailable; affected-source count cannot be verified.", severity: "warning" });
