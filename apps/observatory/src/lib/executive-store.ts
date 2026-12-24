@@ -1,6 +1,7 @@
+import {createTaskHistoryCursor,readTaskHistoryCursor} from "./task-history-cursor";
 import { put } from "@vercel/blob";
 import { executiveStage } from "./cognitive-recovery";
-import type {PlanRequest} from "./investigation-planner";
+import {classifyCommandPlan,commandTaskReceipt,type PlanRequest} from "./investigation-planner";
 import { readJournal, rootContext, readOperatorCommandBatch, readContinuation } from "./continuation-store";
 import { MAX_JOURNAL_BYTES } from "./cognitive-continuation";
 import { executiveLedger, type ExecutiveStorage } from "./executive-ledger";
@@ -41,9 +42,13 @@ export async function executeExecutive(trigger:Trigger,objective?:Objective,plan
     return {root,rootDigest,selection};
   });
   const authority=executiveLedger(storage,rootDigest,`sovereign/continuations/v1/${rootDigest}/executive-v1`);
+  // Deploy the compatible reader first; new event publication requires explicit activation.
+  const configuredProtocol=process.env.BRAIN_COMMAND_TASK_PROTOCOL;
+  if(configuredProtocol!==undefined&&configuredProtocol!==""&&configuredProtocol!=="2")throw Error("command_protocol_configuration_invalid");
+  const commandProtocol=configuredProtocol==="2"?2 as const:undefined;
   const {status,state,latest}=await authority.run(trigger,acquireObservations,()=>new Date().toISOString(),objective,
-    async after=>takeCommandBatch(after,await readOperatorCommandBatch(after)),
-    async (history,before)=>prepareMemoryContext(buildUnifiedMemory(root,selection.sha256,history),before,history.headDigest,true),1,planRequest,1);
+    async after=>takeCommandBatch(after,await readOperatorCommandBatch(after),commandProtocol===2?classifyCommandPlan:undefined),
+    async (history,before)=>prepareMemoryContext(buildUnifiedMemory(root,selection.sha256,history),before,history.headDigest,true),1,planRequest,1,commandProtocol);
   return {status,state,latest,verification_scope:"head_and_immediate_predecessor",continuous_daemon:false};
 }
 
@@ -53,6 +58,26 @@ export async function auditLatestExecutiveMemory(){
   if(!selection||selection.rawSha256!==rootDigest)throw Error("memory_root_selection_changed");
   const authority=executiveLedger(storage,rootDigest,`sovereign/continuations/v1/${rootDigest}/executive-v1`);
   return authority.auditLatestMemory(async (history,before,extended)=>prepareMemoryContext(buildUnifiedMemory(root,selection.sha256,history),before,history.headDigest,extended));
+}
+
+/** Read only from the canonical verified executive chain, never from an orphan. */
+export async function readCommandTask(commandId:string,token:string|null=null){
+  // The existing private storage credential is mandatory for this ledger;
+  // derive a domain-separated signing key, never expose or reuse the raw token.
+  const secret=process.env.BLOB_READ_WRITE_TOKEN?.trim();
+  if(token!==null&&!secret)throw Error("task_history_cursor_unavailable");
+  const cursor=token!==null?readTaskHistoryCursor(token,commandId,secret!):null;
+  const authority=await ledger();
+  const history=cursor?await authority.historyPage(cursor.nextDigest,cursor.nextSequence,cursor.rootDigest,16):await authority.history(16);
+  const headSequence=cursor?.headSequence??history.headSequence;
+  const headDigest=cursor?.headDigest??history.headDigest;
+  const nextCursor=secret&&headDigest&&history.nextDigest?createTaskHistoryCursor({
+    commandId,rootDigest:history.rootDigest,headSequence,headDigest,nextDigest:history.nextDigest,
+    nextSequence:history.headSequence-history.events.length
+  },secret,Date.now(),cursor?.expires):null;
+  return {...commandTaskReceipt(history.events,commandId,!cursor&&history.complete),headSequence,
+    pageSequence:history.headSequence,scanReachedGenesis:history.complete,nextCursor,
+    pagingAvailable:!!secret,verificationScope:cursor?"verified_pinned_ancestor_page":history.verificationScope,independentRollbackAnchor:false as const};
 }
 
 export async function auditExecutive(anchor?:{sequence:number;digest:string},limit=16) {

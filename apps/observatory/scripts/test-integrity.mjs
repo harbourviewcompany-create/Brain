@@ -420,19 +420,51 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
 }
 
 {
-  const compile = async (file,replacements={})=>{
-    let code=ts.transpileModule(fs.readFileSync(path.join(root,file),"utf8"),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
-    for(const [specifier,url] of Object.entries(replacements))code=code.replace('from "'+specifier+'"','from '+JSON.stringify(url));
-    return "data:text/javascript;base64,"+Buffer.from(code).toString("base64");
+  // Compile the actual executive dependency graph to isolated filesystem modules.
+  // ESM cycles (planner <-> model) cannot be represented by nested data URLs.
+  const {mkdtempSync,writeFileSync,rmSync}=fs;
+  const {tmpdir}=await import("node:os");
+  const {pathToFileURL}=await import("node:url");
+  const moduleDir=mkdtempSync(path.join(tmpdir(),"brain-executive-test-"));
+  process.once("exit",()=>rmSync(moduleDir,{recursive:true,force:true}));
+  const compiledFiles=new Set();
+  const compile=async (file)=>{
+    const absolute=path.resolve(root,file);
+    const target=path.join(moduleDir,path.basename(file,".ts")+".mjs");
+    if(compiledFiles.has(absolute))return pathToFileURL(target).href;
+    compiledFiles.add(absolute);
+    const code=ts.transpileModule(fs.readFileSync(absolute,"utf8"),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
+    const dependencies=[];
+    const rewritten=code.replace(/(from\s+|import\s+)(["'])(\.\/[^"']+)\2/g,(_match,prefix,quote,specifier)=>{
+      const dependency=path.resolve(path.dirname(absolute),specifier+".ts");
+      dependencies.push(dependency);
+      return prefix+quote+"./"+path.basename(dependency,".ts")+".mjs"+quote;
+    });
+    writeFileSync(target,rewritten);
+    for(const dependency of dependencies)await compile(dependency);
+    return pathToFileURL(target).href;
   };
   const hist=await compile("src/lib/historical-memory.ts");
   const commandUrl=await compile("src/lib/executive-command.ts");
   const command=await import(commandUrl);
   const reasoningUrl=await compile("src/lib/propositional-reasoning.ts");
-  const workspaceUrl=await compile("src/lib/cognitive-workspace.ts",{"./propositional-reasoning":reasoningUrl});
-  const plannerUrl=await compile("src/lib/investigation-planner.ts",{"./historical-memory":hist,"./propositional-reasoning":reasoningUrl});
-  const modelUrl=await compile("src/lib/executive-model.ts",{"./historical-memory":hist,"./executive-command":commandUrl,"./cognitive-workspace":workspaceUrl,"./investigation-planner":plannerUrl});
+  const plannerUrl=await compile("src/lib/investigation-planner.ts");
+  const modelUrl=await compile("src/lib/executive-model.ts");
   const m=await import(modelUrl);
+  const capabilities=m.discoverCapabilities(1);
+  assert(capabilities.length===4&&Object.isFrozen(capabilities),"protocol one discovers exactly four immutable capability contracts");
+  for(const capability of capabilities){
+    assert(Object.isFrozen(capability)&&Object.isFrozen(capability.sources)&&Object.isFrozen(capability.hypotheses),"capability contract is deeply immutable");
+    assert(JSON.stringify(capability.sources)===JSON.stringify(m.SOURCES[capability.objective])&&capability.minimumEvidence===2,"discovery preserves actual execution evidence requirements");
+    assert(JSON.stringify(m.resolveCapability(1,capability.objective))===JSON.stringify(capability),"discovery and resolution agree");
+  }
+  for(const [protocol,objective] of [[2,"deployment_alignment"],[1,"unknown"],[1,"__proto__"],[1,"constructor"],["1","deployment_alignment"]]){
+    let denied=false;try{m.resolveCapability(protocol,objective);}catch{denied=true;}
+    assert(denied,"unknown capability or protocol rejected");
+  }
+  let unsupportedDiscovery=false;try{m.discoverCapabilities(2);}catch{unsupportedDiscovery=true;}
+  assert(unsupportedDiscovery,"unknown discovery protocol rejected");
+
   assert(m.executiveMode({})==="legacy","existing production executive remains selected until explicit cutover");
   assert(m.executiveMode({BRAIN_EXECUTIVE_MODE:"anchored"})==="anchored","explicit anchored runtime mode selected");
   let invalidMode=false;try{m.executiveMode({BRAIN_EXECUTIVE_MODE:"typo"});}catch{invalidMode=true;}
@@ -444,7 +476,7 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
     !m.executiveActivationReadiness({...configured,BRAIN_EXECUTIVE_MODE:"anchored",VERCEL_ENV:"preview"}).production_enabled,"preview configuration never enables production execution");
   const recoveryUrl=await compile("src/lib/cognitive-recovery.ts");
   const {executiveFailure,executiveStage}=await import(recoveryUrl);
-  const {executiveLedger}=await import(await compile("src/lib/executive-ledger.ts",{"./historical-memory":hist,"./executive-model":modelUrl,"./executive-command":commandUrl,"./cognitive-recovery":recoveryUrl,"./investigation-planner":plannerUrl}));
+  const {executiveLedger}=await import(await compile("src/lib/executive-ledger.ts"));
   const objects=new Map();let etag=0, loseAck=false;
   const storage={read:async p=>objects.has(p)?structuredClone(objects.get(p)):null,
     create:async(p,value)=>{if(objects.has(p))throw Error("exists");objects.set(p,{value:structuredClone(value),etag:String(++etag)});},
@@ -550,7 +582,7 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
   assert(rejected,"altered command references rejected");
   assert(objects.get("fixture/original").value===rootBytes,"command integration preserves immutable root");
 
-  const {buildUnifiedMemory,queryUnifiedMemory}=await import(await compile("src/lib/unified-memory.ts",{"./historical-memory":hist,"./executive-model":modelUrl}));
+  const {buildUnifiedMemory,queryUnifiedMemory}=await import(await compile("src/lib/unified-memory.ts"));
   const {historicalDigest}=await import(hist);
   const memoryRoot={version:"v",ticks:48,processed:48,identityDigest:"original",phase:"wake",focus:null,goals:[],goalLock:null,lastDelta:"original",lastCycle:null,selfPhase:"observing",sleepPressure:0,stress:0,wm:[],
     beliefs:[{id:"b1",statement:"historical claim",confidence:0.5,state:"established",evidence_ids:["e1","absent"],contradiction_ids:["c1"]},{id:"b2",statement:"another claim",confidence:0.3,state:"hypothesis",evidence_ids:[],contradiction_ids:[]}],
@@ -676,6 +708,76 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
   rejected=false;try{(await import(plannerUrl)).createPlan({...request,checks:[{...request.checks[0],dependsOn:["b"]},request.checks[1]]});}catch{rejected=true;}assert(rejected,"forward dependency rejected");
   const {compileObjective}=await import(plannerUrl);
   const compiled=compileObjective("Verify default branch is main and node lts alignment");
+  const {validateCapabilityPlan}=await import(plannerUrl);
+  const validated=validateCapabilityPlan(1,compiled);
+  const {objectiveAuthority}=await import(await compile("src/lib/objective-authority.ts"));
+  const objectiveRecords=new Map();
+  let objectiveEtag=0;
+  const objectiveStorage={
+    async read(path){const row=objectiveRecords.get(path);return row?structuredClone(row):null;},
+    async create(path,value){if(objectiveRecords.has(path))throw Error("exists");objectiveRecords.set(path,{value:structuredClone(value),etag:String(++objectiveEtag)});},
+    async publish(path,value,etag){if((objectiveRecords.get(path)?.etag??null)!==etag)throw Error("cas");objectiveRecords.set(path,{value:structuredClone(value),etag:String(++objectiveEtag)});}
+  };
+  const oa=objectiveAuthority(objectiveStorage,"a".repeat(64),"isolated");
+  const admitted=await oa.admit(compiled,"b".repeat(64),1000);
+  assert((await oa.admit(compiled,"b".repeat(64),1001)).id===admitted.id,"admission idempotent");
+  const race=await Promise.allSettled([oa.apply(admitted.id,0,{kind:"claim",worker:"a",durationMs:1000},1001),oa.apply(admitted.id,0,{kind:"claim",worker:"b",durationMs:1000},1001)]);
+  assert(race.filter(r=>r.status==="fulfilled").length===1,"only one concurrent lease wins");
+  const restartedObjective=objectiveAuthority(objectiveStorage,"a".repeat(64),"isolated");
+  const running=(await restartedObjective.read(admitted.id)).record;
+  const recovered=await restartedObjective.apply(admitted.id,running.revision,{kind:"claim",worker:"recovery",durationMs:1000},2001);
+  let fenced=false;try{await restartedObjective.apply(admitted.id,recovered.revision,{kind:"complete",worker:running.lease.worker,fence:running.lease.fence,receiptDigest:"c".repeat(64)},2002);}catch{fenced=true;}
+  assert(fenced,"expired worker cannot complete reclaimed objective");
+  const paused=await restartedObjective.apply(admitted.id,recovered.revision,{kind:"pause"},2002);
+  const resumed=await restartedObjective.apply(admitted.id,paused.revision,{kind:"resume"},2003);
+  const leased=await restartedObjective.apply(admitted.id,resumed.revision,{kind:"claim",worker:"new",durationMs:1000},2004);
+  const renewed=await restartedObjective.apply(admitted.id,leased.revision,{kind:"renew",worker:"new",fence:leased.lease.fence,durationMs:2000},2005);
+  assert(renewed.lease.fence>leased.lease.fence&&renewed.lease.expiresAt>leased.lease.expiresAt,"heartbeat advances fence and expiration");
+  let oldFence=false;try{await restartedObjective.apply(admitted.id,renewed.revision,{kind:"complete",worker:"new",fence:leased.lease.fence,receiptDigest:"d".repeat(64)},2006);}catch{oldFence=true;}
+  assert(oldFence,"pre-renewal fence cannot complete");
+  const completed=await restartedObjective.apply(admitted.id,renewed.revision,{kind:"complete",worker:"new",fence:renewed.lease.fence,receiptDigest:"d".repeat(64)},2006);
+  assert((await restartedObjective.apply(admitted.id,renewed.revision,{kind:"complete",worker:"new",fence:renewed.lease.fence,receiptDigest:"d".repeat(64)},2007)).revision===completed.revision,"completion retry is idempotent");
+  const other=await restartedObjective.admit(compiled,"e".repeat(64),3000);
+  const otherLease=await restartedObjective.apply(other.id,0,{kind:"claim",worker:"old",durationMs:1000},3001);
+  const cancelled=await restartedObjective.apply(other.id,otherLease.revision,{kind:"cancel"},3002);
+  let cancelledFence=false;try{await restartedObjective.apply(other.id,cancelled.revision,{kind:"complete",worker:"old",fence:otherLease.lease.fence,receiptDigest:"f".repeat(64)},3003);}catch{cancelledFence=true;}
+  assert(cancelledFence,"cancellation fences stale completion");
+  const {unifiedObjectiveAuthority}=await import(await compile("src/lib/unified-objective-authority.ts"));
+  const ua=unifiedObjectiveAuthority(objectiveStorage,"a".repeat(64),"unified-isolated");
+  const u1=await ua.admit(compiled,"1".repeat(64),1000);
+  const u2=await ua.admit(compiled,"2".repeat(64),1001);
+  assert((await ua.discover(1001)).map(o=>o.id).join(",")===[u1.id,u2.id].join(","),"durable index orders eligible objectives");
+  const claims=await Promise.allSettled([ua.apply(u1.id,0,{kind:"claim",worker:"a",durationMs:1000},1002),ua.apply(u1.id,0,{kind:"claim",worker:"b",durationMs:1000},1002)]);
+  assert(claims.filter(r=>r.status==="fulfilled").length===1,"unified head CAS rejects competing claims");
+  const ur=unifiedObjectiveAuthority(objectiveStorage,"a".repeat(64),"unified-isolated");
+  assert((await ur.discover(1003)).length===1,"restart preserves active lease and queued index");
+  assert((await ur.discover(2002)).length===2,"expired lease is discoverable after restart");
+  const lostAckStorage={...objectiveStorage,async publish(path,value,etag){await objectiveStorage.publish(path,value,etag);throw Error("lost_ack");}};
+  const lostAck=unifiedObjectiveAuthority(lostAckStorage,"a".repeat(64),"unified-isolated");
+  const u2claim=await lostAck.apply(u2.id,0,{kind:"claim",worker:"recover",durationMs:1000},2003);
+  assert(u2claim.status==="running","lost acknowledgement reconciles committed head");
+  const failStorage={...objectiveStorage,async publish(){throw Error("before_commit");}};
+  const failed=unifiedObjectiveAuthority(failStorage,"a".repeat(64),"unified-isolated");
+  let rejectedPublish=false;try{await failed.apply(u2.id,u2claim.revision,{kind:"cancel"},2004);}catch{rejectedPublish=true;}
+  assert(rejectedPublish&&(await ur.read()).head.objectives.find(o=>o.id===u2.id).status==="running","failed publication does not mutate authoritative state");
+
+
+  const {objectiveExecutionStatus}=await import(plannerUrl);
+  const scheduled=objectiveExecutionStatus(validated.plan,0);
+  assert(scheduled.objectiveId===validated.plan.id&&scheduled.next.checkId===compiled.checks[0].id&&scheduled.next.attempt===1,"scheduler derives first eligible check from validated plan");
+  assert(objectiveExecutionStatus({...validated.plan,status:"blocked"},0).next===null,"blocked objectives cannot schedule work");
+  assert(objectiveExecutionStatus({...validated.plan,status:"resolved"},0).next===null,"resolved objectives cannot schedule work");
+  let uncommitted=false;try{objectiveExecutionStatus({...validated.plan,results:{[compiled.checks[0].id]:{value:true,sequence:2,evidenceIds:[]}}},1);}catch{uncommitted=true;}
+  assert(uncommitted,"scheduler rejects future uncommitted result sequences");
+
+  assert(validated.protocol===1&&validated.capabilities.length===compiled.checks.length,"structured proposal resolves every capability");
+  assert(validated.capabilities.every((entry,i)=>entry.checkId===compiled.checks[i].id&&entry.contract.objective===compiled.checks[i].objective),"capability bindings preserve check identity");
+  assert(validated.plan.id=== (await import(plannerUrl)).createPlan(compiled).id,"versioned validation preserves legacy plan identity");
+  for(const [version,proposal] of [[2,compiled],[1,{...compiled,checks:[{...compiled.checks[0],objective:"unknown"}]}],[1,{...compiled,query:{atom:"unbound"}}]]){
+    let denied=false;try{validateCapabilityPlan(version,proposal);}catch{denied=true;}
+    assert(denied,"structured admission rejects unknown versions, capabilities and unbound queries");
+  }
+
   assert(compiled.checks.length===2&&compiled.checks[1].objective==="node_lts_alignment","automatic multi-domain decomposition");
   rejected=false;try{compileObjective("Verify default branch is main and predict the economy");}catch{rejected=true;}assert(rejected,"unsupported clause never silently ignored");
   const broad=executiveLedger(storage,digest,"fixture/broad-plan");
@@ -685,6 +787,66 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
   now="2027-05-01T01:00:00.000Z";const extended2=await broad.run("operator",acquireExtended,clock,undefined,undefined,prepareExtended,1,undefined,1);
   assert(extended1.latest.objective==="repository_default_branch"&&extended2.latest.objective==="node_lts_alignment"&&extended2.state.investigationPlan.conclusion.verdict==="entailed","new domains execute and synthesize durable evidence");
   assert((await broad.auditLatestMemory(prepareExtended)).status==="reconstructed","extended memory receipt independently reconstructs");
+  // Real shared command, planner, evidence, memory and immutable CAS paths.
+  const {classifyCommandPlan,compileCommandPlan,commandTaskReceipt}=await import(plannerUrl);
+  const taskLedger=executiveLedger(storage,digest,"fixture/command-task");
+  const taskQueue=[cmd(1,"Verify default branch is main and predict the economy"),cmd(2,"Verify default branch is main and node lts alignment"),cmd(3,"investigate deployment alignment","teach")];
+  const loadTask=async after=>command.takeCommandBatch(after,taskQueue.filter(e=>e.sequence>after),classifyCommandPlan);
+  assert(compileCommandPlan(taskQueue[0].input.content,"inspect")===null,"partial unsupported goals cannot compile");
+  assert(compileCommandPlan("investigate dependency_currency","inspect")?.checks[0]?.objective==="dependency_currency","legacy alias remains supported for new commands");
+  now="2027-06-01T00:00:00.000Z";
+  const accepted=await taskLedger.run("operator",acquireExtended,clock,undefined,loadTask,prepareExtended,1,undefined,1,2);
+  assert(accepted.state.commandCursor===2&&accepted.state.investigationPlan.commandId===taskQueue[1].id&&accepted.state.investigationPlan.status==="active","composite command admission, progress and cursor commit atomically");
+  assert(accepted.latest.commandProtocol===2&&accepted.latest.objective==="repository_default_branch","new command protocol selects first planned evidence acquisition");
+  const during=commandTaskReceipt((await taskLedger.history(16)).events,taskQueue[1].id,true);
+  assert(during.status==="active"&&during.receipt.checks[0].evidence.length===2&&during.receipt.checks[1].result===null,"receipt shows actual checked evidence, not claimed completion");
+  assert(during.receipt.workspace.completed===1&&during.receipt.workspace.total===2,"workspace progress derived from committed results");
+  assert(during.receipt.workspace.checks[0].state==="completed"&&during.receipt.workspace.checks[1].state==="ready","workspace distinguishes completed and executable checks");
+  const unsupported=commandTaskReceipt((await taskLedger.history(16)).events,taskQueue[0].id,true);
+  assert(unsupported.status==="unsupported"&&unsupported.receipt===null,"unsupported scanned command never attributed an unrelated investigation");
+  now="2027-06-01T01:00:00.000Z";
+  const restored=executiveLedger(storage,digest,"fixture/command-task");
+  const resolved=await restored.run("operator",acquireExtended,clock,undefined,loadTask,prepareExtended,1,undefined,1,2);
+  assert(resolved.state.commandCursor===2&&resolved.state.investigationPlan.status==="resolved"&&resolved.state.investigationPlan.conclusion.verdict==="entailed","same command resumes after restart and commits composite result");
+  const historyTask=await restored.history(16);
+  const receipt=commandTaskReceipt(historyTask.events,taskQueue[1].id,historyTask.complete);
+  assert(receipt.status==="resolved"&&receipt.receipt.checks.every(x=>x.evidenceInWindow&&x.result.evidenceIds.length===2&&x.evidence.length===2),"completed task receipt contains verified evidence links");
+  assert(commandTaskReceipt(historyTask.events.slice(-1),taskQueue[1].id,false).receipt.checks[0].evidenceInWindow===false,"bounded suffix does not fabricate old evidence");
+  assert(receipt.receipt.workspace.completed===2&&receipt.receipt.workspace.checks.every(c=>c.state==="completed"),"restored workspace reflects committed completion");
+  for(const check of receipt.receipt.checks){
+    const committed=historyTask.events.find(event=>event.after.sequence===check.result.sequence);
+    assert(!!committed&&check.eventDigest===committed.digest,"task result identifies its exact committed event");
+    assert(!!committed&&check.learning===(committed.learningResult?.kind??null),"task learning provenance matches committed outcome");
+    assert(check.result.evidenceIds.every(id=>check.evidence.some(e=>e.digest===id)),"all result evidence identifiers resolve to observed evidence");
+  }
+  const suffixReceipt=commandTaskReceipt(historyTask.events.slice(-1),taskQueue[1].id,false).receipt.checks[0];
+  assert(suffixReceipt.learning===null&&suffixReceipt.eventDigest===null&&suffixReceipt.evidence.length===0,"out-of-window learning and event provenance remain unknown");
+  assert(JSON.stringify(suffixReceipt.result.evidenceIds)===JSON.stringify(receipt.receipt.checks[0].result.evidenceIds),"bounded history retains durable evidence references");
+  assert(commandTaskReceipt(historyTask.events.slice(-1),taskQueue[0].id,false).status==="not_observed","bounded absence is not unsupported or never submitted");
+  const {createTaskHistoryCursor,readTaskHistoryCursor}=await import(await compile("src/lib/task-history-cursor.ts"));
+  const firstPage=await restored.history(1), secret="fixture-only-secret", time=Date.parse(now);
+  const cursorInput={commandId:taskQueue[1].id,rootDigest:digest,headSequence:firstPage.headSequence,headDigest:firstPage.headDigest,nextDigest:firstPage.nextDigest,nextSequence:1};
+  const signed=createTaskHistoryCursor(cursorInput,secret,time);
+  const decoded=readTaskHistoryCursor(signed,taskQueue[1].id,secret,time);
+  const earlier=await restored.historyPage(decoded.nextDigest,decoded.nextSequence,decoded.rootDigest,1);
+  assert(earlier.complete&&earlier.headSequence===1&&earlier.events[0].digest===accepted.latest.digest,"pinned predecessor page reaches genesis");
+  assert(commandTaskReceipt(earlier.events,taskQueue[1].id,false).receipt.checks[0].evidenceInWindow,"older committed evidence retrievable");
+  for(const [bad,task,key,at] of [[signed.slice(0,-1)+(signed.endsWith("A")?"B":"A"),taskQueue[1].id,secret,time],[signed,taskQueue[0].id,secret,time],[signed,taskQueue[1].id,"wrong",time],[signed,taskQueue[1].id,secret,time+900000]]){
+    rejected=false;try{readTaskHistoryCursor(bad,task,key,at);}catch{rejected=true;}assert(rejected,"invalid, cross-task, wrong-key or expired cursor rejected");
+  }
+  rejected=false;try{await restored.historyPage(decoded.nextDigest,2,decoded.rootDigest,1);}catch{rejected=true;}assert(rejected,"cursor sequence must match stored event");
+  rejected=false;try{await restored.historyPage(decoded.nextDigest,1,"b".repeat(64),1);}catch{rejected=true;}assert(rejected,"cursor cannot cross memory roots");
+  rejected=false;try{m.verifyExecutiveEvent({...accepted.latest,commandProtocol:undefined},digest);}catch{rejected=true;}assert(rejected,"protocol tampering rejected");
+  assert((await restored.auditLatestMemory(prepareExtended)).status==="reconstructed","task result uses verified prior memory");
+  now="2027-06-01T02:00:00.000Z";let downgradeAcquired=false;
+  rejected=false;try{await restored.run("operator",async o=>{downgradeAcquired=true;return acquireExtended(o);},clock,undefined,loadTask,prepareExtended,1,undefined,1);}catch{rejected=true;}
+  assert(rejected&&!downgradeAcquired&&(await restored.read()).state.sequence===2,"protocol downgrade blocked before acquisition or publication");
+  assert(objects.get("fixture/original").value===rootBytes,"task integration cannot overwrite original memory");
+  const {commandExecutionMessage:taskMessage}=await import(recoveryUrl);
+  assert(taskMessage(taskQueue[1].id,accepted).includes("1/2")&&!taskMessage(taskQueue[1].id,accepted).includes("completed:"),"first task check never reported as full completion");
+  assert(taskMessage(taskQueue[1].id,resolved).includes("Task completed: 2/2"),"final evidence-backed completion reported");
+  assert(taskMessage(taskQueue[0].id,accepted).includes("no supported task"),"unsupported command explicitly acknowledged");
+
 
 }
 

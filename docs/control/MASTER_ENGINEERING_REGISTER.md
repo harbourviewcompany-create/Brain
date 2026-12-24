@@ -593,3 +593,61 @@ SOURCE: owner iPhone screenshots, exact main 109de786d0f84c592c8e5d7e24c462cda9e
 - BR-OBS-PROV-02: historical focus/goal labels present as live and degraded message counts diagnostic errors as distinct endpoints. Mark historical checkpoint separately, suppress historical status animation, count affected source statuses and separately report issues; date recorded executive findings. No alteration to source validation or read contracts.
 - BR-OBS-CERT-03: extend existing native browser suite with mode/viewport/card fit and affected-source count assertions. Existing gate unchanged in scope; no physical iPhone certification claimed.
 - Files: LivingCognitiveMachine.tsx/module.css, CognitiveExecutivePanel.tsx, living-brain.ts, test-browser-resilience.mjs and this register. Acceptance: no horizontal clipping, reachable six modes, no false live checkpoint label, no more affected sources than actual tracked endpoints, and successful exact-head existing gates. Production read-only verified; isolated CI pending. No storage, credentials, hosting settings, dependencies or anchored activation changed. Rollback by reverting code changes; memory unchanged.
+
+## BR-EXEC-TASK-01 — durable operator command-to-investigation integration (2026-12-22)
+SOURCE: Owner request to make Brain accept meaningful tasks, investigate, return evidence-backed results and retain learning; exact main 109de786d0f84c592c8e5d7e24c462cda9e5b82f. GO isolated implementation; HOLD production release, anchored activation, and real writes. Prior #263 is a separate Observatory correction.
+- Root cause: durable command admission only classified two exact phrases; the four-capability planner and multi-check execution were separately reachable through the explicit plan API. Unsupported commands could be scanned while the executive performed unrelated autonomous work. Task completion was not correlated with a persistent command-origin plan.
+- Correction: protocol 2 is explicitly recorded on new executive events; default legacy replay semantics unchanged. Whole-goal compilation, command-id association and cursor advancement commit with first evidence check under existing CAS ledger. Subsequent cycles resume the same plan; no unsupported fragments accepted. Read-only /api/brain/executive?command_task=... returns bounded verified history receipts, per-check compared values, evidence digests, event digest, progress and conclusion; distinguishes unsupported from not observed in window. Observatory reads receipts from submitted and historical commands. No new providers or storage, no change to scheduler/rate limits, no runtime cutover.
+- Verification: extended existing test-integrity suite with isolated CAS fixture for unsupported compound goal, two-check command, restart, proof, evidence links, bounded absence, protocol tampering, memory context reconstruction and status messaging. Executed the entire executive test block locally with Node 24 built-in TypeScript transformation of the exact candidate modules; zero assertion failures. Full npm lint/typecheck/build and GitHub exact-head CI pending. Original historical root fixture preserved. No production operations or writes.
+- Acceptance: existing historical events remain replayable; supported full command maps to same durable plan on restart; evidence IDs resolve to committed event bytes within window, missing data explicitly identified; no unrelated task reported as completed. Scope is four existing deterministic empirical capabilities; arbitrary natural-language decomposition/acquisition, independent rollback anchor and wider task generalization remain open. Roll forward required after publishing protocol 2 events: older binaries cannot replay the new format, so rollback to a pre-protocol binary after a new event is not safe without compatibility support; no production publication authorized.
+- Release compatibility follow-up: default writer remains protocol 1; explicitly selecting server-only BRAIN_COMMAND_TASK_PROTOCOL=2 is required to publish new events after compatible reader certification. Unknown flag values and post-publication downgrade are rejected before acquisition. Replay links reject downgrade. Re-ran local exact executive test block after adding downgrade regression: zero failures. Full CI and live activation remain HOLD.
+
+
+### Command task history continuation (2026-12-22)
+- Defect: the 16-event receipt suffix can omit older committed task observations despite durable event retention. Prior PR #264 exact head 1a126003d8ed86348d1c8e7144fd5433988728bd passed all eight workflows.
+- Correction: read-only, 16-event pages pinned to the originally observed head and memory root, with expiring task-bound HMAC continuation derived from the existing private Blob storage credential. Every page verifies event digest, predecessor links and sequence; no raw untrusted event pointer accepted at the API. Earlier pages explicitly report their historical sequence, never current task state or independent rollback protection. Missing or rotated credential requires refresh; no new infrastructure, event protocol, or runtime writes.
+- Acceptance: valid older evidence retrievable; modified, expired, cross-task and wrong-key cursors rejected; root/sequence mismatch fails closed; historical memory immutable. Exact-head CI and production release remain separately gated.
+
+
+## BRAIN 30.0 — unified cognitive architecture execution register
+GO isolated engineering; HOLD production deployment, protocol activation, anchored execution and live memory writes. Preserve historical root, existing event semantics, zero-cost constraints and all release gates.
+
+| ID | Priority / dependencies | Required correction and acceptance evidence | Status |
+|---|---|---|---|
+| BR30-01 | P0 | Repair executive test module resolution; all exact-head workflows pass without removed assertions. Three prior workflows failed with ERR_UNSUPPORTED_RESOLVE_REQUEST for ./executive-model. Filesystem ESM graph correction: 430ee168374791a1c14cbe53eb8ea3d5e909b3bc. | Implemented; CI pending |
+| BR30-02 | P0 / 01 | Reconcile #263 and #204 against authoritative main; preserve unique changes, certify combined candidate. | Open |
+| BR30-03 | P1 / 01 | Durable objective lifecycle, concurrency, cancellation and recovery; crash/restart and CAS tests. | Open |
+| BR30-04 | P1 / 03 | Versioned capability and evidence contracts; legacy replay equivalence and unknown-version rejection. | Open |
+| BR30-05 | P1 / 04 | Validated semantic decomposition; unfamiliar tasks and unsupported capability rejection. | Open |
+| BR30-06 | P1 / 04,05 | Adaptive evidence acquisition, competing hypotheses, bounded replanning; independently verified outcomes. | Open |
+| BR30-07 | P1 / 03,04 | Persistent workspace and unified memory; transactional recovery and provenance checks. | Open |
+| BR30-08 | P1 / 06,07 | Verified knowledge and skill consolidation; duplicate, contradiction and rollback tests. | Open |
+| BR30-09 | P1 / 08 | Held-out learning and transfer benchmarks; accuracy, calibration and resource measurements. | Open |
+| BR30-10 | P0 parallel | Independent memory anchor, historical recovery and restore equivalence; real provider evidence required. | Blocked pending independent authority certification |
+| BR30-11 | P2 / 03,06,07 | Observatory projection of committed execution, evidence and learning; no fabricated liveness. | Open |
+| BR30-12 | P0 continuous | Exact-head evidence and dependency register; physical iPhone, provider and production gates remain separate. | Active |
+
+No arbitrary research or learning capability is claimed from the existing four-domain deterministic planner. No production writes or release authorization inferred.
+
+## Integration stabilization checkpoint (2026-12-23)
+
+Scope: PR #263 then #264. Main baseline 109de786d0f84c592c8e5d7e24c462cda9e5b82f; last inspected corrective heads #263 f6ec8b7c6e181964f85b4e7c7369c03df7103421 and #264 772b63c1418877242b6e4c6c885fd1f0314a9eba. Re-fetch exact heads before work. No certification inferred from earlier CI.
+
+| Finding | Required acceptance evidence | State |
+|---|---|---|
+| BR-INT-001 | Single writer enforced across entry points and migration; competing writer rejected | Open |
+| BR-INT-002 | Malformed objective and head records rejected before scheduling; regression fixtures | Source corrections dd4876d, 772b63c; unverified |
+| BR-INT-003 | Durable operation identity and acknowledgement recovery after later head advancement; concurrent CAS fault tests | Open; first implementation priority |
+| BR-INT-004 | Bounded active capacity with immutable terminal history and idempotent archival | Open; depends on 003 |
+| BR-INT-005 | Nested receipt and diagnostic response validation, malformed-response fixtures | Source corrections 9ffdc92, f6ec8b7; unverified |
+| BR-INT-006 | Reconcile both PRs without loss of mobile, provenance or task functionality; eight exact-head workflows | Open |
+| BR-INT-007 | Explicit anchored receipt compatibility or documented release gate | Open |
+| BR-INT-008 | Bounded receipt request duration and cleanup tests | Source correction 9ffdc92; unverified |
+| BR-INT-009 | Independent rollback anchor and actual provider conditional-write certification | Open; external verification required |
+| BR-INT-010 | Complete ancestry verification with bounded resource use and corruption tests | Open; head reference validation alone insufficient |
+| BR-INT-011 | Retain last verified result on refresh failure with explicit stale status | Source correction 9ffdc92; unverified |
+
+Execution order: finish #263 validation and exact-head certification; implement 003 then 004, 001, 009/010; add adversarial tests including concurrent admission, lost acknowledgement, cancellation/completion races, lease expiry, storage exhaustion and historical replay; reconcile #264 against certified main. Reuse this register as checkpoint and certification matrix rather than creating competing documents. Each session must record actual commit, test command/result, exact workflow head and remaining blockers. No production activation, protocol cutover, memory writes, or deployment; preserve existing release gates and zero-cost infrastructure. Physical iPhone and independent storage verification remain separate gates. No findings certified by this checkpoint.
+
+### PR #264 integration reconciliation
+- Merged #263 at 40967d0c01658f9244f9d13b898bf07b818313b0; preserved both register histories and mobile/provenance changes alongside command receipts. Prior heads each passed eight workflows; combined candidate requires fresh exact-head CI. Physical device, independent authority and production gates remain open.
