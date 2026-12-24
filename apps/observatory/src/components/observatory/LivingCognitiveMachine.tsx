@@ -4,7 +4,7 @@ import { FormEvent, useEffect, useMemo, useState, type CSSProperties } from "rea
 import { submitBrainCommand } from "@/lib/api";
 import { commandExecutionMessage } from "@/lib/cognitive-recovery";
 import { CognitiveExecutivePanel } from "./CognitiveExecutivePanel";
-import { buildLivingBrainModel } from "@/lib/living-brain";
+import { buildLivingBrainModel, isHistoricalObservation } from "@/lib/living-brain";
 import { readMotionPreference, writeMotionPreference, type MotionMode } from "@/lib/motion-preference";
 import type { BrainCommandMode } from "@/types/living-brain";
 import type { CognitiveScene, ObservatorySnapshot } from "@/types/observatory";
@@ -76,8 +76,8 @@ function payloadSummary(payload: Record<string, unknown>): string {
 
 export function LivingCognitiveMachine({ snapshot, history, scene, loading, pollError, onOpenGraph }: Props) {
   const model = useMemo(() => buildLivingBrainModel(snapshot, scene), [snapshot, scene]);
-  const historical = snapshot?.health?.status === "historical_read_only" || snapshot?.runner?.historical_read_only === true;
-  const observationDegraded = Boolean(pollError) || Boolean(snapshot && Object.values(snapshot.sourceObservations).some(observation => observation.retained || observation.issues.length > 0));
+  const historical = isHistoricalObservation(snapshot);
+  const observationDegraded = Boolean(pollError) || Boolean(snapshot && (!snapshot.sourceObservations || Object.values(snapshot.sourceObservations).some(observation => observation.retained || observation.issues.length > 0 || ["degraded", "stale", "unavailable"].includes(observation.status))));
   const [command, setCommand] = useState("");
   const [mode, setMode] = useState<BrainCommandMode>("solve");
   const [submitting, setSubmitting] = useState(false);
