@@ -5,7 +5,7 @@ import { submitBrainCommand } from "@/lib/api";
 import { commandExecutionMessage } from "@/lib/cognitive-recovery";
 import { CognitiveExecutivePanel } from "./CognitiveExecutivePanel";
 import { CommandTaskReceipt } from "./CommandTaskReceipt";
-import { buildLivingBrainModel } from "@/lib/living-brain";
+import { buildLivingBrainModel, isHistoricalObservation } from "@/lib/living-brain";
 import { readMotionPreference, writeMotionPreference, type MotionMode } from "@/lib/motion-preference";
 import type { BrainCommandMode } from "@/types/living-brain";
 import type { CognitiveScene, ObservatorySnapshot } from "@/types/observatory";
@@ -77,6 +77,8 @@ function payloadSummary(payload: Record<string, unknown>): string {
 
 export function LivingCognitiveMachine({ snapshot, history, scene, loading, pollError, onOpenGraph }: Props) {
   const model = useMemo(() => buildLivingBrainModel(snapshot, scene), [snapshot, scene]);
+  const historical = isHistoricalObservation(snapshot);
+  const observationDegraded = Boolean(pollError) || Boolean(snapshot && (!snapshot.sourceObservations || Object.values(snapshot.sourceObservations).some(observation => observation.retained || observation.issues.length > 0 || ["degraded", "stale", "unavailable"].includes(observation.status))));
   const [taskId,setTaskId]=useState<string|null>(null);
   const [command, setCommand] = useState("");
   const [mode, setMode] = useState<BrainCommandMode>("solve");
@@ -156,23 +158,25 @@ export function LivingCognitiveMachine({ snapshot, history, scene, loading, poll
   const motionClass = motion === "off" ? styles.motionOff : motion === "reduced" ? styles.motionReduced : "";
 
   return (
-    <div className={`${styles.machine} ${motionClass}`} data-state={model.state}>
+    <div className={`${styles.machine} ${motionClass}`} data-state={model.state} data-historical={historical}>
       <header className={styles.topbar}>
         <div className={styles.identity}>
           <span className={styles.brainMark} aria-hidden="true"><i /><i /><i /><i /><i /></span>
           <div><strong>BRAIN</strong><small>LIVING COGNITIVE MACHINE</small></div>
         </div>
-        <div className={styles.liveMetrics} aria-label="Live Brain status">
-          <span><small>STATE</small><b>{loading ? "SYNC" : !snapshot && pollError ? "UNAVAILABLE" : model.state.toUpperCase()}</b></span>
-          <span><small>{snapshot?.runner?.historical_read_only ? "CHECKPOINT CYCLES" : "CYCLES"}</small><b>{typeof snapshot?.runner?.ticks === "number" && Number.isFinite(snapshot.runner.ticks) ? snapshot.runner.ticks : typeof snapshot?.health?.heartbeat?.ticks === "number" && Number.isFinite(snapshot.health.heartbeat.ticks) ? snapshot.health.heartbeat.ticks : "—"}</b></span>
+        <div className={styles.liveMetrics} aria-label={historical ? "Historical checkpoint read status" : "Observed Brain status"}>
+          <span><small>{historical ? "CHECKPOINT READ" : "STATE"}</small><b>{!snapshot ? (loading ? "SYNC" : "UNAVAILABLE") : observationDegraded ? "DEGRADED" : loading ? "SYNC" : model.state.toUpperCase()}</b></span>
+          <span><small>{historical ? "CHECKPOINT CYCLES" : "CYCLES"}</small><b>{typeof snapshot?.runner?.ticks === "number" && Number.isFinite(snapshot.runner.ticks) ? snapshot.runner.ticks : typeof snapshot?.health?.heartbeat?.ticks === "number" && Number.isFinite(snapshot.health.heartbeat.ticks) ? snapshot.health.heartbeat.ticks : "—"}</b></span>
         </div>
         <button className={styles.graphButton} type="button" onClick={onOpenGraph}>Graph</button>
       </header>
 
-      {pollError && <p role="alert">Observation unavailable: {short(pollError, 240)}</p>}
+      {historical && <p className={styles.checkpointNotice} role="note">Recovered memory is read-only. Current investigations and commands are tracked separately below; the checkpoint does not represent live cognition.</p>}
+      {pollError && <p role="alert">Observation unavailable: {short(pollError, 240)}{snapshot ? " Previously received data remains visible." : ""}</p>}
+      {snapshot && <p className={styles.checkpointNotice} role="note">{observationDegraded ? "Observation degraded: some displayed data may be retained or incomplete. " : ""}Observation received {displayDate(snapshot.capturedAt)}. A successful read does not independently prove current cognitive execution.</p>}
 
       <section className={styles.commandIntake} aria-labelledby="command-intake-title">
-        <div className={styles.conduitLabel} id="command-intake-title">COMMAND INTAKE · DURABLE PERCEPTION CONDUIT</div>
+        <div className={styles.conduitLabel} id="command-intake-title">COMMAND INTAKE</div>
         <form onSubmit={submit} className={styles.commandForm}>
           <label className={styles.srOnly} htmlFor="brain-command">Command the Brain</label>
           <textarea
@@ -215,22 +219,23 @@ export function LivingCognitiveMachine({ snapshot, history, scene, loading, poll
         {taskId&&<CommandTaskReceipt commandId={taskId}/>}
       </section>
 
-      {snapshot?.health?.status === "historical_read_only" && <CognitiveExecutivePanel />}
+      {historical && <CognitiveExecutivePanel />}
 
-      <main className={styles.brainStage}>
+      <main className={styles.brainStage} aria-label={historical ? "Historical checkpoint visualization" : "Current cognitive observation"}>
+        {historical && <h2 className={styles.checkpointNotice}>Historical checkpoint · preserved cognitive records</h2>}
         <div className={styles.cortex} aria-hidden="true">
           <span className={styles.leftCortex} /><span className={styles.rightCortex} /><span className={styles.midline} />
           {Array.from({ length: 18 }, (_, index) => <i key={index} style={{ left: `${10 + index * 4.4}%`, top: `${10 + (index * 13) % 60}%` } satisfies CSSProperties} />)}
         </div>
 
         <section className={styles.goalField} aria-label="Goal attractor field">
-          <div><span>GOALS</span><small>{model.goals.length ? `${model.goals.length} ACTIVE` : "NO EXPOSED GOALS"}</small></div>
+          <div><span>GOALS</span><small>{model.goals.length ? `${model.goals.length} ${historical ? "RECORDED" : "ACTIVE"}` : "NO EXPOSED GOALS"}</small></div>
           <div className={styles.goalList}>{model.goals.slice(0, 3).map((goal) => <b key={goal}>{short(goal, 42)}</b>)}</div>
           {model.goalTension !== null && <small>Tension {pct(model.goalTension)}</small>}
         </section>
 
         <button className={`${styles.region} ${styles.attention}`} type="button" onClick={() => { setRegion("attention"); setInspection("region"); }} aria-label="Inspect attention region">
-          <span className={styles.step}>1</span><strong>ATTENTION</strong><small>ACTIVE FOCUS</small>
+          <span className={styles.step}>1</span><strong>ATTENTION</strong><small>{historical ? "RECORDED FOCUS" : "ACTIVE FOCUS"}</small>
           <div className={styles.attentionBeam} />
           <em>{model.attentionScore === null ? "No scored signal" : `score ${model.attentionScore.toFixed(2)}`}</em>
           <p>{short(model.focus ?? "No active focus reported", 120)}</p>
@@ -248,8 +253,8 @@ export function LivingCognitiveMachine({ snapshot, history, scene, loading, poll
           </button>
 
           <button className={`${styles.region} ${styles.working}`} type="button" onClick={() => { setRegion("working"); setInspection("region"); }}>
-            <span className={styles.step}>2</span><strong>WORKING MEMORY</strong><small>LIVE · CAPACITY LIMITED</small>
-            <div className={styles.activeProblem}><small>ACTIVE FOCUS</small><p>{short(model.focus ?? "No current focus", 180)}</p></div>
+            <span className={styles.step}>2</span><strong>WORKING MEMORY</strong><small>{historical ? "CHECKPOINT · CAPACITY LIMITED" : "LIVE · CAPACITY LIMITED"}</small>
+            <div className={styles.activeProblem}><small>{historical ? "RECORDED FOCUS" : "ACTIVE FOCUS"}</small><p>{short(model.focus ?? "No current focus", 180)}</p></div>
             <div className={styles.workspace}>
               {model.workspaceItems.length ? model.workspaceItems.map((item) => <span key={item}>{short(item, 80)}</span>) : <span>No workspace item payload is exposed by the live cockpit.</span>}
             </div>
@@ -302,7 +307,7 @@ export function LivingCognitiveMachine({ snapshot, history, scene, loading, poll
 
         <section className={styles.systemConditions} aria-label="Cognitive conditions">
           <h2>COGNITIVE CONDITIONS</h2>
-          {!snapshot ? <div data-severity="warning"><b>NOT OBSERVED</b><span>No runtime observation is available.</span></div> : model.warnings.length ? model.warnings.map((warning) => (
+          {!snapshot ? <div data-severity="warning"><b>NOT OBSERVED</b><span>No runtime observation is available.</span></div> : observationDegraded && !model.warnings.length ? <div data-severity="warning"><b>DEGRADED OBSERVATION</b><span>Read errors or retained source data prevent a nominal assessment.</span></div> : model.warnings.length ? model.warnings.map((warning) => (
             <div key={`${warning.label}:${warning.detail}`} data-severity={warning.severity}><b>{warning.label}</b><span>{warning.detail}</span></div>
           )) : <div data-severity="ok"><b>NOMINAL</b><span>No degraded condition is reported by current read surfaces.</span></div>}
         </section>
@@ -315,7 +320,7 @@ export function LivingCognitiveMachine({ snapshot, history, scene, loading, poll
         </nav>
 
         {inspectLevel === "whole" && <div className={styles.inspectContent}>
-          <h3>Whole brain state</h3><div className={styles.metricGrid}>{model.health.map((item) => <span key={item.label}><small>{item.label}</small><b>{item.value}</b></span>)}</div>
+          <h3>{historical ? "Recovered checkpoint state" : "Whole brain state"}</h3><div className={styles.metricGrid}>{model.health.map((item) => <span key={item.label}><small>{item.label}</small><b>{item.value}</b></span>)}</div>
           <p>{scene.cognitiveCount} cognitive objects · {scene.edges.length} mapped relations · {history.length} observed session snapshots.</p>
         </div>}
 
@@ -368,7 +373,7 @@ export function LivingCognitiveMachine({ snapshot, history, scene, loading, poll
         </div>
       </details>}
       <footer className={styles.footer}>
-        <span>Observed {snapshot ? displayDate(snapshot.capturedAt) : "not yet"}</span>
+        <span>{historical ? "Checkpoint retrieved" : "Observed"} {snapshot ? displayDate(snapshot.capturedAt) : "not yet"}</span>
         <label>Motion <select value={motion} onChange={(event) => updateMotion(event.target.value as MotionMode)}><option value="auto">Auto</option><option value="reduced">Reduced</option><option value="off">Off</option></select></label>
       </footer>
     </div>
