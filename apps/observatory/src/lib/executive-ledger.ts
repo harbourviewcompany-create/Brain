@@ -34,6 +34,20 @@ export function executiveLedger(storage:ExecutiveStorage,rootDigest:string,prefi
     if(historicalDigest(raw)!==historicalDigest({rootDigest,digest:latest.digest,sequence:latest.after.sequence}))throw Error("executive_head_invalid");
     return {state:latest.after,latest,etag:h.etag};
   }
+  /** Confirm a candidate only through the observed committed chain, never an orphan. */
+  async function confirms(current:LedgerRead,candidate:ExecutiveEvent):Promise<boolean> {
+    let cursor=current.latest;
+    for(let count=0;cursor&&count<128;count++){
+      if(cursor.after.sequence===candidate.after.sequence)return cursor.digest===candidate.digest;
+      if(cursor.after.sequence<candidate.after.sequence)return false;
+      const prior=cursor.previousDigest?await event(cursor.previousDigest):null;
+      verifyExecutiveLink(cursor,prior);
+      if(prior&&prior.after.sequence!==cursor.after.sequence-1)throw Error("executive_ack_sequence_gap");
+      cursor=prior;
+    }
+    if(cursor)throw Error("executive_ack_verification_budget");
+    return false;
+  }
   async function run(trigger:Trigger,acquire:(objective:Objective)=>Promise<Observation[]>,clock:()=>string,requested?:Objective,loadCommands?:(after:number)=>Promise<CommandReference[]>,prepareMemory?:(history:HistoryWindow,state:ExecutiveState)=>Promise<MemoryContext>,workspaceProtocol?:1,planRequest?:PlanRequest,planProtocol?:1,commandProtocol?:2) {
     if(commandProtocol!==undefined&&(commandProtocol!==2||planProtocol!==1))throw Error("command_protocol_invalid");
     const current=await executiveStage("executive_read",read);
@@ -65,8 +79,7 @@ export function executiveLedger(storage:ExecutiveStorage,rootDigest:string,prefi
       try{await storage.publish(headPath,{rootDigest,digest:verified.digest,sequence:verified.after.sequence},current.etag);}
       catch {
         const actual=await read();
-        if(actual.latest?.digest===candidate.digest)return {status:"committed_reconciled" as const,...actual};
-        if(actual.latest?.previousDigest===candidate.digest)return {status:"committed_reconciled" as const,...actual};
+        if(await confirms(actual,candidate))return {status:"committed_reconciled" as const,...actual};
         if(!canRun(actual.state,trigger,startedAt))return {status:"concurrent_attempt_committed" as const,...actual};
         throw Error("executive_commit_unconfirmed_retry");
       }
@@ -75,7 +88,7 @@ export function executiveLedger(storage:ExecutiveStorage,rootDigest:string,prefi
     if(reconciled)return reconciled;
     return executiveStage("commit_readback",async()=>{
       const actual=await read();
-      if(actual.latest?.digest!==candidate.digest&&actual.latest?.previousDigest!==candidate.digest)throw Error("executive_readback_unconfirmed");
+      if(!await confirms(actual,candidate))throw Error("executive_readback_unconfirmed");
       return {status:"committed" as const,...actual};
     });
   }
