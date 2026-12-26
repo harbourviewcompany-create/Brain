@@ -1,7 +1,8 @@
+import { operationIdentity } from "@/lib/executive-transactions";
 import { hostedOperatorAccess, operatorCookieFromHeader, operatorSessionConfig, verifySession } from "@/lib/operator-session";
 import { continuationEnabled, rootContext, readOperatorCommands } from "@/lib/continuation-store";
 import { continuationBlockers, executiveFailure } from "@/lib/cognitive-recovery";
-import { auditExecutive, auditLatestExecutiveMemory, executeExecutive, readExecutive, readUnifiedMemory, executeConfiguredExecutive, readConfiguredExecutive, executiveMode, readExecutiveActivation, readCommandTask } from "@/lib/executive-store";
+import { auditExecutive, auditLatestExecutiveMemory, executeExecutive, readExecutive, readUnifiedMemory, executeConfiguredExecutive, readConfiguredExecutive, executiveMode, readExecutiveActivation, readCommandTask, readExecutiveTransaction } from "@/lib/executive-store";
 import { queryUnifiedMemory } from "@/lib/unified-memory";
 import { isObjective } from "@/lib/executive-model";
 import {compileObjective,createPlan,type PlanRequest} from "@/lib/investigation-planner";
@@ -33,6 +34,12 @@ export async function GET(request:Request) {
     if(params.get("activation")==="1")return Response.json(await readExecutiveActivation(),{headers});
     let mode:ReturnType<typeof executiveMode>;
     try{mode=executiveMode();}catch{return jsonError("executive_mode_invalid",503);}
+    const operationId=params.get("operation_id");
+    if(operationId!==null){
+      try{operationIdentity(operationId);}catch{return jsonError("invalid_operation_id",400,{mode});}
+      if(mode!=="legacy")return jsonError("legacy_operation_unavailable",409,{mode});
+      return Response.json(await readExecutiveTransaction(operationId),{headers});
+    }
     const commandTask=params.get("command_task");
     if(commandTask!==null){
       if(!/^op2?-[a-f0-9]{64}$/.test(commandTask))return jsonError("invalid_command_task_id",400,{mode});
@@ -94,6 +101,9 @@ export async function POST(request:Request) {
   if(request.headers.get("origin")!==new URL(request.url).origin)return jsonError("origin_required",403);
   let mode:ReturnType<typeof executiveMode>;
   try{mode=executiveMode();}catch{return jsonError("executive_mode_invalid",503);}
+  const operationId=request.headers.get("idempotency-key")??undefined;
+  if(operationId!==undefined){try{operationIdentity(operationId);}catch{return jsonError("invalid_operation_id",400,{mode});}}
+  if(mode==="anchored"&&operationId!==undefined)return jsonError("legacy_operation_unavailable",409,{mode});
   const params=new URL(request.url).searchParams;
   if(mode==="anchored"&&(params.get("reason")==="1"||params.get("plan")==="1"))
     return jsonError("anchored_legacy_plan_or_reasoning_unsupported",409,{mode:"anchored",reason:"legacy_plan_or_reasoning_closed"});
@@ -117,7 +127,7 @@ export async function POST(request:Request) {
   if(new URL(request.url).searchParams.get("plan")==="1"){
     let plan:PlanRequest;
     try{const input=await readBoundedJson(request,8192) as PlanRequest;plan=typeof input?.goal==="string"&&input.checks===undefined&&input.query===undefined?compileObjective(input.goal):createPlan(input).request;}catch{return jsonError("invalid_or_unsupported_plan",400,{mode});}
-    try{const result=await executeExecutive("operator",undefined,plan);return Response.json({...result,mode},{status:result.status==="already_attempted"?429:200,headers});}catch(error){return jsonError("plan_commit_unconfirmed",503,{...executiveFailure(error),mode});}
+    try{const result=await executeExecutive("operator",undefined,plan,operationId);return Response.json({...result,mode},{status:result.status==="already_attempted"?429:200,headers});}catch(error){return jsonError("plan_commit_unconfirmed",503,{...executiveFailure(error),mode});}
   }
   let objective:unknown,taskId:unknown;
   let nextCycle=false;
@@ -131,6 +141,6 @@ export async function POST(request:Request) {
     if(mode==="legacy"?(taskId!==undefined||(nextCycle?objective!==undefined:!isObjective(objective))):
       (!nextCycle||objective!==undefined||(taskId!==undefined&&(typeof taskId!=="string"||!/^[a-f0-9]{64}$/.test(taskId)))))
       return jsonError("unsupported_investigation",400,{mode,reason:mode==="legacy"?"legacy_objective_or_cycle_shape":"anchored_requires_next_cycle"});
-    return Response.json(await executeConfiguredExecutive("operator",isObjective(objective)?objective:undefined,typeof taskId==="string"?taskId:undefined),{headers});
+    return Response.json(await executeConfiguredExecutive("operator",isObjective(objective)?objective:undefined,typeof taskId==="string"?taskId:undefined,operationId),{headers});
   }catch(error){return jsonError("executive_commit_unconfirmed_retry",503,{...executiveFailure(error),mode});}
 }

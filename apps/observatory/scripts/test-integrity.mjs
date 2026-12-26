@@ -846,6 +846,29 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
   assert(taskMessage(taskQueue[1].id,accepted).includes("1/2")&&!taskMessage(taskQueue[1].id,accepted).includes("completed:"),"first task check never reported as full completion");
   assert(taskMessage(taskQueue[1].id,resolved).includes("Task completed: 2/2"),"final evidence-backed completion reported");
   assert(taskMessage(taskQueue[0].id,accepted).includes("no supported task"),"unsupported command explicitly acknowledged");
+  // BR-INT-003 integrated command/planning/workspace compatibility. Freeze the
+  // same real collaborators and recover by identity without rescanning them.
+  now="2027-07-01T00:00:00.000Z";
+  const transactional=executiveLedger(storage,digest,"fixture/transactional-task");
+  const safeAcquisition={protocol:1,mode:"read_only_repeatable",acquire:async o=>({startedAt:now,completedAt:now,observations:await acquireExtended(o)})};
+  const txRequest={trigger:"operator",workspaceProtocol:1,planProtocol:1,commandProtocol:2};
+  const txFirst=await transactional.transact("command-step-1",txRequest,safeAcquisition,clock,{loadCommands:loadTask,prepareMemory:prepareExtended});
+  assert(txFirst.event.commandProtocol===2&&txFirst.state.commandCursor===2&&txFirst.state.investigationPlan.status==="active","transaction atomically commits command cursor, plan and workspace");
+  now="2027-07-01T01:00:00.000Z";
+  const txSecond=await transactional.transact("command-step-2",txRequest,safeAcquisition,clock,{loadCommands:loadTask,prepareMemory:prepareExtended});
+  assert(txSecond.state.investigationPlan.status==="resolved","transactional planner resumes integrated cognitive work");
+  const noSideEffects=()=>{throw Error("recovery must not scan commands, rebuild memory or acquire");};
+  const txRecovered=await executiveLedger(storage,digest,"fixture/transactional-task").transact("command-step-1",txRequest,
+    {protocol:1,mode:"read_only_repeatable",acquire:noSideEffects},noSideEffects,{loadCommands:noSideEffects,prepareMemory:noSideEffects});
+  assert(txRecovered.receipt.eventDigest===txFirst.event.digest&&txRecovered.state.sequence===2,"transaction-specific receipt survives subsequent integrated progress");
+  assert((await transactional.auditLatestMemory(prepareExtended)).status==="reconstructed","transaction event memory independently reconstructs");
+  const txHistory=await transactional.history(16);
+  assert(commandTaskReceipt(txHistory.events,taskQueue[1].id,true).status==="resolved","existing task receipts replay transaction-bound events");
+  const explicit=executiveLedger(storage,digest,"fixture/transactional-explicit-plan");
+  const explicitResult=await explicit.transact("plan-step-1",{trigger:"operator",workspaceProtocol:1,planProtocol:1,planRequest:compiled},safeAcquisition,clock,{prepareMemory:prepareExtended});
+  assert(explicitResult.event.planRequest.goal===compiled.goal&&explicitResult.state.investigationPlan.status==="active","explicit plan admission retains frozen canonical request");
+  assert(objects.get("fixture/original").value===rootBytes,"transaction integration preserves historical root bytes");
+
 
 
 }
