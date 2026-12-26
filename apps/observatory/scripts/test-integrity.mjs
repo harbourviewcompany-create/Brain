@@ -846,6 +846,54 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
   assert(taskMessage(taskQueue[1].id,accepted).includes("1/2")&&!taskMessage(taskQueue[1].id,accepted).includes("completed:"),"first task check never reported as full completion");
   assert(taskMessage(taskQueue[1].id,resolved).includes("Task completed: 2/2"),"final evidence-backed completion reported");
   assert(taskMessage(taskQueue[0].id,accepted).includes("no supported task"),"unsupported command explicitly acknowledged");
+  // BR-INT-003 integrated command/planning/workspace compatibility. Freeze the
+  // same real collaborators and recover by identity without rescanning them.
+  now="2027-07-01T00:00:00.000Z";
+  const transactional=executiveLedger(storage,digest,"fixture/transactional-task");
+  const safeAcquisition={protocol:1,mode:"read_only_repeatable",acquire:async o=>({startedAt:now,completedAt:now,observations:await acquireExtended(o)})};
+  const txRequest={trigger:"operator",workspaceProtocol:1,planProtocol:1,commandProtocol:2};
+  const txFirst=await transactional.transact("command-step-1",txRequest,safeAcquisition,clock,{loadCommands:loadTask,prepareMemory:prepareExtended});
+  assert(txFirst.event.commandProtocol===2&&txFirst.state.commandCursor===2&&txFirst.state.investigationPlan.status==="active","transaction atomically commits command cursor, plan and workspace");
+  now="2027-07-01T01:00:00.000Z";
+  const txSecond=await transactional.transact("command-step-2",txRequest,safeAcquisition,clock,{loadCommands:loadTask,prepareMemory:prepareExtended});
+  assert(txSecond.state.investigationPlan.status==="resolved","transactional planner resumes integrated cognitive work");
+  const noSideEffects=()=>{throw Error("recovery must not scan commands, rebuild memory or acquire");};
+  const txRecovered=await executiveLedger(storage,digest,"fixture/transactional-task").transact("command-step-1",txRequest,
+    {protocol:1,mode:"read_only_repeatable",acquire:noSideEffects},noSideEffects,{loadCommands:noSideEffects,prepareMemory:noSideEffects});
+  assert(txRecovered.receipt.eventDigest===txFirst.event.digest&&txRecovered.state.sequence===2,"transaction-specific receipt survives subsequent integrated progress");
+  assert((await transactional.auditLatestMemory(prepareExtended)).status==="reconstructed","transaction event memory independently reconstructs");
+  const txHistory=await transactional.history(16);
+  assert(commandTaskReceipt(txHistory.events,taskQueue[1].id,true).status==="resolved","existing task receipts replay transaction-bound events");
+  const explicit=executiveLedger(storage,digest,"fixture/transactional-explicit-plan");
+  const explicitResult=await explicit.transact("plan-step-1",{trigger:"operator",workspaceProtocol:1,planProtocol:1,planRequest:compiled},safeAcquisition,clock,{prepareMemory:prepareExtended});
+  assert(explicitResult.event.planRequest.goal===compiled.goal&&explicitResult.state.investigationPlan.status==="active","explicit plan admission retains frozen canonical request");
+  assert(objects.get("fixture/original").value===rootBytes,"transaction integration preserves historical root bytes");
+  // Independent review regression: mutate caller-owned nested data at the
+  // exact admission IO boundary. Only the persisted snapshot may drive commit.
+  const mutablePlan=structuredClone(compiled),originalPlan=structuredClone(compiled);
+  let returnedMemory;
+  const mutatingStorage={...storage,create:async(path,value)=>{
+    await storage.create(path,value);
+    if(path.includes("/admissions/")){
+      for(const key of Object.keys(mutablePlan.query))delete mutablePlan.query[key];
+      mutablePlan.query.not=structuredClone(originalPlan.query);mutablePlan.checks[1].dependsOn.push("check_1");
+      if(returnedMemory)returnedMemory.graphDigest="f".repeat(64);
+    }
+  }};
+  const mutableLedger=executiveLedger(mutatingStorage,digest,"fixture/mutable-transaction");
+  const mutableResult=await mutableLedger.transact("mutable-plan",{trigger:"operator",workspaceProtocol:1,planProtocol:1,planRequest:mutablePlan},safeAcquisition,clock,
+    {prepareMemory:async(...args)=>{returnedMemory=await prepareExtended(...args);return returnedMemory;}});
+  assert(historicalDigest(mutableResult.event.planRequest)===historicalDigest(originalPlan),"mutable nested request cannot change admitted plan semantics");
+  assert((await mutableLedger.transaction("mutable-plan")).receipt.eventDigest===mutableResult.event.digest,"mutated caller request cannot strand a committed receipt");
+  const mutableQueue=structuredClone(taskQueue);let returnedBatch;
+  const mutateCommands={...storage,create:async(path,value)=>{await storage.create(path,value);if(path.includes("/admissions/")){mutableQueue.splice(0,mutableQueue.length);returnedBatch[0].content="altered after admission";}}};
+  const frozenCommands=executiveLedger(mutateCommands,digest,"fixture/mutable-command-batch");
+  const frozenResult=await frozenCommands.transact("mutable-command",txRequest,safeAcquisition,clock,
+    {loadCommands:async after=>{returnedBatch=command.takeCommandBatch(after,mutableQueue.filter(e=>e.sequence>after),classifyCommandPlan);return returnedBatch;},prepareMemory:prepareExtended});
+  assert(frozenResult.state.commandCursor===2&&frozenResult.event.commandBatch.length===2,"command source mutation after admission cannot change frozen batch");
+  assert((await frozenCommands.transaction("mutable-command")).receipt.eventDigest===frozenResult.event.digest,"frozen command mutation retains recoverable receipt");
+
+
 
 
 }

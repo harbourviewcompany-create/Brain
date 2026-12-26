@@ -1,3 +1,4 @@
+import { operationIdentity } from "./executive-transactions";
 import {createTaskHistoryCursor,readTaskHistoryCursor} from "./task-history-cursor";
 import { put } from "@vercel/blob";
 import { executiveStage } from "./cognitive-recovery";
@@ -33,7 +34,7 @@ export async function readExecutive() {
   const {state,latest}=await (await ledger()).read();
   return {state,latest,verification_scope:"head_and_immediate_predecessor",continuous_daemon:false};
 }
-export async function executeExecutive(trigger:Trigger,objective?:Objective,planRequest?:PlanRequest) {
+export async function executeExecutive(trigger:Trigger,objective?:Objective,planRequest?:PlanRequest,operationId?:string) {
   if(executiveMode()!=="legacy")throw Error("legacy_executive_disabled");
   const {root,rootDigest,selection}=await executiveStage("checkpoint",async()=>{
     const {root,rootDigest}=await rootContext();
@@ -46,9 +47,22 @@ export async function executeExecutive(trigger:Trigger,objective?:Objective,plan
   const configuredProtocol=process.env.BRAIN_COMMAND_TASK_PROTOCOL;
   if(configuredProtocol!==undefined&&configuredProtocol!==""&&configuredProtocol!=="2")throw Error("command_protocol_configuration_invalid");
   const commandProtocol=configuredProtocol==="2"?2 as const:undefined;
-  const {status,state,latest}=await authority.run(trigger,acquireObservations,()=>new Date().toISOString(),objective,
-    async after=>takeCommandBatch(after,await readOperatorCommandBatch(after),commandProtocol===2?classifyCommandPlan:undefined),
-    async (history,before)=>prepareMemoryContext(buildUnifiedMemory(root,selection.sha256,history),before,history.headDigest,true),1,planRequest,1,commandProtocol);
+  const transactionProtocol=process.env.BRAIN_EXECUTIVE_TRANSACTION_PROTOCOL;
+  if(transactionProtocol!==undefined&&transactionProtocol!==""&&transactionProtocol!=="1")throw Error("executive_transaction_protocol_invalid");
+  if(operationId!==undefined)operationIdentity(operationId);
+  if(operationId!==undefined&&transactionProtocol!=="1")throw Error("executive_transaction_protocol_disabled");
+  const loadCommands=async (after:number)=>takeCommandBatch(after,await readOperatorCommandBatch(after),commandProtocol===2?classifyCommandPlan:undefined);
+  const prepareMemory:NonNullable<Parameters<typeof authority.run>[5]>=async (history,before)=>prepareMemoryContext(buildUnifiedMemory(root,selection.sha256,history),before,history.headDigest,true);
+  if(transactionProtocol==="1"){
+    if(trigger==="operator"&&!operationId)throw Error("executive_operation_identity_required");
+    const request={trigger,...(objective?{objective}:{}),...(planRequest?{planRequest}:{}),workspaceProtocol:1 as const,planProtocol:1 as const,...(commandProtocol?{commandProtocol}:{})};
+    const acquisition={protocol:1 as const,mode:"read_only_repeatable" as const,acquire:async (objective:Objective)=>{const startedAt=new Date().toISOString();const observations=await acquireObservations(objective);return {startedAt,completedAt:new Date().toISOString(),observations};}};
+    const clock=()=>new Date().toISOString(),collaborators={loadCommands,prepareMemory};
+    const result=trigger==="scheduled"&&!operationId?await authority.scheduled(request,acquisition,clock,collaborators)
+      :await authority.transact(operationId!,request,acquisition,clock,collaborators);
+    return {status:result.status,state:result.state,latest:result.latest,...(result.receipt?{receipt:result.receipt,event:result.event}:{}),verification_scope:"head_rooted_transaction_index",continuous_daemon:false};
+  }
+  const {status,state,latest}=await authority.run(trigger,acquireObservations,()=>new Date().toISOString(),objective,loadCommands,prepareMemory,1,planRequest,1,commandProtocol);
   return {status,state,latest,verification_scope:"head_and_immediate_predecessor",continuous_daemon:false};
 }
 
@@ -78,6 +92,13 @@ export async function readCommandTask(commandId:string,token:string|null=null){
   return {...commandTaskReceipt(history.events,commandId,!cursor&&history.complete),headSequence,
     pageSequence:history.headSequence,scanReachedGenesis:history.complete,nextCursor,
     pagingAvailable:!!secret,verificationScope:cursor?"verified_pinned_ancestor_page":history.verificationScope,independentRollbackAnchor:false as const};
+}
+
+/** Historical discovery is read-only and authenticated by the route. Absence
+ * means absent from this observed index, not proof against rollback. */
+export async function readExecutiveTransaction(operationId:string){
+  operationIdentity(operationId);
+  return {transaction:await (await ledger()).transaction(operationId),verification_scope:"head_rooted_transaction_index",independentRollbackAnchor:false};
 }
 
 export async function auditExecutive(anchor?:{sequence:number;digest:string},limit=16) {
@@ -194,11 +215,12 @@ export async function readConfiguredExecutive(){
   const c=await configuredAnchoredContext();
   return anchoredView(await c.context.state(c.authority,c.trust),"verified_state");
 }
-export async function executeConfiguredExecutive(trigger:Trigger,objective?:Objective,taskId?:string){
+export async function executeConfiguredExecutive(trigger:Trigger,objective?:Objective,taskId?:string,operationId?:string){
   if(executiveMode()==="legacy"){
     if(taskId)throw Error("legacy_task_unsupported");
-    return {...await executeExecutive(trigger,objective),mode:"legacy" as const};
+    return {...await executeExecutive(trigger,objective,undefined,operationId),mode:"legacy" as const};
   }
+  if(operationId!==undefined)throw Error("anchored_legacy_operation_unsupported");
   if(objective!==undefined)throw Error("anchored_legacy_objective_unsupported");
   const c=await configuredAnchoredContext();
   const before=await c.context.state(c.authority,c.trust);
@@ -210,7 +232,9 @@ export async function executeConfiguredExecutive(trigger:Trigger,objective?:Obje
 /** Authenticated, metadata-only readiness. Does not acquire or publish anything. */
 export async function readExecutiveActivation(){
   const readiness=executiveActivationReadiness();
-  const result={...readiness,historical_root_verified:false,independent_checkpoint_verified:false,
+  const protocol=process.env.BRAIN_EXECUTIVE_TRANSACTION_PROTOCOL;
+  if(protocol!==undefined&&protocol!==""&&protocol!=="1")throw Error("executive_transaction_protocol_invalid");
+  const result={...readiness,transaction_protocol:protocol==="1"?1:0,historical_root_verified:false,independent_checkpoint_verified:false,
     committed_sequence:null as number|null,anchored_sequence:null as number|null};
   if(process.env.VERCEL_ENV!=="production")return result;
   try{await rootContext();result.historical_root_verified=true;}catch{return result;}
