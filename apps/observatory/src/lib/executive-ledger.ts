@@ -80,7 +80,8 @@ export function executiveLedger(storage:ExecutiveStorage,rootDigest:string,prefi
       catch {
         const actual=await read();
         if(await confirms(actual,candidate))return {status:"committed_reconciled" as const,...actual};
-        if(!canRun(actual.state,trigger,startedAt))return {status:"concurrent_attempt_committed" as const,...actual};
+        // A competing commit is not an acknowledgement of this candidate.
+        if(!canRun(actual.state,trigger,startedAt))throw Error("executive_concurrent_attempt_unconfirmed");
         throw Error("executive_commit_unconfirmed_retry");
       }
       return null;
