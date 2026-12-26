@@ -51,14 +51,15 @@ export async function executeExecutive(trigger:Trigger,objective?:Objective,plan
   if(transactionProtocol!==undefined&&transactionProtocol!==""&&transactionProtocol!=="1")throw Error("executive_transaction_protocol_invalid");
   if(operationId!==undefined)operationIdentity(operationId);
   if(operationId!==undefined&&transactionProtocol!=="1")throw Error("executive_transaction_protocol_disabled");
-  const now=new Date().toISOString();
   const loadCommands=async (after:number)=>takeCommandBatch(after,await readOperatorCommandBatch(after),commandProtocol===2?classifyCommandPlan:undefined);
   const prepareMemory:NonNullable<Parameters<typeof authority.run>[5]>=async (history,before)=>prepareMemoryContext(buildUnifiedMemory(root,selection.sha256,history),before,history.headDigest,true);
   if(transactionProtocol==="1"){
-    const identity=operationId??(trigger==="scheduled"?`scheduled:${now.slice(0,10)}`:null);
-    if(!identity)throw Error("executive_operation_identity_required");
-    const result=await authority.transact(identity,{trigger,...(objective?{objective}:{}),...(planRequest?{planRequest}:{}),workspaceProtocol:1,planProtocol:1,...(commandProtocol?{commandProtocol}:{})},
-      {protocol:1,mode:"read_only_repeatable",acquire:async objective=>{const startedAt=new Date().toISOString();const observations=await acquireObservations(objective);return {startedAt,completedAt:new Date().toISOString(),observations};}},()=>new Date().toISOString(),{loadCommands,prepareMemory});
+    if(trigger==="operator"&&!operationId)throw Error("executive_operation_identity_required");
+    const request={trigger,...(objective?{objective}:{}),...(planRequest?{planRequest}:{}),workspaceProtocol:1 as const,planProtocol:1 as const,...(commandProtocol?{commandProtocol}:{})};
+    const acquisition={protocol:1 as const,mode:"read_only_repeatable" as const,acquire:async (objective:Objective)=>{const startedAt=new Date().toISOString();const observations=await acquireObservations(objective);return {startedAt,completedAt:new Date().toISOString(),observations};}};
+    const clock=()=>new Date().toISOString(),collaborators={loadCommands,prepareMemory};
+    const result=trigger==="scheduled"&&!operationId?await authority.scheduled(request,acquisition,clock,collaborators)
+      :await authority.transact(operationId!,request,acquisition,clock,collaborators);
     return {status:result.status,state:result.state,latest:result.latest,...(result.receipt?{receipt:result.receipt,event:result.event}:{}),verification_scope:"head_rooted_transaction_index",continuous_daemon:false};
   }
   const {status,state,latest}=await authority.run(trigger,acquireObservations,()=>new Date().toISOString(),objective,loadCommands,prepareMemory,1,planRequest,1,commandProtocol);
@@ -231,7 +232,9 @@ export async function executeConfiguredExecutive(trigger:Trigger,objective?:Obje
 /** Authenticated, metadata-only readiness. Does not acquire or publish anything. */
 export async function readExecutiveActivation(){
   const readiness=executiveActivationReadiness();
-  const result={...readiness,historical_root_verified:false,independent_checkpoint_verified:false,
+  const protocol=process.env.BRAIN_EXECUTIVE_TRANSACTION_PROTOCOL;
+  if(protocol!==undefined&&protocol!==""&&protocol!=="1")throw Error("executive_transaction_protocol_invalid");
+  const result={...readiness,transaction_protocol:protocol==="1"?1:0,historical_root_verified:false,independent_checkpoint_verified:false,
     committed_sequence:null as number|null,anchored_sequence:null as number|null};
   if(process.env.VERCEL_ENV!=="production")return result;
   try{await rootContext();result.historical_root_verified=true;}catch{return result;}

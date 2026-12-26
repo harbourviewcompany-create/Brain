@@ -114,6 +114,27 @@ try{
   assert.equal(competitorCalls,0);
   const resumed=await pending.ledger().transact('pending',request,{protocol:1,mode:'provider_idempotency',acquire:async(o,c)=>{assert.deepEqual(c,admissionContext);return {startedAt:time(48),completedAt:time(48),observations:observe(time(48),o)};}},()=>time(48));
   assert.equal(resumed.event.startedAt,time(48));assert.equal(resumed.event.completedAt,time(48));
+  // Actual scheduled dispatcher resumes yesterday's verified reservation
+  // before deriving today's identity; operator reservations are never stolen.
+  const midnight=fixture();let midnightContext;
+  await assert.rejects(()=>midnight.ledger().scheduled({trigger:'scheduled'},{protocol:1,mode:'read_only_repeatable',acquire:async(_o,c)=>{midnightContext=c;throw Error('interrupted');}},()=>time(23)));
+  assert.equal(midnightContext.operationId,'scheduled:2026-01-01');
+  const nextDay=await midnight.ledger().scheduled({trigger:'scheduled'},acquisition(time(48)),()=>time(48));
+  assert.equal(nextDay.receipt.operationId,midnightContext.operationId);assert.equal(nextDay.receipt.sequence,1);
+  assert.equal((await midnight.ledger().transaction(midnightContext.operationId)).event.digest,nextDay.event.digest);
+  await assert.rejects(()=>pending.ledger().scheduled({trigger:'operator'},acquisition(time(49)),()=>time(49)),/scheduled_request_invalid/);
+  const operatorPending=fixture();await assert.rejects(()=>operatorPending.ledger().transact('operator-pending',request,{protocol:1,mode:'read_only_repeatable',acquire:async()=>{throw Error('stop');}},()=>time(0)));
+  await assert.rejects(()=>operatorPending.ledger().scheduled({trigger:'scheduled'},acquisition(time(24)),()=>time(24)),/in_progress/);
+  // Contract/request callbacks are snapshotted synchronously, before the
+  // first storage await, including the scheduled entrypoint's initial read.
+  for(const entry of ['transact','scheduled']){
+    const t=fixture(),contract=acquisition(time(0)),mutable={trigger:entry==='scheduled'?'scheduled':'operator',...(entry==='scheduled'?{}:{objective:'dependency_currency'})};
+    const read=t.storage.read;let changed=false;
+    t.storage.read=async p=>{const result=await read(p);if(!changed){changed=true;contract.mode='invalid';contract.acquire=async()=>{throw Error('mutated callback');};mutable.trigger='invalid';}return result;};
+    const result=entry==='scheduled'?await t.ledger().scheduled(mutable,contract,()=>time(0)):
+      await t.ledger().transact('mutable-contract',mutable,contract,()=>time(0));
+    assert.equal(result.receipt.sequence,1);assert.equal((await t.ledger().transaction(result.receipt.operationId)).event.digest,result.event.digest);
+  }
   // Lost admission and completion acknowledgements reconcile via the same head.
   for(const phase of ['admission','completion']){
     const t=fixture();let thrown=false;
@@ -170,6 +191,22 @@ try{
     await assert.rejects(()=>t.ledger().transaction('finished'));await assert.rejects(()=>t.ledger().transact('finished',request,acquisition(time(1)),()=>time(1)));
     assert.equal(calls,before);
   }
+  // Independently validate the recovered ancestry patch as well as the new
+  // keyed path: legacy delayed ACKs traverse deeper than one predecessor.
+  const legacy=fixture();let legacyAdvanced=false;
+  legacy.hook(async(kind)=>{
+    if(kind!=='publish'||legacyAdvanced)return;legacyAdvanced=true;
+    for(let i=1;i<=3;i++)await legacy.ledger().run('operator',async o=>observe(time(i),o),()=>time(i));
+    throw Error('legacy ack lost after later commits');
+  });
+  const legacyResult=await legacy.ledger().run('operator',async o=>observe(time(0),o),()=>time(0));
+  assert.equal(legacyResult.status,'committed_reconciled');assert.equal(legacyResult.state.sequence,4);
+  const legacyRace=fixture();let arrivals=0,releaseLegacy;
+  const legacyGate=new Promise(r=>{releaseLegacy=r;});
+  const contend=objective=>legacyRace.ledger().run('operator',async o=>{if(++arrivals===2)releaseLegacy();await legacyGate;return observe(time(0),o);},()=>time(0),objective);
+  const contenders=await Promise.allSettled([contend('deployment_alignment'),contend('dependency_currency')]);
+  assert.equal(contenders.filter(r=>r.status==='fulfilled').length,1,'legacy competitor must never acknowledge another candidate');
+  assert.equal((await legacyRace.ledger().read()).state.sequence,1);
   // Real process death with disk-backed immutable objects, followed by a fresh
   // interpreter. This fixture certifies process recovery, not provider CAS.
   const {spawnSync}=await import('node:child_process');

@@ -1,5 +1,5 @@
 /** Generic CAS ledger, independently exercisable with an isolated storage adapter. */
-import { transactionObjects, transactionHex, operationIdentity, normalizeTransactionRequest, requestFingerprint, type TransactionRequest, type TransactionAcquisition, type TransactionBinding, type TransactionReceipt } from "./executive-transactions";
+import { acquisitionContract, transactionObjects, transactionHex, operationIdentity, normalizeTransactionRequest, requestFingerprint, type TransactionRequest, type TransactionAcquisition, type TransactionBinding, type TransactionReceipt } from "./executive-transactions";
 import { historicalDigest } from "./historical-memory";
 import { executiveStage } from "./cognitive-recovery";
 import {createPlan,nextCheck,classifyCommandPlan,type PlanRequest} from "./investigation-planner";
@@ -100,7 +100,7 @@ export function executiveLedger(storage:ExecutiveStorage,rootDigest:string,prefi
     if(cursor)throw Error("executive_ack_verification_budget");
     return false;
   }
-  async function run(trigger:Trigger,acquire:(objective:Objective)=>Promise<Observation[]>,clock:()=>string,requested?:Objective,loadCommands?:(after:number)=>Promise<CommandReference[]>,prepareMemory?:(history:HistoryWindow,state:ExecutiveState)=>Promise<MemoryContext>,workspaceProtocol?:1,planRequest?:PlanRequest,planProtocol?:1,commandProtocol?:2,transactionRun?:{operationId:string;request:TransactionRequest;acquisition:TransactionAcquisition}):Promise<LedgerRead & {status:"committed"|"committed_reconciled"|"already_attempted";receipt?:TransactionReceipt;event?:ExecutiveEvent}> {
+  async function executeRun(trigger:Trigger,acquire:(objective:Objective)=>Promise<Observation[]>,clock:()=>string,requested?:Objective,loadCommands?:(after:number)=>Promise<CommandReference[]>,prepareMemory?:(history:HistoryWindow,state:ExecutiveState)=>Promise<MemoryContext>,workspaceProtocol?:1,planRequest?:PlanRequest,planProtocol?:1,commandProtocol?:2,transactionRun?:{operationId:string;request:TransactionRequest;acquisition:TransactionAcquisition}):Promise<LedgerRead & {status:"committed"|"committed_reconciled"|"already_attempted";receipt?:TransactionReceipt;event?:ExecutiveEvent}> {
     if(commandProtocol!==undefined&&(commandProtocol!==2||planProtocol!==1))throw Error("command_protocol_invalid");
     let current=await executiveStage("executive_read",read);
     const fingerprint=transactionRun?requestFingerprint(rootDigest,transactionRun.request):null;
@@ -124,11 +124,11 @@ export function executiveLedger(storage:ExecutiveStorage,rootDigest:string,prefi
       if(planRequest&&current.state.investigationPlan?.status==="active")throw Error("plan_already_active");
       const task=nextCheck(planRequest?createPlan(planRequest):current.state.investigationPlan);
       if(task&&requested&&requested!==task.objective)throw Error("plan_task_mismatch");
-      const batch=!task&&!requested&&loadCommands?await loadCommands(current.state.commandCursor??0):[];
+      const batch=!task&&!requested&&loadCommands?structuredClone(await loadCommands(current.state.commandCursor??0)):[];
       return {batch,plan:planCommandBatch(current.state.commandCursor??0,batch,commandProtocol===2?classifyCommandPlan:undefined),task};
     });
     const {memory,objective}=admission?{memory:admission.memory??undefined,objective:admission.objective}:await executiveStage("memory_context",async()=>{
-      const memory=prepareMemory?validateMemoryContext(await prepareMemory(await historyFrom(current,8),current.state),current.state,current.latest?.digest??null):undefined;
+      const memory=prepareMemory?validateMemoryContext(await prepareMemory(structuredClone(await historyFrom(current,8)),structuredClone(current.state)),current.state,current.latest?.digest??null):undefined;
       return {memory,objective:task?.objective??requested??plan.objective??(memory?selectMemoryInvestigation(current.state,memory):selectInvestigation(current.state))};
     });
     // Validate the frozen transition before reserving the head or invoking a
@@ -148,7 +148,13 @@ export function executiveLedger(storage:ExecutiveStorage,rootDigest:string,prefi
       current=actual;
       binding={operationId:transactionRun.operationId,requestFingerprint:fingerprint!,admissionDigest};
     }
-    const build=(observations:Observation[],completedAt:string,evidenceStartedAt=startedAt)=>buildExecutiveEvent(current.state,current.latest?.digest??null,trigger,objective,evidenceStartedAt,completedAt,observations,batch.length?batch:undefined,memory,workspaceProtocol,planRequest,planProtocol,commandProtocol,undefined,binding);
+    // Build from the exact immutable admission, not live caller/collaborator
+    // references that may change during an awaited storage operation.
+    const frozen=binding?await loadAdmission(binding.admissionDigest):null;
+    const build=(observations:Observation[],completedAt:string,evidenceStartedAt=startedAt)=>frozen
+      ?buildExecutiveEvent(current.state,frozen.previousDigest,frozen.request.trigger,frozen.objective,evidenceStartedAt,completedAt,observations,
+        frozen.batch.length?frozen.batch:undefined,frozen.memory??undefined,frozen.request.workspaceProtocol,frozen.request.planRequest,frozen.request.planProtocol,frozen.request.commandProtocol,undefined,binding)
+      :buildExecutiveEvent(current.state,current.latest?.digest??null,trigger,objective,evidenceStartedAt,completedAt,observations,batch.length?batch:undefined,memory,workspaceProtocol,planRequest,planProtocol,commandProtocol);
     const legacyObservations=!binding?await executiveStage("evidence_acquisition",()=>acquire(objective)):null;
     const candidate=await executiveStage(binding?"evidence_acquisition":"event_construction",async()=>{
       if(!binding||!transactionRun)return build(legacyObservations!,clock());
@@ -157,7 +163,7 @@ export function executiveLedger(storage:ExecutiveStorage,rootDigest:string,prefi
       const evidencePath=`${prefix}/acquisitions/${binding.admissionDigest}.json`;
       let saved=await storage.read(evidencePath);
       if(!saved){
-        const frame=await transactionRun.acquisition.acquire(objective,{...binding,startedAt});
+        const frame=structuredClone(await transactionRun.acquisition.acquire(objective,{...binding,startedAt}));
         if(!frame||Object.keys(frame).sort().join("|")!=="completedAt|observations|startedAt"||frame.startedAt<startedAt||frame.completedAt>clock())throw Error("executive_transaction_acquisition_frame_invalid");
         build(frame.observations,frame.completedAt,frame.startedAt);
         const body={format:"brain-executive-acquisition-v1",binding,...frame};
@@ -284,9 +290,32 @@ export function executiveLedger(storage:ExecutiveStorage,rootDigest:string,prefi
     collaborators?:{loadCommands?:(after:number)=>Promise<CommandReference[]>;prepareMemory?:(history:HistoryWindow,state:ExecutiveState)=>Promise<MemoryContext>}){
     operationIdentity(operationId);
     const normalized=normalizeTransactionRequest(request);
-    if(!acquisition||acquisition.protocol!==1||!["read_only_repeatable","provider_idempotency"].includes(acquisition.mode)||typeof acquisition.acquire!=="function")throw Error("executive_acquisition_contract_required");
-    return run(normalized.trigger,()=>{throw Error("executive_acquisition_contract_required");},clock,normalized.objective,collaborators?.loadCommands,collaborators?.prepareMemory,
-      normalized.workspaceProtocol,normalized.planRequest,normalized.planProtocol,normalized.commandProtocol,{operationId,request:normalized,acquisition});
+    const safeAcquisition=acquisitionContract(acquisition);
+    const callbacks={loadCommands:collaborators?.loadCommands,prepareMemory:collaborators?.prepareMemory};
+    return executeRun(normalized.trigger,()=>{throw Error("executive_acquisition_contract_required");},clock,normalized.objective,callbacks.loadCommands,callbacks.prepareMemory,
+      normalized.workspaceProtocol,normalized.planRequest,normalized.planProtocol,normalized.commandProtocol,{operationId,request:normalized,acquisition:safeAcquisition});
   }
-  return {read,run,transact,transaction,linked,audit,history,historyPage,auditLatestMemory};
+  /** Trusted scheduled dispatcher: recover its existing reservation before
+   * considering a new UTC-day identity. Never take over operator work. */
+  async function scheduled(request:TransactionRequest,acquisition:TransactionAcquisition,clock:()=>string,
+    collaborators?:Parameters<typeof transact>[4]){
+    const normalized=normalizeTransactionRequest(request),safeAcquisition=acquisitionContract(acquisition);
+    const callbacks={loadCommands:collaborators?.loadCommands,prepareMemory:collaborators?.prepareMemory};
+    if(normalized.trigger!=="scheduled")throw Error("executive_scheduled_request_invalid");
+    const current=await read();
+    if(current.transactions?.pending){
+      const a=await loadAdmission(current.transactions.pending);
+      if(a.request.trigger!=="scheduled")throw Error("executive_transaction_in_progress");
+      return transact(a.operationId,a.request,safeAcquisition,clock,callbacks);
+    }
+    const at=clock();canRun(current.state,"scheduled",at);
+    let first=true;
+    return transact(`scheduled:${at.slice(0,10)}`,normalized,safeAcquisition,()=>{if(first){first=false;return at;}return clock();},callbacks);
+  }
+  // Keep the legacy public seam separate from private transaction execution.
+  const run=(trigger:Trigger,acquire:(objective:Objective)=>Promise<Observation[]>,clock:()=>string,requested?:Objective,
+    loadCommands?:(after:number)=>Promise<CommandReference[]>,prepareMemory?:(history:HistoryWindow,state:ExecutiveState)=>Promise<MemoryContext>,
+    workspaceProtocol?:1,planRequest?:PlanRequest,planProtocol?:1,commandProtocol?:2)=>
+    executeRun(trigger,acquire,clock,requested,loadCommands,prepareMemory,workspaceProtocol,planRequest,planProtocol,commandProtocol);
+  return {read,run,transact,scheduled,transaction,linked,audit,history,historyPage,auditLatestMemory};
 }

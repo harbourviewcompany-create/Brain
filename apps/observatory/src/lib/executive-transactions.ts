@@ -10,6 +10,10 @@ export type TransactionReceipt=TransactionBinding & {format:"brain-executive-rec
 export type AcquisitionContext=TransactionBinding & {startedAt:string};
 export type AcquisitionFrame={startedAt:string;completedAt:string;observations:ExecutiveEvent["observations"]};
 export type TransactionAcquisition={protocol:1;mode:"read_only_repeatable"|"provider_idempotency";acquire:(objective:Objective,context:AcquisitionContext)=>Promise<AcquisitionFrame>};
+export function acquisitionContract(value:TransactionAcquisition):TransactionAcquisition {
+  if(!value||value.protocol!==1||!["read_only_repeatable","provider_idempotency"].includes(value.mode)||typeof value.acquire!=="function")throw Error("executive_acquisition_contract_required");
+  return {protocol:1,mode:value.mode,acquire:value.acquire};
+}
 export const transactionHex=(x:unknown):x is string=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x);
 export function operationIdentity(value:unknown):asserts value is string {
   if(typeof value!=="string"||!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value))throw Error("executive_operation_identity_invalid");
@@ -21,10 +25,10 @@ export function normalizeTransactionRequest(value:TransactionRequest):Transactio
     (value.workspaceProtocol!==undefined&&value.workspaceProtocol!==1)||(value.planProtocol!==undefined&&value.planProtocol!==1)||
     (value.commandProtocol!==undefined&&value.commandProtocol!==2)||(value.planProtocol===1&&value.workspaceProtocol!==1)||
     (value.commandProtocol===2&&value.planProtocol!==1)||(value.planRequest!==undefined&&value.planProtocol!==1))throw Error("executive_transaction_request_invalid");
-  return {trigger:value.trigger,...(value.objective===undefined?{}:{objective:value.objective}),
+  return structuredClone({trigger:value.trigger,...(value.objective===undefined?{}:{objective:value.objective}),
     ...(value.planRequest===undefined?{}:{planRequest:createPlan(value.planRequest).request}),
     ...(value.workspaceProtocol===undefined?{}:{workspaceProtocol:1 as const}),...(value.planProtocol===undefined?{}:{planProtocol:1 as const}),
-    ...(value.commandProtocol===undefined?{}:{commandProtocol:2 as const})};
+    ...(value.commandProtocol===undefined?{}:{commandProtocol:2 as const})});
 }
 export function requestFingerprint(rootDigest:string,request:TransactionRequest){
   return historicalDigest({format:"brain-executive-request-v1",rootDigest,request:normalizeTransactionRequest(request)});
@@ -50,7 +54,7 @@ export function transactionObjects(storage:ExecutiveStorage,prefix:string,rootDi
   async function save(kind:string,value:unknown){
     budget(value);
     const digest=historicalDigest(value),path=`${prefix}/${kind}/${digest}.json`;
-    try{await storage.create(path,value);}catch{/* Exact readback resolves ambiguous create. */}
+    try{await storage.create(path,structuredClone(value));}catch{/* Exact readback resolves ambiguous create. */}
     const actual=await storage.read(path);
     if(!actual||historicalDigest(actual.value)!==digest)throw Error("executive_transaction_object_unverified");
     return digest;

@@ -1,4 +1,5 @@
 "use client";
+import { requestExecutive } from "@/lib/executive-request";
 
 import { FormEvent, useEffect, useMemo, useState, type CSSProperties } from "react";
 import { submitBrainCommand } from "@/lib/api";
@@ -122,7 +123,7 @@ export function LivingCognitiveMachine({ snapshot, history, scene, loading, poll
         // The command receipt is already durable. Failure of this second
         // authenticated request must never cause re-submission of the command.
         try{
-          const execution=await fetch("/api/brain/executive",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({next_cycle:true})});
+          const execution=await requestExecutive("/api/brain/executive",{next_cycle:true},"command:"+id);
           setCommandStatus(commandExecutionMessage(id,execution.ok?await execution.json():null));
         }catch{setCommandStatus(commandExecutionMessage(id,null));}
         if(/^op2?-[a-f0-9]{64}$/.test(id))setTaskId(id);

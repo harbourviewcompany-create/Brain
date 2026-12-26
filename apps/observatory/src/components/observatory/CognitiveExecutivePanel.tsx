@@ -1,4 +1,5 @@
 "use client";
+import { requestExecutive } from "@/lib/executive-request";
 import { useEffect, useRef, useState } from "react";
 import type { ExecutiveEvent, ExecutiveState, Objective } from "@/lib/executive-model";
 type LegacyView={mode?:"legacy";state:ExecutiveState;latest:ExecutiveEvent|null;status?:string;checkpointTicks?:number;commandCount?:number;execution_status?:string};
@@ -61,7 +62,7 @@ export function CognitiveExecutivePanel() {
   async function investigate(objective?:Objective, submittedGoal?:string) {
     if(active.current)return;
     active.current=true;epoch.current++;setBusy(true);setActionMessage(null);
-    try{const r=await fetch(submittedGoal?"/api/brain/executive?plan=1":"/api/brain/executive",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(submittedGoal?{goal:submittedGoal}:objective?{objective}:{next_cycle:true})});
+    try{const r=await requestExecutive(submittedGoal?"/api/brain/executive?plan=1":"/api/brain/executive",submittedGoal?{goal:submittedGoal}:objective?{objective}:{next_cycle:true});
       const body=await r.json().catch(()=>null);
       if(!r.ok){
         if(submittedGoal&&r.status===400){setActionMessage("Objective unsupported; no plan was accepted.");return;}

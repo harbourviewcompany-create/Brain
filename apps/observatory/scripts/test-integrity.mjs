@@ -868,6 +868,31 @@ async function loadProduction(relativePath, rewrite = (source) => source) {
   const explicitResult=await explicit.transact("plan-step-1",{trigger:"operator",workspaceProtocol:1,planProtocol:1,planRequest:compiled},safeAcquisition,clock,{prepareMemory:prepareExtended});
   assert(explicitResult.event.planRequest.goal===compiled.goal&&explicitResult.state.investigationPlan.status==="active","explicit plan admission retains frozen canonical request");
   assert(objects.get("fixture/original").value===rootBytes,"transaction integration preserves historical root bytes");
+  // Independent review regression: mutate caller-owned nested data at the
+  // exact admission IO boundary. Only the persisted snapshot may drive commit.
+  const mutablePlan=structuredClone(compiled),originalPlan=structuredClone(compiled);
+  let returnedMemory;
+  const mutatingStorage={...storage,create:async(path,value)=>{
+    await storage.create(path,value);
+    if(path.includes("/admissions/")){
+      for(const key of Object.keys(mutablePlan.query))delete mutablePlan.query[key];
+      mutablePlan.query.not=structuredClone(originalPlan.query);mutablePlan.checks[1].dependsOn.push("check_1");
+      if(returnedMemory)returnedMemory.graphDigest="f".repeat(64);
+    }
+  }};
+  const mutableLedger=executiveLedger(mutatingStorage,digest,"fixture/mutable-transaction");
+  const mutableResult=await mutableLedger.transact("mutable-plan",{trigger:"operator",workspaceProtocol:1,planProtocol:1,planRequest:mutablePlan},safeAcquisition,clock,
+    {prepareMemory:async(...args)=>{returnedMemory=await prepareExtended(...args);return returnedMemory;}});
+  assert(historicalDigest(mutableResult.event.planRequest)===historicalDigest(originalPlan),"mutable nested request cannot change admitted plan semantics");
+  assert((await mutableLedger.transaction("mutable-plan")).receipt.eventDigest===mutableResult.event.digest,"mutated caller request cannot strand a committed receipt");
+  const mutableQueue=structuredClone(taskQueue);let returnedBatch;
+  const mutateCommands={...storage,create:async(path,value)=>{await storage.create(path,value);if(path.includes("/admissions/")){mutableQueue.splice(0,mutableQueue.length);returnedBatch[0].content="altered after admission";}}};
+  const frozenCommands=executiveLedger(mutateCommands,digest,"fixture/mutable-command-batch");
+  const frozenResult=await frozenCommands.transact("mutable-command",txRequest,safeAcquisition,clock,
+    {loadCommands:async after=>{returnedBatch=command.takeCommandBatch(after,mutableQueue.filter(e=>e.sequence>after),classifyCommandPlan);return returnedBatch;},prepareMemory:prepareExtended});
+  assert(frozenResult.state.commandCursor===2&&frozenResult.event.commandBatch.length===2,"command source mutation after admission cannot change frozen batch");
+  assert((await frozenCommands.transaction("mutable-command")).receipt.eventDigest===frozenResult.event.digest,"frozen command mutation retains recoverable receipt");
+
 
 
 
