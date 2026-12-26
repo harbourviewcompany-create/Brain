@@ -732,3 +732,31 @@ Final targeted independent re-review: persistence reviewer found no remaining bl
 | executive-model.ts | e7d8b1e46285cb8ba2a0f4df7bb0291e4e33676b8e39539b56189628514d19b8 |
 
 Fresh corrective focused commands: `npm run typecheck`, `npm run test:integrity` (includes browser handoff and 40-write-cut transaction certification), `npm run lint`, `git diff --check` passed. Only the existing `oldWork` unused-variable warning remains. Final corrective `NEXT_TELEMETRY_DISABLED=1 npm run verify` passed, including production build; fresh exact-head hosted CI is still mandatory. Review approval is scoped engineering evidence, not protected-branch merge or production authorization.
+
+
+### BR-INT-003 scoped foundation certification — corrective implementation
+
+Status: **CERTIFIED for isolated transaction implementation and synthetic-storage recovery at `f858abf589b4d5e578fe508289e7d61285742768`**. Independent read-only source reviews above match this implementation's runtime hashes. All eight applicable exact-head PR workflows completed successfully; actual job evidence:
+
+| Workflow run | Jobs, all success |
+|---|---|
+| [51967099651](https://github.com/harbourviewcompany-create/Brain/actions/runs/51967099651) | Validate Brain control policy `160673281081` |
+| [51967061236](https://github.com/harbourviewcompany-create/Brain/actions/runs/51967061236) | postgres-release `160673157492` |
+| [51967061225](https://github.com/harbourviewcompany-create/Brain/actions/runs/51967061225) | postgres-replay `160673157173` |
+| [51967061288](https://github.com/harbourviewcompany-create/Brain/actions/runs/51967061288) | Explicit legacy strategies and Observatory compatibility `160673157551` |
+| [51967061233](https://github.com/harbourviewcompany-create/Brain/actions/runs/51967061233) | verify `160673157292` |
+| [51967061242](https://github.com/harbourviewcompany-create/Brain/actions/runs/51967061242) | browser-resilience `160673157374` |
+| [51967061216](https://github.com/harbourviewcompany-create/Brain/actions/runs/51967061216) | atlas-browser `160673157318` |
+| [51967061250](https://github.com/harbourviewcompany-create/Brain/actions/runs/51967061250) | Tenant RLS release gate `160674202092`; Production container persistence `160674203506`; Zero-cost migration fixture `160674204423`; test `160674204811`; Historical backup isolated fixture `160674260494` |
+
+Direct job logs were inspected: test job `160674204811` reports 1382 Python tests passed (one existing warning), 40 transactional write cuts, mutation/midnight/process-crash recovery and browser handoff regressions, integrity/session/Atlas and build checks. Native browser job `160673157374` exercised Chromium and WebKit source failure/recovery; Atlas job `160673157318` explicitly reports both engines passing rendering, rejection, search, session expiry and viewport checks. Synthetic browser results do not certify a physical iPhone or live provider.
+
+Preserved corrective CI failure: run `51967061250`, first-attempt tenant job `160673157698`, exited 125 before migrations because Docker could not bind fixture port 55432 (`address already in use`). The initial retry request was rejected while the overall workflow remained active; once it completed, the unchanged job was retried once, succeeded as `160674202092`, and the workflow completed success. No test or workflow was edited, skipped or weakened. The earlier external dataset HTTP 503 remains recorded above. These demonstrate existing infrastructure flakiness; they are not reclassified as product passes without successful reruns.
+
+Acceptance matrix disposition: BR-INT-003-ID/ADMIT/EVIDENCE/COMMIT/RECEIPT/HISTORY/RECOVERY/CRASH/COMPAT are demonstrated within the isolated adapter contract by source, deterministic fault/concurrency/process tests, independent reviews and exact-head CI. The recovered ancestry branch is retained, its legacy delayed-ACK and different-candidate behavior independently tested. PR #265's original contract and branch remain preserved byte-for-byte; its contract is integrated here. PR #266 is reviewable and GitHub reported CLEAN/MERGEABLE at the certified implementation head; this is not merge authorization.
+
+**Production HOLD remains.** No deployment, production activation/protocol flag, live memory write, protected merge, credential/permission change, paid review or spending occurred. Real provider conditional writes, independent rollback anchor, complete bounded ancestry, bounded archival capacity, global writer fencing, authentic missing archive bytes and physical iPhone Safari remain explicitly unverified or downstream. They are not silently certified by this foundation. Broader cognition, learning, world understanding, economic execution and recursive improvement have not been expanded in this cycle.
+
+Continuity: implementation `f858abf589b4d5e578fe508289e7d61285742768`, parent `2ee5907c0f5b7fc337a4eeeb149bd96ed152b580`, base main `6db40a489069e0b4902cd3969838de0358c1e4b8`, branch `feature/br-int-003-transactions`, PR [#266](https://github.com/harbourviewcompany-create/Brain/pull/266). This appended evidence is documentation only; it does not change the reviewed runtime/test tree. The evidence-commit head and its separately applicable exact-head CI are recorded in the PR's validation section after verification, avoiding a self-referential commit identifier in this file.
+
+Next executable action: verify the evidence-only head's applicable CI, confirm its diff changes only this register and that runtime hashes still match the certified implementation, then hand PR #266 to the owner for independent merge consideration under existing authorization gates. BR-INT-004 is the next dependency after this foundation; no downstream implementation is included in this PR. If a blocker appears, record the exact failing head/job and resume its smallest reproducible correction without changing acceptance thresholds.
